@@ -1,3 +1,4 @@
+// Migrated <<<<<
 //! In-RAM message store: the single mutation funnel for xas's
 //! message and conversation state.
 //!
@@ -421,3 +422,4 @@ mod tests {
         assert_eq!(s.dialogues()[1].uuid, uuid_a());
     }
 }
+// Migrated >>>>>

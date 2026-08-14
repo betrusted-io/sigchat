@@ -1,3 +1,4 @@
+// Migrated <<<<<
 //! Conversation-list data model.
 //!
 //! [`ThreadMessage`] is one entry in xas's RAM-only message buffer.
@@ -484,3 +485,4 @@ mod tests {
         assert_eq!(v[0].last_msg_status, SendStatus::Failed);
     }
 }
+// Migrated >>>>>
