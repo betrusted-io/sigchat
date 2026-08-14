@@ -309,6 +309,8 @@ fn thread_key(uuid: &Uuid) -> String { format!("{}", uuid.simple()) }
 fn open_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     app.store.mark_thread_read(uuid);
     sigchat.dialogue_set(Some(&thread_key(&uuid)));
+    // Own messages sit on the right, the other party on the left.
+    sigchat.author_right_align("You");
     let rows: Vec<(String, u64, String)> = app.store.thread_messages(uuid).map(row_for).collect();
     for (author, ts, text) in rows {
         sigchat.post_add(&author, ts, &text);

@@ -412,6 +412,14 @@ impl<'a> SigChat<'a> {
         self.name_modal(DEFAULT_DEVICE_NAME, t!("sigchat.account.link.name", locales::LANG))
     }
 
+    /// Right-align an author's bubbles in the current Dialogue,
+    /// the local user's own messages in practice.
+    pub fn author_right_align(&self, author: &str) {
+        self.chat
+            .author_flags_set(author, chat::EnumSet::only(chat::AuthorFlag::Right))
+            .unwrap_or_else(|e| log::warn!("set_author_flags failed: {e:?}"));
+    }
+
     /// Blocking single-field text modal. `None` when the modal
     /// machinery failed; the empty string when the user submitted
     /// nothing.
