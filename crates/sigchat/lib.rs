@@ -373,6 +373,10 @@ impl<'a> SigChat<'a> {
         self.chat.set_status_idle_text(msg);
     }
 
+    pub fn set_busy_state(&self, run: bool) {
+        self.chat.set_busy_state(run);
+    }
+
     /// Add one post to the current Dialogue. In-memory only; the app
     /// never sends DialogueSave (display-only usage, the presage
     /// store is the persistent copy).

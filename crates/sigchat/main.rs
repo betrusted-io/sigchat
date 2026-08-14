@@ -393,11 +393,15 @@ fn start_link(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
     let name = sigchat.device_name_modal();
     app.linking_in_progress = true;
     app.screen = Screen::Linking;
-    sigchat.set_status_text(t!("sigchat.status.initializing", locales::LANG));
+    // Busy animation plus staged status text for the whole ceremony;
+    // the LinkComplete and LinkError arms turn the busy state off.
+    sigchat.set_busy_state(true);
+    sigchat.set_status_text(t!("sigchat.status.contacting", locales::LANG));
     if let Err(e) = cmd_tx.send_blocking(Cmd::LinkDevice { device_name: name }) {
         log::warn!("Cmd::LinkDevice send err: {:?}", e);
         app.linking_in_progress = false;
         app.screen = Screen::Menu;
+        sigchat.set_busy_state(false);
         sigchat.notify("Worker unavailable; cannot link.");
     }
 }
@@ -778,6 +782,10 @@ fn handle_worker_event(
                         Some(&url),
                     );
                 }
+                // The modal blocked until dismissal; the key exchange
+                // and account write that follow a scan are not instant,
+                // so say so instead of leaving the last status up.
+                sigchat.set_status_text(t!("sigchat.status.finalizing", locales::LANG));
             }
         }
         Event::LinkComplete { device_name, aci, phone } => {
@@ -790,7 +798,18 @@ fn handle_worker_event(
             app.linked = true;
             app.linking_in_progress = false;
             app.screen = Screen::Linked { kind: LinkedKind::Success };
-            app.last_status = format!("device: {}\naci:    {}\nphone:  {}", device_name, aci, phone);
+            // End the ceremony visibly: busy off, and the banner xas
+            // showed as a full Linked screen becomes a modal here.
+            sigchat.set_busy_state(false);
+            sigchat.notify(&format!(
+                "{}\ndevice: {}\nphone:  {}",
+                t!("sigchat.account.link.done", locales::LANG),
+                device_name,
+                phone
+            ));
+            // The account tuple feeds identity_line for the status
+            // bar; the modal above already showed it in full.
+            app.last_status = String::new();
             app.account_device_name = Some(device_name);
             app.account_aci = Some(aci);
             app.account_phone = Some(phone);
