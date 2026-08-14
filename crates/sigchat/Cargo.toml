@@ -46,6 +46,9 @@ hosted = [
     "modals/hosted",
     "graphics-server/hosted",
     "tls/hosted",
+    "pddb/hosted",
+    "net/hosted",
+    "llio/hosted",
 ]
 precursor = [
     "blitstr2/precursor",
@@ -54,9 +57,16 @@ precursor = [
     "modals/precursor",
     "graphics-server/precursor",
     "tls/precursor",
+    "pddb/precursor",
+    "net/precursor",
+    "llio/precursor",
     "utralib/precursor",
     "utralib/precursor-pvt",
 ]
+
+# Same backend switch as crates/xous-app-signal: swaps the worker's
+# PddbStore from the in-memory mock to the real PDDB-backed store.
+pddb-real = ["presage-store-pddb/pddb-backend"]
 
 [dependencies]
 log = "0.4.14"

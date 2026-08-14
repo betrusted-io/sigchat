@@ -84,6 +84,14 @@ futures-timer = { git = "https://github.com/async-rs/futures-timer", rev = "07db
 git = "https://github.com/betrusted-io/ring-xous"
 rev = "5f86cb10bebd521a45fb3abb06995200aeda2948"
 
+# usb-device: betrusted fork, needed once pddb/hosted enters the graph
+# (pddb gen1 -> root-keys -> usb-device-xous wants the fork-only `log`
+# feature). Rev is what xous-core's own Cargo.lock resolves at
+# c4c3fd625, for parity with the hardware-verified build.
+[patch.crates-io.usb-device]
+git = "https://github.com/betrusted-io/usb-device.git"
+rev = "7ab6ba8120f3d7b6e0904a7ef33e27e192617fe9"
+
 # --- Fork model -------------------------------------------------------
 #
 # The Signal-stack forks (formerly directory-vendored under vendor/)
