@@ -2,6 +2,7 @@
 #![cfg_attr(target_os = "none", no_main)]
 
 mod api;
+mod convert;
 mod dialogue;
 mod store;
 use std::collections::VecDeque;

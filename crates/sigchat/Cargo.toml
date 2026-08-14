@@ -103,5 +103,8 @@ url = "2"
 # the same code.
 xous-signal-worker = { path = "../xous-signal-worker" }
 presage-store-pddb = { path = "../presage-store-pddb" }
+# Same canonical-URL declaration as crates/xous-signal-worker; the
+# workspace [patch] redirects it to the tunnell fork.
+presage = { git = "https://github.com/whisperfish/presage", rev = "600c4ed" }
 async-channel = { workspace = true }
 uuid = { version = "1", default-features = false, features = ["std", "v5"] }
