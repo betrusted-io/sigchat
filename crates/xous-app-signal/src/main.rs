@@ -138,6 +138,7 @@ unsafe extern "Rust" fn __getrandom_v03_custom(dest: *mut u8, len: usize) -> Res
 const CHAN_CAP: usize = 16;
 // Migrated >>>>>
 
+// Migrated <<<<<
 /// Construct the [`PddbStore`] the worker will use.
 ///
 /// Selects backend based on feature flags:
@@ -180,6 +181,7 @@ fn build_store() -> PddbStore {
     log::info!("xas: store=mock");
     PddbStore::with_mock_backend()
 }
+// Migrated >>>>>
 
 fn main() -> std::io::Result<()> {
     init_logger();

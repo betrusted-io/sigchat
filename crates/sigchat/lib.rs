@@ -260,6 +260,14 @@ impl<'a> SigChat<'a> {
                         self.chat.set_busy_state(false);
                         Ok(Account::read(SIGCHAT_ACCOUNT)?)
                     }
+                    // Link failure detail arrives asynchronously as
+                    // the worker's Event::LinkError, handled through
+                    // link_error() below; this synchronous path only
+                    // reports that no link was established here.
+                    _ => {
+                        self.chat.set_busy_state(false);
+                        Err(Error::new(ErrorKind::Other, "link did not complete"))
+                    }
                 }
             }
             Err(e) => {
@@ -344,13 +352,11 @@ impl<'a> SigChat<'a> {
             .alert_builder(t!("sigchat.number.title", locales::LANG));
         let builder = builder.field(Some(t!("sigchat.number", locales::LANG).to_string()), None);
         match builder.build() {
-            Ok(payloads) => match payloads.content()[0].content.as_str() {
-                Ok(number) => {
-                    log::info!("registration phone number = {:?}", number);
-                    Ok(number.to_string())
-                }
-                Err(e) => Err(Error::new(ErrorKind::InvalidData, e)),
-            },
+            Ok(payloads) => {
+                let number = payloads.content()[0].content.to_string();
+                log::info!("registration phone number = {:?}", number);
+                Ok(number)
+            }
             Err(_) => Err(Error::from(ErrorKind::ConnectionRefused)),
         }
     }
@@ -423,6 +429,21 @@ impl<'a> SigChat<'a> {
         match self.modals.get_radio_index() {
             Ok(button) => button == 0,
             _ => false,
+        }
+    }
+
+    /// Handle the worker's Event::LinkError: clear the busy state,
+    /// notify the user that linking failed, and offer to delete the
+    /// stored account so the next link attempt starts clean.
+    pub fn link_error(&self) {
+        self.chat.set_busy_state(false);
+        self.modals
+            .show_notification(t!("sigchat.account.link.fail", locales::LANG), None)
+            .expect("notification failed");
+        if self.yes_no_modal(t!("sigchat.account.delete.confirm", locales::LANG)) {
+            Account::delete(SIGCHAT_ACCOUNT).unwrap_or_else(|e| {
+                log::warn!("failed to delete unregistered account from pddb: {e}")
+            });
         }
     }
 

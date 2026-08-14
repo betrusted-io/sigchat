@@ -114,6 +114,7 @@ enum XasOp {
 // Migrated >>>>>
 }
 
+// Migrated <<<<<
 /// One screen state in the UI's stack-of-one model. See the
 /// module-level "State machine" section for the transition graph.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -204,6 +205,7 @@ enum SettingsItem {
     About,
     Logout,
 }
+// Migrated >>>>>
 
 /// The full UI state machine.
 ///

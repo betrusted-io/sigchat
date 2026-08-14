@@ -2,12 +2,23 @@
 #![cfg_attr(target_os = "none", no_main)]
 
 mod api;
+mod dialogue;
+mod store;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
 use api::*;
-use chat::{Chat, Event, POST_TEXT_MAX};
-use gam::{MenuItem, MenuPayload};
+use async_channel::{bounded, Sender};
+use chat::{Chat, Event as ChatEvent};
+use gam::MenuPayload;
 use locales::t;
 use num_traits::*;
+use presage_store_pddb::PddbStore;
 use sigchat::SigChat;
+use uuid::Uuid;
+use ux_api::minigfx::Point;
+use ux_api::service::api::Gid;
+use xous::{Message, CID};
 use xous_ipc::Buffer;
 use xous_signal_worker::{Cmd, Event, run_signal_worker};
 
@@ -38,6 +49,142 @@ const CHAN_CAP: usize = 16;
 use crate::dialogue::{SendStatus, ThreadMessage};
 use crate::store::MessageStore;
 
+/// Migrated from tunnell/xous-app-signal crates/xous-app-signal/src/gam_app.rs:
+/// the screen state machine and cursor enums that AppStub's fields
+/// and the worker-event handler reference. Copied verbatim.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Screen {
+    /// Pre-link app menu (Link / About / Help). Post-link the menu
+    /// is reduced to About / Help; the post-link landing screen is
+    /// [`Self::Home`] and the per-link control surface is
+    /// [`Self::Settings`].
+    Menu,
+    About,
+    /// Transient screen shown while waiting for the worker's
+    /// `Event::LinkUrl`. The QR-code modal opens on top of this
+    /// screen when the URL arrives.
+    Linking,
+    /// Wipe in progress. Exits only on `Event::LoggedOut`, which the
+    /// worker emits whether or not the clear succeeded. Deliberately
+    /// keyless: a half-done wipe is worse than waiting.
+    Wiping,
+    /// Terminal link banner. Auto-transitions to [`Self::Home`] on
+    /// `Success` after the user presses Enter; Enter on `Failure`
+    /// returns to the pre-link Menu.
+    Linked {
+        kind: LinkedKind,
+    },
+    /// Post-link landing: conversation list. Default screen after
+    /// `Event::LinkComplete`.
+    Home,
+    /// Per-conversation history view plus the in-screen compose
+    /// box.
+    Thread {
+        uuid: Uuid,
+    },
+    /// Post-link settings sub-menu (Profile / Help / About /
+    /// Logout). Reachable via F4 (or Esc) from [`Self::Home`].
+    Settings,
+    /// Account info display (Name / Number / ACI).
+    Profile,
+    /// FAQ + issue-tracker pointer.
+    Help,
+    /// Preflight failed: no Wi-Fi link or no DHCP lease. Shown
+    /// instead of attempting any network operation. Enter re-runs
+    /// the check; on success, transitions to the screen the user
+    /// was trying to reach (encoded in `next`).
+    NoInternet {
+        next: NextScreenAfterInternet,
+        reason: String,
+    },
+}
+
+/// What to do when the no-internet preflight clears. Embedded in
+/// `Screen::NoInternet` so the retry-on-Enter path knows where to
+/// transition.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NextScreenAfterInternet {
+    /// Pre-link path: the user was trying to Link.
+    Link,
+    /// Post-link path: the user was on Home (the post-link landing).
+    Home,
+}
+
+/// Outcome of the link flow. Carried in `Screen::Linked` so the
+/// renderer knows whether to show the success or failure banner.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LinkedKind {
+    Success,
+    Failure,
+}
+
+/// Cursor position on the top-level [`Screen::Menu`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MenuItem {
+    Link,
+    About,
+    Help,
+    /// Pre-link escape hatch for a stale store. Same `Cmd::Logout`
+    /// wipe as Settings -> Logout post-link. Also where
+    /// `Event::StaleStoreDetected` parks the cursor after the
+    /// worker refuses a link over leftover account state.
+    WipeSettings,
+}
+
+/// Items shown on `Screen::Settings`. Reachable via F4 (or Esc) from
+/// `Home` once the device is linked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SettingsItem {
+    Profile,
+    Help,
+    About,
+    Logout,
+}
+
+/// Migrated from tunnell/xous-app-signal crates/xous-app-signal/src/main.rs.
+/// Construct the [`PddbStore`] the worker will use.
+///
+/// Selects backend based on feature flags:
+///
+/// - default (hosted / smoke / probe-flow / probe-pddb): in-memory mock backend.
+/// - `pddb-real` on rv32-xous: real `PddbStore::with_pddb_backend`. On connect failure (PDDB service not yet
+///   up), logs a warning and falls back to mock so the binary still boots.
+///
+/// # Trust boundary
+///
+/// The returned [`PddbStore`] is the only persistence boundary for
+/// Signal-Protocol state. The mock backend is plaintext and is for
+/// hosted / probe builds only — production images must be built
+/// with `pddb-real` enabled.
+#[cfg(feature = "pddb-real")]
+fn build_store() -> PddbStore {
+    match PddbStore::with_pddb_backend() {
+        Ok(s) => {
+            log::info!("xas: store=PDDB (real)");
+            s
+        }
+        Err(e) => {
+            log::warn!("xas: PDDB connect failed ({}); falling back to mock", e);
+            PddbStore::with_mock_backend()
+        }
+    }
+}
+
+/// Mock-backend variant of [`build_store`] for builds without the
+/// `pddb-real` feature.
+///
+/// # Security
+///
+/// The mock backend keeps every store byte in plaintext RAM —
+/// suitable only for hosted-mode iteration and the Renode-driven
+/// probe binaries. Never select this variant for a binary intended
+/// to hold real registration data.
+#[cfg(not(feature = "pddb-real"))]
+fn build_store() -> PddbStore {
+    log::info!("xas: store=mock");
+    PddbStore::with_mock_backend()
+}
+
 /// This is a Migration Stub
 /// see tunnell/xous-app-signal/crates/xous-app-signal/main.rs
 struct AppStub {
@@ -66,26 +213,11 @@ struct AppStub {
 /// see tunnell/xous-app-signal/crates/xous-app-signal/main.rs
 impl Default for AppStub {
     fn default() -> Self {
-        AppStub {
-        gam,
-        content,
-        bounds,
-        screen: Screen::Menu,
-        selected: MenuItem::Link,
-        linked: false,
-        store: MessageStore::new(INBOX_CAPACITY),
-        llio: llio::Llio::new(&xns),
-        home_focus: 0,
-        compose_buffer: String::new(),
-        last_status: String::new(),
-        linking_in_progress: false,
-        settings_selected: SettingsItem::Profile,
-        account_device_name: None,
-        account_aci: None,
-        account_phone: None,
-        account_query_pending: false,
-        username_lookup_in_progress: false,
-        username_lookup_pending: None,
+        // The real construction needs the GAM handles (gam, content,
+        // bounds) that xas obtains from its own register_ux; in the
+        // merged app those come through libs/chat instead. Filled in
+        // with the AppStub bodies (WP6), like the methods below.
+        todo!();
     }
 }
 
@@ -160,8 +292,8 @@ fn wrapped_main() -> ! {
     );
 
     let cid = xous::connect(sid).unwrap();
-    chat.menu_add(MenuItem {
-        name: xous_ipc::String::from_str(t!("sigchat.menu.close", locales::LANG)),
+    chat.menu_add(gam::MenuItem {
+        name: String::from(t!("sigchat.menu.close", locales::LANG)),
         action_conn: Some(cid),
         action_opcode: SigchatOp::Menu as u32,
         action_payload: MenuPayload::Scalar([MenuOp::Noop as u32, 0, 0, 0]),
@@ -169,6 +301,7 @@ fn wrapped_main() -> ! {
     })
     .expect("failed add menu");
 
+    let store = build_store();
     let (cmd_tx, cmd_rx) = bounded::<Cmd>(CHAN_CAP);
     let (event_tx, event_rx) = bounded::<Event>(CHAN_CAP);
     let worker = run_signal_worker(store, cmd_rx, event_tx);
@@ -183,7 +316,7 @@ fn wrapped_main() -> ! {
     // a `SigchatOp::WorkerEvent` scalar so our main loop wakes and
     // drains the deque.
     let pending_events: Arc<Mutex<VecDeque<Event>>> = Arc::new(Mutex::new(VecDeque::new()));
-    let self_cid: CID = xous::connect(sid).map_err(|e| format!("self-connect: {:?}", e))?;
+    let self_cid: CID = xous::connect(sid).expect("self-connect failed");
     {
         let pending = pending_events.clone();
         let event_rx = event_rx.clone();
@@ -199,11 +332,15 @@ fn wrapped_main() -> ! {
                 }
                 log::warn!("xas/gam_app: event forwarder exited (event_rx closed)");
             })
-            .map_err(|e| format!("spawn forwarder: {}", e))?;
+            .expect("spawn forwarder failed");
     }
 
     // app is initialised as a Migration App Stub
     let mut app = AppStub::default();
+
+    // Modals handles for the worker-event handler; SigChat owns its
+    // own connection internally.
+    let modals_xns = xous_names::XousNames::new().unwrap();
 
     let mut sigchat = SigChat::new(&chat);
     let mut first_focus = true;
@@ -216,7 +353,7 @@ fn wrapped_main() -> ! {
                 log::info!("got Chat UI Event");
                 xous::msg_scalar_unpack!(msg, event_code, _, _, _, {
                     match FromPrimitive::from_usize(event_code) {
-                        Some(Event::Focus) => {
+                        Some(ChatEvent::Focus) => {
                             if first_focus {
                                 first_focus = false;
                                 match sigchat.connect() {
@@ -245,9 +382,9 @@ fn wrapped_main() -> ! {
             Some(SigchatOp::Post) => {
                 let buffer =
                     unsafe { Buffer::from_memory_message(msg.body.memory_message().unwrap()) };
-                let s = buffer
-                    .to_original::<xous_ipc::String<{ POST_TEXT_MAX }>, _>()
-                    .unwrap();
+                // libs/chat forwards the composed line as a plain
+                // rkyv'd String (see apps/mtxchat/src/main.rs).
+                let s = buffer.to_original::<String, _>().unwrap();
                 if s.len() > 0 {
                     // capture input instead of calling here, so message can drop and calling server is released
                     user_post = Some(s.to_string());
@@ -259,7 +396,7 @@ fn wrapped_main() -> ! {
                     q.drain(..).collect()
                 };
                 for ev in drained {
-                    handle_worker_event(&mut app, ev, &cmd_tx, &modals_xns);
+                    handle_worker_event(&mut app, ev, &cmd_tx, &modals_xns, &sigchat);
                 }
                 if let Err(e) = app.render() {
                     log::warn!("xas/gam_app: render after WorkerEvent: {}", e);
@@ -272,9 +409,8 @@ fn wrapped_main() -> ! {
             }
             _ => (),
         }
-        if let Some(_post) = user_post {
+        if let Some(_post) = user_post.take() {
             //sigchat.post(&post);
-            user_post = None;
         }
     }
 
@@ -319,10 +455,11 @@ fn wrapped_main() -> ! {
 /// extending this function, mirror that discipline — never log
 /// `body`, never `Debug`-print the whole `Event`.
 fn handle_worker_event(
-    app: &mut App,
+    app: &mut AppStub,
     event: Event,
     cmd_tx: &Sender<Cmd>,
     modals_xns: &xous_names::XousNames,
+    sigchat: &SigChat,
 ) {
     match event {
         Event::LinkUrl(url) => {
@@ -377,23 +514,11 @@ fn handle_worker_event(
         }
         Event::LinkError(msg) => {
             log::info!("failed to link Signal Account: {}", msg);
-            self.chat.set_busy_state(false);
-            Err(Error::new(
-                ErrorKind::Other,
-                "failed to link Signal Account",
-            ))
-            self.modals
-               .show_notification(t!("sigchat.account.link.fail", locales::LANG), None)
-               .expect("notification failed");
-            if self.yes_no_approval(&format!(
-                "{}\n{}",
-                t!("sigchat.account.delete.confirm", locales::LANG),
-                entry.description
-            )) {
-                Account::delete(SIGCHAT_ACCOUNT).unwrap_or_else(|e| {
-                    log::warn!("failed to delete unregistered account from pddb: {e}")
-                });
-            }
+            app.linking_in_progress = false;
+            // The busy-clear, failure notification and confirm-delete
+            // flow needs SigChat's chat and modals handles, so it
+            // lives there; see SigChat::link_error in lib.rs.
+            sigchat.link_error();
         }
         Event::StaleStoreDetected => {
             // The worker refused Cmd::LinkDevice: the store still holds
@@ -600,7 +725,7 @@ fn handle_worker_event(
 /// Stale responses (those arriving after the user navigated away
 /// from the New Chat modal) are silently dropped via the
 /// `username_lookup_in_progress` guard.
-fn handle_username_resolve_result(app: &mut App, result: Result<Option<Uuid>, String>) {
+fn handle_username_resolve_result(app: &mut AppStub, result: Result<Option<Uuid>, String>) {
     if !app.username_lookup_in_progress {
         // No-op: probably a stale response after the user navigated
         // away. Just clear the in-flight indicator if any.
