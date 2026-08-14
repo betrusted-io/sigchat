@@ -136,7 +136,7 @@ unsafe extern "Rust" fn __getrandom_v03_custom(dest: *mut u8, len: usize) -> Res
 /// post-Drop bare-`String` body exposure window bounded (SecretBox
 /// wrapping of message bodies is tracked in issue #37, item 3).
 const CHAN_CAP: usize = 16;
-// Migrated <<<<<
+// Migrated >>>>>
 
 /// Construct the [`PddbStore`] the worker will use.
 ///
