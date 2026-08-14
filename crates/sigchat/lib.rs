@@ -412,6 +412,19 @@ impl<'a> SigChat<'a> {
         self.name_modal(DEFAULT_DEVICE_NAME, t!("sigchat.account.link.name", locales::LANG))
     }
 
+    /// Blocking single-field text modal. `None` when the modal
+    /// machinery failed; the empty string when the user submitted
+    /// nothing.
+    pub fn text_modal(&self, prompt: &str, default: Option<&str>) -> Option<String> {
+        match self.modals.alert_builder(prompt).field(default.map(|d| d.to_string()), None).build() {
+            Ok(text) => Some(text.content()[0].content.to_string()),
+            Err(e) => {
+                log::warn!("text_modal failed: {e:?}");
+                None
+            }
+        }
+    }
+
     pub fn dialogue_set(&self, room_alias: Option<&str>) {
         self.chat
             .dialogue_set(SIGCHAT_DIALOGUE, room_alias)

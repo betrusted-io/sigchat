@@ -43,15 +43,12 @@ use xous_signal_worker::{Cmd, Event, run_signal_worker};
 const CHAN_CAP: usize = 16;
 
 
-/// This is a Migration Stub
-/// see tunnell/xous-app-signal/crates/xous-app-signal/main.rs
 use crate::dialogue::{SendStatus, ThreadMessage};
 use crate::store::MessageStore;
 
-/// Migrated from tunnell/xous-app-signal crates/xous-app-signal/src/gam_app.rs:
-/// the screen state machine and cursor enums that AppStub's fields
-/// and the worker-event handler reference. Copied verbatim, except
-/// as noted below.
+/// From xas (crates/xous-app-signal/src/gam_app.rs): the screen
+/// state machine the app state and the worker-event handler
+/// reference.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Screen {
     /// Pre-link app menu (Link / About / Help). Post-link the menu
@@ -118,38 +115,7 @@ enum LinkedKind {
     Failure,
 }
 
-/// Cursor position on the top-level [`Screen::Menu`].
-/// Dead in the merged app: MenuMatic owns menu navigation. Kept
-/// verbatim from xas gam_app.rs; delete when the Migrated markers
-/// are retired.
-#[allow(dead_code)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum MenuItem {
-    Link,
-    About,
-    Help,
-    /// Pre-link escape hatch for a stale store. Same `Cmd::Logout`
-    /// wipe as Settings -> Logout post-link. Also where
-    /// `Event::StaleStoreDetected` parks the cursor after the
-    /// worker refuses a link over leftover account state.
-    WipeSettings,
-}
-
-/// Items shown on `Screen::Settings`. Reachable via F4 (or Esc) from
-/// `Home` once the device is linked.
-/// Dead in the merged app: settings become modal flows. Kept
-/// verbatim from xas gam_app.rs; delete when the Migrated markers
-/// are retired.
-#[allow(dead_code)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum SettingsItem {
-    Profile,
-    Help,
-    About,
-    Logout,
-}
-
-/// Migrated from tunnell/xous-app-signal crates/xous-app-signal/src/main.rs.
+/// From xas (crates/xous-app-signal/src/main.rs).
 /// Construct the [`PddbStore`] the worker will use.
 ///
 /// Selects backend based on feature flags:
@@ -218,6 +184,15 @@ struct AppStub {
     account_query_pending: bool,
     username_lookup_in_progress: bool,
     username_lookup_pending: Option<String>,
+    /// Conversation uuids in overview post order (oldest activity
+    /// first, matching the Dialogue's timestamp sort), and the app's
+    /// mirror of the chat server's post selection while the overview
+    /// is showing. The mirror follows post_select's semantics
+    /// (libs/chat ui.rs:435-465): from no selection both directions
+    /// land on the newest row, then single steps with clamping, and
+    /// the Top and Bottom events resync the ends.
+    overview_uuids: Vec<Uuid>,
+    overview_sel: Option<usize>,
 }
 
 impl AppStub {
@@ -237,6 +212,8 @@ impl AppStub {
             account_query_pending: false,
             username_lookup_in_progress: false,
             username_lookup_pending: None,
+            overview_uuids: Vec::new(),
+            overview_sel: None,
         }
     }
 
@@ -262,6 +239,8 @@ impl AppStub {
         self.account_device_name = None;
         self.account_aci = None;
         self.account_phone = None;
+        self.overview_uuids.clear();
+        self.overview_sel = None;
         self.screen = Screen::Menu;
     }
 
@@ -286,11 +265,15 @@ impl AppStub {
     /// redraw. Everything else on screen is the Dialogue, which the
     /// chat server owns.
     fn render(&self, sigchat: &SigChat) {
-        let status = if self.last_status.is_empty() {
+        let mut status = if self.last_status.is_empty() {
             self.identity_line()
         } else {
             format!("{}  {}", self.identity_line(), self.last_status)
         };
+        let unread = self.store.total_unread();
+        if unread > 0 {
+            status = format!("{}  {} unread", status, unread);
+        }
         sigchat.set_status_idle_text(&status);
         sigchat.redraw();
     }
@@ -351,35 +334,159 @@ fn repost_row(app: &AppStub, sigchat: &SigChat, timestamp: u64) {
     }
 }
 
-/// The conversation picker: a modal radio list over the store's
-/// dialogue summaries. A richer Home list rendering can replace it
-/// later without moving this seam.
-fn pick_thread(app: &mut AppStub, sigchat: &SigChat) {
-    let entries: Vec<(Uuid, String)> = app
+/// Build (or rebuild) the conversation overview as the current
+/// Dialogue and make it the home surface: one row per conversation,
+/// oldest activity first so the newest sits at the bottom, and the
+/// chat server's selection bubble is the list cursor. Never
+/// DialogueSave; the overview is display-only state.
+fn show_overview(app: &mut AppStub, sigchat: &SigChat) {
+    sigchat.dialogue_set(Some("overview"));
+    app.overview_uuids.clear();
+    app.overview_sel = None;
+    let rows: Vec<(Uuid, String, u64, String)> = app
         .store
         .dialogues()
         .iter()
+        .rev() // summaries are newest-first; the Dialogue sorts ascending
         .map(|d| {
-            let mut label = d.display_name.clone();
+            let mut author = d.display_name.clone();
             if d.is_group {
-                label.push_str(" [group]");
+                author.push_str(" [group]");
+            }
+            let mut text = d.last_msg_snippet.clone();
+            if d.last_msg_outgoing {
+                let glyph = match d.last_msg_status {
+                    SendStatus::Pending => "..",
+                    SendStatus::Sent => "v ",
+                    SendStatus::Delivered => "vv",
+                    SendStatus::Failed => "! ",
+                };
+                text = format!("you: {}  {}", text, glyph);
             }
             if d.unread_count > 0 {
-                label.push_str(&format!(" ({} new)", d.unread_count));
+                text = format!("({} new) {}", d.unread_count, text);
             }
-            (d.uuid, label)
+            (d.uuid, author, d.last_msg_ts, text)
         })
         .collect();
-    if entries.is_empty() {
-        sigchat.notify("No conversations yet.");
+    if rows.is_empty() {
+        sigchat.post_add(
+            "sigchat",
+            unix_now_ms(),
+            "No conversations yet. F1: account and linking. F3: new message. F4: help.",
+        );
+    }
+    for (uuid, author, ts, text) in rows {
+        app.overview_uuids.push(uuid);
+        sigchat.post_add(&author, ts, &text);
+    }
+    app.screen = Screen::Home;
+    app.render(sigchat);
+}
+
+/// Move the overview selection mirror one step, following
+/// post_select's clamping.
+fn overview_move(app: &mut AppStub, delta: isize) {
+    if app.overview_uuids.is_empty() {
         return;
     }
-    let labels: Vec<String> = entries.iter().map(|(_, l)| l.clone()).collect();
-    if let Some(idx) = sigchat.radio("Conversations", &labels) {
-        if let Some((uuid, _)) = entries.get(idx) {
-            open_thread(app, sigchat, *uuid);
-        }
+    let last = app.overview_uuids.len() - 1;
+    app.overview_sel = Some(match (app.overview_sel, delta) {
+        (None, _) => last,
+        (Some(sel), d) if d < 0 => sel.saturating_sub(1),
+        (Some(sel), _) => (sel + 1).min(last),
+    });
+}
+
+/// Open the conversation under the overview cursor; with no cursor
+/// yet, the newest row, matching where the first Up or Down lands.
+fn open_selected(app: &mut AppStub, sigchat: &SigChat) {
+    if app.overview_uuids.is_empty() {
+        return;
     }
+    let idx = app.overview_sel.unwrap_or(app.overview_uuids.len() - 1);
+    if let Some(&uuid) = app.overview_uuids.get(idx) {
+        open_thread(app, sigchat, uuid);
+    }
+}
+
+/// F1: account and settings, one radio modal deep. The wipe entry
+/// keeps xas's typed-yes guard and stays disabled behind it for now;
+/// server change and the second-account basis switch are stubs with
+/// their intended shape named in the function-key proposal.
+fn account_menu(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
+    let labels: Vec<String> = ["Profile info", "Link new account", "Signal server", "Second account", "Wipe account"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    match sigchat.radio("Account and settings", &labels) {
+        Some(0) => {
+            sigchat.notify(&format!(
+                "phone:  {}
+device: {}
+aci:    {}",
+                app.account_phone.as_deref().unwrap_or("(not loaded)"),
+                app.account_device_name.as_deref().unwrap_or("(not loaded)"),
+                app.account_aci.as_deref().unwrap_or("(not loaded)"),
+            ));
+        }
+        Some(1) => start_link(app, sigchat, cmd_tx),
+        Some(2) => sigchat.notify("Changing the Signal server is not implemented yet."),
+        Some(3) => {
+            sigchat.notify(
+                "A second account in a hidden pddb basis is not implemented yet.",
+            );
+        }
+        Some(4) => match sigchat.text_modal("Type yes to wipe the Signal account from this device", None) {
+            Some(ref answer) if answer.trim() == "yes" => {
+                sigchat.notify("Wipe is not enabled yet in this build.");
+            }
+            _ => sigchat.notify("Wipe cancelled."),
+        },
+        _ => {}
+    }
+}
+
+/// F3: start a new conversation from a username or uuid, xas's
+/// drive_new_chat brought onto the worker's Cmd::ResolveUsername;
+/// the result lands in handle_username_resolve_result. Phone numbers
+/// are refused the way xas refused them (no CDSI on rv32).
+fn new_message(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
+    let input = match sigchat.text_modal("To: username (name.1234) or uuid", None) {
+        Some(text) => text.trim().to_string(),
+        None => return,
+    };
+    if input.is_empty() {
+        return;
+    }
+    if let Ok(uuid) = Uuid::parse_str(&input) {
+        open_thread(app, sigchat, uuid);
+        return;
+    }
+    if input.contains('.') && !input.starts_with('+') {
+        app.username_lookup_in_progress = true;
+        app.username_lookup_pending = Some(input.clone());
+        app.last_status = "looking up username ...".to_string();
+        app.render(sigchat);
+        if cmd_tx.send_blocking(Cmd::ResolveUsername(input)).is_err() {
+            app.username_lookup_in_progress = false;
+            sigchat.notify("Worker unavailable.");
+        }
+    } else {
+        sigchat.notify(
+            "Phone numbers alone cannot start\na chat here yet. Use a username\nlike name.1234, or a uuid.",
+        );
+    }
+}
+
+/// F4: help, two chained notification modals sized for the screen.
+fn show_help(sigchat: &SigChat) {
+    sigchat.notify(
+        "sigchat: Signal for Precursor (alpha).\n\nFirst time: press F1, pick 'Link new\naccount', then on your phone: Signal >\nSettings > Linked devices > Link new\ndevice, and scan the QR.\n\nYour chats are the home list.\nup / down : pick a chat\nright or Enter : open it\nF2 : back to the list\n\nIn a chat: type, then Enter to send.\nMarks: .. sending  v sent\nvv delivered  ! failed",
+    );
+    sigchat.notify(
+        "Keys:\nF1 : account and settings (profile,\nlink, server, wipe: it asks you to\ntype yes)\nF2 : chat list (home)\nF3 : new message. Enter a username\nlike name.1234 (phone numbers alone\ncannot start a chat here)\nF4 : this help\n\nThe center key raises the system\nmenu; the left arrow raises the\napp menu.\nWi-Fi lives in shellchat: wlan\nsetssid / setpass / join",
+    );
 }
 
 /// Link entry point: the modal flow from lib.rs in front of the
@@ -413,11 +520,20 @@ fn start_link(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
 fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, body: String) {
     let uuid = match app.screen {
         Screen::Thread { uuid } => uuid,
+        // Enter on the overview: the composed line (usually empty)
+        // opens the conversation under the cursor.
+        Screen::Home => {
+            open_selected(app, sigchat);
+            return;
+        }
         _ => {
             log::info!("composed line with no thread open; dropped ({} bytes)", body.len());
             return;
         }
     };
+    if body.trim().is_empty() {
+        return;
+    }
     if app.store.is_group_thread(uuid) {
         log::info!("compose into group thread refused");
         app.last_status = "Group reply not supported yet".to_string();
@@ -439,25 +555,7 @@ fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, bo
     }
 }
 
-/// First-focus view: land on the newest conversation when the store
-/// has any, otherwise an empty welcome dialogue with a hint post.
-fn initial_view(app: &mut AppStub, sigchat: &SigChat) {
-    let newest = app.store.dialogues().first().map(|d| d.uuid);
-    match newest {
-        Some(uuid) => open_thread(app, sigchat, uuid),
-        None => {
-            sigchat.dialogue_set(Some("welcome"));
-            sigchat.post_add(
-                "sigchat",
-                unix_now_ms(),
-                "No conversations yet. Menu (left arrow): Link device.",
-            );
-            app.render(sigchat);
-        }
-    }
-}
-
-/// Migrated from xas gam_app.rs:837-889: opt-in mock history for
+/// From xas gam_app.rs:837-889: opt-in mock history for
 /// hosted UI work, keyed on XAS_MOCK_MESSAGES=1. Harmless on rv32
 /// (no env there).
 fn seed_mock_messages_if_requested(app: &mut AppStub) {
@@ -656,9 +754,32 @@ fn wrapped_main() -> ! {
                             }
                             if first_focus {
                                 first_focus = false;
-                                initial_view(&mut app, &sigchat);
+                                show_overview(&mut app, &sigchat);
                             }
                             app.render(&sigchat);
+                        }
+                        Some(ChatEvent::F1) => account_menu(&mut app, &sigchat, &cmd_tx),
+                        Some(ChatEvent::F2) => show_overview(&mut app, &sigchat),
+                        Some(ChatEvent::F3) => new_message(&mut app, &sigchat, &cmd_tx),
+                        Some(ChatEvent::F4) => show_help(&sigchat),
+                        Some(ChatEvent::Up) if matches!(app.screen, Screen::Home) => {
+                            overview_move(&mut app, -1)
+                        }
+                        Some(ChatEvent::Down) if matches!(app.screen, Screen::Home) => {
+                            overview_move(&mut app, 1)
+                        }
+                        Some(ChatEvent::Right) if matches!(app.screen, Screen::Home) => {
+                            open_selected(&mut app, &sigchat)
+                        }
+                        Some(ChatEvent::Top) if matches!(app.screen, Screen::Home) => {
+                            if !app.overview_uuids.is_empty() {
+                                app.overview_sel = Some(0);
+                            }
+                        }
+                        Some(ChatEvent::Bottom) if matches!(app.screen, Screen::Home) => {
+                            if !app.overview_uuids.is_empty() {
+                                app.overview_sel = Some(app.overview_uuids.len() - 1);
+                            }
                         }
                         _ => (),
                     }
@@ -668,7 +789,7 @@ fn wrapped_main() -> ! {
                 log::info!("got Chat Menu Click");
                 xous::msg_scalar_unpack!(msg, menu_code, _, _, _, {
                     match FromPrimitive::from_usize(menu_code) {
-                        Some(MenuOp::Threads) => pick_thread(&mut app, &sigchat),
+                        Some(MenuOp::Threads) => show_overview(&mut app, &sigchat),
                         Some(MenuOp::Link) => start_link(&mut app, &sigchat, &cmd_tx),
                         Some(MenuOp::Help) => sigchat.help(),
                         Some(MenuOp::Noop) => {}
@@ -682,10 +803,11 @@ fn wrapped_main() -> ! {
                 // libs/chat forwards the composed line as a plain
                 // rkyv'd String (see apps/mtxchat/src/main.rs).
                 let s = buffer.to_original::<String, _>().unwrap();
-                if s.len() > 0 {
-                    // capture input instead of calling here, so message can drop and calling server is released
-                    user_post = Some(s.to_string());
-                }
+                // capture input instead of calling here, so message
+                // can drop and the calling server is released; empty
+                // lines matter too, Enter on the overview opens the
+                // selected conversation
+                user_post = Some(s.to_string());
             }
             Some(SigchatOp::WorkerEvent) => {
                 let drained: Vec<Event> = {
@@ -821,6 +943,7 @@ fn handle_worker_event(
                 Ok(()) => log::info!("xas/gam_app: Cmd::StartReceive sent ok"),
                 Err(e) => log::warn!("xas/gam_app: Cmd::StartReceive send err: {:?}", e),
             }
+            show_overview(app, sigchat);
         }
         Event::LinkError(msg) => {
             log::info!("failed to link Signal Account: {}", msg);
@@ -898,6 +1021,11 @@ fn handle_worker_event(
                     sigchat.post_add(&author, ts, &text);
                 }
             }
+            // On the overview, a new message re-ranks the list and
+            // bumps the unread counts; rebuild it in place.
+            if matches!(app.screen, Screen::Home) {
+                show_overview(app, sigchat);
+            }
             // Physical cue; a missed vibe must not affect delivery.
             app.llio.vibe(llio::VibePattern::Double).ok();
         }
@@ -964,7 +1092,7 @@ fn handle_worker_event(
                 if let Err(e) = cmd_tx.send_blocking(Cmd::StartReceive) {
                     log::warn!("xas/gam_app: Cmd::StartReceive send err: {:?}", e);
                 }
-                app.render(sigchat);
+                show_overview(app, sigchat);
             } else if matches!(app.screen, Screen::Profile) {
                 app.render(sigchat);
             }
