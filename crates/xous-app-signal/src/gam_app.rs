@@ -1699,7 +1699,7 @@ fn handle_worker_event(
                 );
             }
         }
-        Event::Message { sender, sender_phone, sender_name, body, timestamp, group_master_key } => {
+        Event::Message { sender, sender_phone, sender_name, body, timestamp, group_master_key, group_title: _ } => {
             // Pretty label preference: name → phone → UUID. The
             // contacts store typically has both name and phone for
             // peers who've been synced from the linked phone; only

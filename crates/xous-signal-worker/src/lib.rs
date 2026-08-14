@@ -1505,8 +1505,32 @@ async fn process_received(
                 }
             }
 
+            // Group title from the groups store, same lookup pattern
+            // as the contact resolution above. None when the group
+            // state has not been fetched yet; the UI falls back to
+            // its thread-key label and a later message re-resolves.
+            let group_title = match group_master_key.as_deref() {
+                Some(key_bytes) if key_bytes.len() == 32 => {
+                    let mut key = [0u8; 32];
+                    key.copy_from_slice(key_bytes);
+                    match store.group(key).await {
+                        Ok(Some(g)) if !g.title.is_empty() => Some(g.title),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+
             event_tx
-                .send(Event::Message { sender, sender_phone, sender_name, body, timestamp, group_master_key })
+                .send(Event::Message {
+                    sender,
+                    sender_phone,
+                    sender_name,
+                    body,
+                    timestamp,
+                    group_master_key,
+                    group_title,
+                })
                 .await
                 .is_ok()
         }

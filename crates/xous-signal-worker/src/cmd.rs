@@ -405,6 +405,13 @@ pub enum Event {
         /// treat like `body` — never log, never persist outside the
         /// PDDB-backed store (presage already keeps it there).
         group_master_key: Option<Vec<u8>>,
+        /// Decrypted group title from the groups store, looked up by
+        /// master key at emission time. `None` for 1:1 traffic and
+        /// for groups whose state has not been fetched yet (the
+        /// storage-service fetch can trail the first message); UIs
+        /// fall back to their thread-key label. Plaintext group
+        /// metadata: same logging discipline as `body`.
+        group_title: Option<String>,
     },
 
     /// Receive loop hit a fatal error and unwound. The

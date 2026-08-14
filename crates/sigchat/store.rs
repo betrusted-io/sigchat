@@ -22,6 +22,8 @@
 //! store contents. SecretBox wrapping of bodies is tracked in issue
 //! #37, item 3.
 
+use std::collections::HashMap;
+
 use uuid::Uuid;
 
 use crate::dialogue::{DialogueSummary, SendStatus, ThreadMessage, looks_like_raw_uuid, rebuild_summaries};
@@ -38,12 +40,21 @@ use crate::dialogue::{DialogueSummary, SendStatus, ThreadMessage, looks_like_raw
 pub struct MessageStore {
     messages: Vec<ThreadMessage>,
     dialogues: Vec<DialogueSummary>,
+    /// Explicit per-thread display titles (group names resolved from
+    /// the groups store). Wins over the author-label derivation in
+    /// `rebuild_summaries`.
+    thread_titles: HashMap<Uuid, String>,
     capacity: usize,
 }
 
 impl MessageStore {
     pub fn new(capacity: usize) -> Self {
-        Self { messages: Vec::with_capacity(capacity), dialogues: Vec::new(), capacity }
+        Self {
+            messages: Vec::with_capacity(capacity),
+            dialogues: Vec::new(),
+            thread_titles: HashMap::new(),
+            capacity,
+        }
     }
 
     // ---- read surface ----
@@ -169,6 +180,7 @@ impl MessageStore {
     pub fn clear(&mut self) {
         self.messages.clear();
         self.dialogues.clear();
+        self.thread_titles.clear();
     }
 
     /// Bulk-load rows, then rebuild once. **Bypasses the capacity
@@ -202,7 +214,19 @@ impl MessageStore {
         }
     }
 
-    fn rebuild(&mut self) { self.dialogues = rebuild_summaries(&self.messages); }
+    fn rebuild(&mut self) { self.dialogues = rebuild_summaries(&self.messages, &self.thread_titles); }
+
+    /// Record a thread's display title (a resolved group name).
+    /// Returns true when this changed the stored title, in which case
+    /// the summaries were rebuilt and the caller should repaint.
+    pub fn set_thread_title(&mut self, uuid: Uuid, title: &str) -> bool {
+        if title.is_empty() || self.thread_titles.get(&uuid).map(|t| t.as_str()) == Some(title) {
+            return false;
+        }
+        self.thread_titles.insert(uuid, title.to_string());
+        self.rebuild();
+        true
+    }
 }
 
 #[cfg(test)]

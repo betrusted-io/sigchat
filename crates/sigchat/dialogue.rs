@@ -110,10 +110,14 @@ pub struct DialogueSummary {
 /// O(N) over the input; xas's in-RAM message buffer is bounded so this
 /// is cheap to call on every message arrival.
 ///
-/// Display-name resolution: prefers any incoming message's
+/// Display-name resolution: an explicit thread title wins (group
+/// names resolved from the groups store), then any incoming message's
 /// `author_label`. If the conversation only contains outgoing messages
 /// the fallback is a short UUID prefix (`"uuid:1234abcd"`).
-pub fn rebuild_summaries(messages: &[ThreadMessage]) -> Vec<DialogueSummary> {
+pub fn rebuild_summaries(
+    messages: &[ThreadMessage],
+    thread_titles: &HashMap<Uuid, String>,
+) -> Vec<DialogueSummary> {
     let mut by_uuid: HashMap<Uuid, DialogueSummary> = HashMap::new();
     for m in messages {
         let entry = by_uuid.entry(m.uuid).or_insert_with(|| DialogueSummary {
@@ -152,6 +156,12 @@ pub fn rebuild_summaries(messages: &[ThreadMessage]) -> Vec<DialogueSummary> {
 
         if !m.outgoing && m.status == SendStatus::Sent && !m.read {
             entry.unread_count = entry.unread_count.saturating_add(1);
+        }
+    }
+
+    for (uuid, title) in thread_titles {
+        if let Some(entry) = by_uuid.get_mut(uuid) {
+            entry.display_name = title.clone();
         }
     }
 
@@ -330,13 +340,13 @@ mod tests {
 
     #[test]
     fn rebuild_empty_input_yields_empty() {
-        assert!(rebuild_summaries(&[]).is_empty());
+        assert!(rebuild_summaries(&[], &HashMap::new()).is_empty());
     }
 
     #[test]
     fn rebuild_single_incoming() {
         let msgs = vec![incoming(uuid_a(), 100, "hello", "Alice")];
-        let v = rebuild_summaries(&msgs);
+        let v = rebuild_summaries(&msgs, &HashMap::new());
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].uuid, uuid_a());
         assert_eq!(v[0].display_name, "Alice");
@@ -353,7 +363,7 @@ mod tests {
             incoming(uuid_a(), 200, "second", "Alice"),
             incoming(uuid_a(), 50, "earlier", "Alice"),
         ];
-        let v = rebuild_summaries(&msgs);
+        let v = rebuild_summaries(&msgs, &HashMap::new());
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].last_msg_ts, 200);
         assert_eq!(v[0].last_msg_snippet, "second");
@@ -366,7 +376,7 @@ mod tests {
             outgoing(uuid_a(), 100, "ping", SendStatus::Delivered),
             outgoing(uuid_a(), 200, "still ping", SendStatus::Pending),
         ];
-        let v = rebuild_summaries(&msgs);
+        let v = rebuild_summaries(&msgs, &HashMap::new());
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].unread_count, 0);
         assert!(v[0].last_msg_outgoing);
@@ -383,7 +393,7 @@ mod tests {
             outgoing(uuid_a(), 50, "hi there", SendStatus::Delivered),
             incoming(uuid_a(), 100, "hello", "Alice"),
         ];
-        let v = rebuild_summaries(&msgs);
+        let v = rebuild_summaries(&msgs, &HashMap::new());
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].display_name, "Alice");
     }
@@ -391,7 +401,7 @@ mod tests {
     #[test]
     fn rebuild_outgoing_only_uses_uuid_fallback_display_name() {
         let msgs = vec![outgoing(uuid_a(), 50, "anyone there?", SendStatus::Sent)];
-        let v = rebuild_summaries(&msgs);
+        let v = rebuild_summaries(&msgs, &HashMap::new());
         assert_eq!(v.len(), 1);
         assert!(v[0].display_name.starts_with("uuid:"));
     }
@@ -403,7 +413,7 @@ mod tests {
             incoming(uuid_b(), 300, "newest", "Bob"),
             incoming(uuid_a(), 200, "middle", "Alice"),
         ];
-        let v = rebuild_summaries(&msgs);
+        let v = rebuild_summaries(&msgs, &HashMap::new());
         assert_eq!(v.len(), 2);
         // Bob's 300 should come before Alice's 200 (latest of her two).
         assert_eq!(v[0].uuid, uuid_b());
@@ -416,7 +426,7 @@ mod tests {
     fn rebuild_long_body_is_ellipsized_in_snippet() {
         let body = "a".repeat(80);
         let msgs = vec![incoming(uuid_a(), 100, &body, "Alice")];
-        let v = rebuild_summaries(&msgs);
+        let v = rebuild_summaries(&msgs, &HashMap::new());
         // Snippet capped at 32 chars per the implementation.
         assert!(v[0].last_msg_snippet.chars().count() <= 32);
         assert!(v[0].last_msg_snippet.ends_with('…'));
@@ -434,7 +444,7 @@ mod tests {
         ];
         msgs[0].read = true;
         msgs[1].read = true;
-        let v = rebuild_summaries(&msgs);
+        let v = rebuild_summaries(&msgs, &HashMap::new());
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].unread_count, 1);
     }
@@ -445,7 +455,7 @@ mod tests {
         for m in &mut msgs {
             m.read = true;
         }
-        let v = rebuild_summaries(&msgs);
+        let v = rebuild_summaries(&msgs, &HashMap::new());
         assert_eq!(v.len(), 2);
         assert!(v.iter().all(|d| d.unread_count == 0));
     }
@@ -454,14 +464,32 @@ mod tests {
     fn rebuild_group_tag_propagates_to_summary() {
         let mut m = incoming(uuid_a(), 100, "party is off", "Bob");
         m.group = true;
-        let v = rebuild_summaries(&[m]);
+        let v = rebuild_summaries(&[m], &HashMap::new());
         assert!(v[0].is_group);
     }
 
     #[test]
     fn rebuild_plain_thread_is_not_group() {
         let msgs = vec![incoming(uuid_a(), 100, "hello", "Alice")];
-        assert!(!rebuild_summaries(&msgs)[0].is_group);
+        assert!(!rebuild_summaries(&msgs, &HashMap::new())[0].is_group);
+    }
+
+    #[test]
+    fn thread_title_overrides_author_label() {
+        let m = ThreadMessage {
+            uuid: Uuid::from_u128(7),
+            author_label: "Bob".to_string(),
+            body: "the party is off".to_string(),
+            timestamp: 1,
+            outgoing: false,
+            status: SendStatus::Sent,
+            read: false,
+            group: true,
+        };
+        let mut titles = HashMap::new();
+        titles.insert(Uuid::from_u128(7), "Party Planning".to_string());
+        let v = rebuild_summaries(&[m], &titles);
+        assert_eq!(v[0].display_name, "Party Planning");
     }
 
     #[test]
@@ -469,7 +497,7 @@ mod tests {
         let mut first = incoming(uuid_a(), 100, "one", "Bob");
         first.group = true;
         let second = incoming(uuid_a(), 200, "two", "Bob");
-        let v = rebuild_summaries(&[first, second]);
+        let v = rebuild_summaries(&[first, second], &HashMap::new());
         assert_eq!(v.len(), 1);
         assert!(v[0].is_group);
     }
@@ -480,7 +508,7 @@ mod tests {
             outgoing(uuid_a(), 100, "first", SendStatus::Delivered),
             outgoing(uuid_a(), 200, "second", SendStatus::Failed),
         ];
-        let v = rebuild_summaries(&msgs);
+        let v = rebuild_summaries(&msgs, &HashMap::new());
         assert_eq!(v[0].last_msg_status, SendStatus::Failed);
     }
 }

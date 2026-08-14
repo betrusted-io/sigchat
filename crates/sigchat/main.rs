@@ -831,7 +831,7 @@ fn handle_worker_event(
                 );
             }
         }
-        Event::Message { sender, sender_phone, sender_name, body, timestamp, group_master_key } => {
+        Event::Message { sender, sender_phone, sender_name, body, timestamp, group_master_key, group_title } => {
             // Pretty label preference: name → phone → UUID. The
             // contacts store typically has both name and phone for
             // peers who've been synced from the linked phone; only
@@ -865,6 +865,11 @@ fn handle_worker_event(
                 None => (sender_uuid, false),
             };
             app.store.push_incoming(uuid, author_label, body, timestamp, group);
+            // A resolved group name labels the thread; None keeps the
+            // uuid-prefix fallback until a later message resolves it.
+            if let Some(title) = group_title.as_deref() {
+                app.store.set_thread_title(uuid, title);
+            }
             // Live-append when the message's thread is on screen; the
             // batch-end render repaints, the PostAdd carries the row.
             if matches!(app.screen, Screen::Thread { uuid: current } if current == uuid) {
