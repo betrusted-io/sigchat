@@ -22,6 +22,12 @@ pub enum SigchatOp {
 #[derive(Debug, num_derive::FromPrimitive, num_derive::ToPrimitive)]
 pub enum MenuOp {
     Noop,
+    /// open the conversation picker
+    Threads,
+    /// start the device-link ceremony
+    Link,
+    /// show the chat navigation help
+    Help,
 }
 
 #[allow(dead_code)]

@@ -365,6 +365,49 @@ impl<'a> SigChat<'a> {
         self.chat.redraw();
     }
 
+    pub fn set_status_text(&self, msg: &str) {
+        self.chat.set_status_text(msg);
+    }
+
+    pub fn set_status_idle_text(&self, msg: &str) {
+        self.chat.set_status_idle_text(msg);
+    }
+
+    /// Add one post to the current Dialogue. In-memory only; the app
+    /// never sends DialogueSave (display-only usage, the presage
+    /// store is the persistent copy).
+    pub fn post_add(&self, author: &str, timestamp: u64, text: &str) {
+        self.chat
+            .post_add(author, timestamp, text, None)
+            .unwrap_or_else(|e| log::warn!("post_add failed: {e:?}"));
+    }
+
+    /// Blocking notification modal.
+    pub fn notify(&self, msg: &str) {
+        self.modals.show_notification(msg, None).unwrap_or_else(|e| log::warn!("notify failed: {e:?}"));
+    }
+
+    /// Blocking radio-list modal. Returns the chosen index, or None
+    /// if the modal machinery failed.
+    pub fn radio(&self, title: &str, items: &[String]) -> Option<usize> {
+        for item in items {
+            if let Err(e) = self.modals.add_list_item(item) {
+                log::warn!("radio add_list_item failed: {e:?}");
+                return None;
+            }
+        }
+        if let Err(e) = self.modals.get_radiobutton(title) {
+            log::warn!("radio get_radiobutton failed: {e:?}");
+            return None;
+        }
+        self.modals.get_radio_index().ok()
+    }
+
+    /// The device-name prompt from the link ceremony.
+    pub fn device_name_modal(&self) -> String {
+        self.name_modal(DEFAULT_DEVICE_NAME, t!("sigchat.account.link.name", locales::LANG))
+    }
+
     pub fn dialogue_set(&self, room_alias: Option<&str>) {
         self.chat
             .dialogue_set(SIGCHAT_DIALOGUE, room_alias)

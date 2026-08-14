@@ -17,8 +17,6 @@ use num_traits::*;
 use presage_store_pddb::PddbStore;
 use sigchat::SigChat;
 use uuid::Uuid;
-use ux_api::minigfx::Point;
-use ux_api::service::api::Gid;
 use xous::{Message, CID};
 use xous_ipc::Buffer;
 use xous_signal_worker::{Cmd, Event, run_signal_worker};
@@ -52,7 +50,8 @@ use crate::store::MessageStore;
 
 /// Migrated from tunnell/xous-app-signal crates/xous-app-signal/src/gam_app.rs:
 /// the screen state machine and cursor enums that AppStub's fields
-/// and the worker-event handler reference. Copied verbatim.
+/// and the worker-event handler reference. Copied verbatim, except
+/// as noted below.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Screen {
     /// Pre-link app menu (Link / About / Help). Post-link the menu
@@ -120,6 +119,10 @@ enum LinkedKind {
 }
 
 /// Cursor position on the top-level [`Screen::Menu`].
+/// Dead in the merged app: MenuMatic owns menu navigation. Kept
+/// verbatim from xas gam_app.rs; delete when the Migrated markers
+/// are retired.
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MenuItem {
     Link,
@@ -134,6 +137,10 @@ enum MenuItem {
 
 /// Items shown on `Screen::Settings`. Reachable via F4 (or Esc) from
 /// `Home` once the device is linked.
+/// Dead in the merged app: settings become modal flows. Kept
+/// verbatim from xas gam_app.rs; delete when the Migrated markers
+/// are retired.
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SettingsItem {
     Profile,
@@ -186,22 +193,25 @@ fn build_store() -> PddbStore {
     PddbStore::with_mock_backend()
 }
 
-/// This is a Migration Stub
-/// see tunnell/xous-app-signal/crates/xous-app-signal/main.rs
+/// In-RAM message cap, from xas gam_app.rs:96. seed() bypasses it so
+/// the mock history can exceed it deliberately.
+const INBOX_CAPACITY: usize = 5;
+
+/// The migrated App state, minus everything the hand-rolled renderer
+/// owned. Compared to xas's App (gam_app.rs), gam/content/bounds are
+/// gone (the GAM context lives inside libs/chat and this app never
+/// draws), compose_buffer is gone (compose arrives as a whole IME
+/// line at SigchatOp::Post), and the cursor fields selected,
+/// settings_selected are gone (MenuMatic and modals own navigation).
+/// The write_* renderers dissolved into libs/chat surfaces.
 struct AppStub {
-    gam: gam::Gam,
-    content: Gid,
-    bounds: Point,
     screen: Screen,
-    selected: MenuItem,
     linked: bool,
     store: MessageStore,
     llio: llio::Llio,
     home_focus: usize,
-    compose_buffer: String,
     last_status: String,
     linking_in_progress: bool,
-    settings_selected: SettingsItem,
     account_device_name: Option<String>,
     account_aci: Option<String>,
     account_phone: Option<String>,
@@ -210,35 +220,296 @@ struct AppStub {
     username_lookup_pending: Option<String>,
 }
 
-/// This is a Migration Stub
-/// see tunnell/xous-app-signal/crates/xous-app-signal/main.rs
-impl Default for AppStub {
-    fn default() -> Self {
-        // The real construction needs the GAM handles (gam, content,
-        // bounds) that xas obtains from its own register_ux; in the
-        // merged app those come through libs/chat instead. Filled in
-        // with the AppStub bodies (WP6), like the methods below.
-        todo!();
+impl AppStub {
+    fn new() -> Self {
+        let xns = xous_names::XousNames::new().unwrap();
+        AppStub {
+            screen: Screen::Menu,
+            linked: false,
+            store: MessageStore::new(INBOX_CAPACITY),
+            llio: llio::Llio::new(&xns),
+            home_focus: 0,
+            last_status: String::new(),
+            linking_in_progress: false,
+            account_device_name: None,
+            account_aci: None,
+            account_phone: None,
+            account_query_pending: false,
+            username_lookup_in_progress: false,
+            username_lookup_pending: None,
+        }
+    }
+
+    /// Return App state to the never-linked baseline: wipe the store
+    /// and the cached account tuple. Shared by the `Event::LoggedOut`,
+    /// `Event::SignalAuthExpired`, and `Event::SignalConflictingDevice`
+    /// arms; the caller sets (or clears) `last_status` for its
+    /// specific banner and triggers the re-render.
+    /// (xas gam_app.rs:323-341, minus the dead cursor and compose
+    /// fields.)
+    fn reset_to_unlinked(&mut self) {
+        self.linked = false;
+        self.store.clear();
+        self.home_focus = 0;
+        self.linking_in_progress = false;
+        // Also drop any in-flight username lookup: a stale
+        // Event::UsernameResolveResult arriving after the wipe would
+        // otherwise pass handle_username_resolve_result's staleness
+        // guard and open a Thread screen (or clobber the re-link
+        // banner) on an unlinked app.
+        self.username_lookup_in_progress = false;
+        self.username_lookup_pending = None;
+        self.account_device_name = None;
+        self.account_aci = None;
+        self.account_phone = None;
+        self.screen = Screen::Menu;
+    }
+
+    /// Which account this device is acting as, shown as the chat
+    /// status idle text. `(unlinked)` is a claim, not a default: it
+    /// is shown only once a lookup has actually come back saying so.
+    /// While one is in flight, or we are linked but the fields have
+    /// not arrived, say so. (xas gam_app.rs:520-534.)
+    fn identity_line(&self) -> String {
+        if self.account_query_pending {
+            return "(loading linked account…)".to_string();
+        }
+        match (self.linked, self.account_phone.as_deref(), self.account_device_name.as_deref()) {
+            (true, Some(phone), Some(name)) => format!("{}  ({})", phone, name),
+            (true, Some(phone), None) => phone.to_string(),
+            (true, None, _) => "(loading linked account…)".to_string(),
+            (false, _, _) => "(unlinked)".to_string(),
+        }
+    }
+
+    /// Repaint: the identity line into the status bar, then a chat
+    /// redraw. Everything else on screen is the Dialogue, which the
+    /// chat server owns.
+    fn render(&self, sigchat: &SigChat) {
+        let status = if self.last_status.is_empty() {
+            self.identity_line()
+        } else {
+            format!("{}  {}", self.identity_line(), self.last_status)
+        };
+        sigchat.set_status_idle_text(&status);
+        sigchat.redraw();
     }
 }
 
-/// This is a Migration Stub
-/// see tunnell/xous-app-signal/crates/xous-app-signal/main.rs
-impl AppStub {
-    fn reset_to_unlinked(&mut self) {todo!();}
-    fn menu_items(&self) -> [Option<MenuItem>; 4] {todo!();}
-    fn move_cursor(&mut self, delta: isize) {todo!();}
-    fn render(&self) -> Result<(), String> {todo!();}
-    fn identity_line(&self) -> String {todo!();}
-    fn write_menu(&self, out: &mut String) -> Result<(), String> {todo!();}
-    fn write_home(&self, out: &mut String) -> Result<(), String> {todo!();}
-    fn write_thread(&self, out: &mut String, uuid: &Uuid) -> Result<(), String> {todo!();}
-    fn settings_items(&self) -> [SettingsItem; 4] {todo!();}
-    fn settings_move(&mut self, delta: isize) {todo!();}
-    fn write_settings(&self, out: &mut String) -> Result<(), String> {todo!();}
-    fn write_profile(&self, out: &mut String) -> Result<(), String> {todo!();}
-    fn write_help(&self, out: &mut String) -> Result<(), String> {todo!();}
-    fn write_no_internet(&self, out: &mut String, reason: &str) -> Result<(), String> {todo!();}
+/// One post row for the current thread view: author label and text
+/// with the status glyph baked in (Post has no status field and the
+/// PostFlag ops are stubs upstream, so glyphs ride in the text; the
+/// glyph set is xas write_thread's, gam_app.rs:686-697).
+fn row_for(m: &ThreadMessage) -> (String, u64, String) {
+    if m.outgoing {
+        let glyph = match m.status {
+            SendStatus::Pending => "..",
+            SendStatus::Sent => "v ",
+            SendStatus::Delivered => "vv",
+            SendStatus::Failed => "! ",
+        };
+        ("You".to_string(), m.timestamp, format!("{}  {}", m.body, glyph))
+    } else {
+        (m.author_label.clone(), m.timestamp, m.body.clone())
+    }
+}
+
+/// The chat-side pddb key for a thread. App-chosen string; for mock
+/// data the uuid hex. Real hydrated threads will switch to the
+/// presage thread-descriptor sha256 hex so the chat key equals the
+/// store dict suffix.
+fn thread_key(uuid: &Uuid) -> String { format!("{}", uuid.simple()) }
+
+/// Switch the chat view to one thread: DialogueSet with the explicit
+/// key, one PostAdd per row, one redraw. Never DialogueSave; the
+/// presage store is the persistent copy (mtxchat's shipped pattern).
+fn open_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
+    app.store.mark_thread_read(uuid);
+    sigchat.dialogue_set(Some(&thread_key(&uuid)));
+    let rows: Vec<(String, u64, String)> = app.store.thread_messages(uuid).map(row_for).collect();
+    for (author, ts, text) in rows {
+        sigchat.post_add(&author, ts, &text);
+    }
+    if app.store.is_group_thread(uuid) {
+        sigchat.post_add("sigchat", unix_now_ms(), "[group chat: reply not supported yet]");
+    }
+    app.screen = Screen::Thread { uuid };
+    app.render(sigchat);
+}
+
+/// Re-post one outgoing row after its status changed. PostAdd with a
+/// matching author and timestamp replaces the existing post in the
+/// Dialogue (libs/chat dialogue.rs:108-127), so the glyph updates in
+/// place.
+fn repost_row(app: &AppStub, sigchat: &SigChat, timestamp: u64) {
+    if let Screen::Thread { uuid } = app.screen {
+        if let Some(m) = app.store.thread_messages(uuid).find(|m| m.timestamp == timestamp) {
+            let (author, ts, text) = row_for(m);
+            sigchat.post_add(&author, ts, &text);
+            sigchat.redraw();
+        }
+    }
+}
+
+/// The conversation picker: a modal radio list over the store's
+/// dialogue summaries. A richer Home list rendering can replace it
+/// later without moving this seam.
+fn pick_thread(app: &mut AppStub, sigchat: &SigChat) {
+    let entries: Vec<(Uuid, String)> = app
+        .store
+        .dialogues()
+        .iter()
+        .map(|d| {
+            let mut label = d.display_name.clone();
+            if d.is_group {
+                label.push_str(" [group]");
+            }
+            if d.unread_count > 0 {
+                label.push_str(&format!(" ({} new)", d.unread_count));
+            }
+            (d.uuid, label)
+        })
+        .collect();
+    if entries.is_empty() {
+        sigchat.notify("No conversations yet.");
+        return;
+    }
+    let labels: Vec<String> = entries.iter().map(|(_, l)| l.clone()).collect();
+    if let Some(idx) = sigchat.radio("Conversations", &labels) {
+        if let Some((uuid, _)) = entries.get(idx) {
+            open_thread(app, sigchat, *uuid);
+        }
+    }
+}
+
+/// Link entry point: the modal flow from lib.rs in front of the
+/// worker's Cmd::LinkDevice. The LinkUrl, LinkComplete and LinkError
+/// events land in handle_worker_event.
+fn start_link(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
+    if app.linked {
+        sigchat.notify("Already linked.");
+        return;
+    }
+    let name = sigchat.device_name_modal();
+    app.linking_in_progress = true;
+    app.screen = Screen::Linking;
+    sigchat.set_status_text(t!("sigchat.status.initializing", locales::LANG));
+    if let Err(e) = cmd_tx.send_blocking(Cmd::LinkDevice { device_name: name }) {
+        log::warn!("Cmd::LinkDevice send err: {:?}", e);
+        app.linking_in_progress = false;
+        app.screen = Screen::Menu;
+        sigchat.notify("Worker unavailable; cannot link.");
+    }
+}
+
+/// A composed line arrived for the current thread. The group
+/// reply-block lives here: libs/chat accepts a composed line for
+/// any dialogue, so the guard must sit where the line arrives or the
+/// 27d801d mis-deliver returns (xas send_compose, gam_app.rs:906-928).
+fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, body: String) {
+    let uuid = match app.screen {
+        Screen::Thread { uuid } => uuid,
+        _ => {
+            log::info!("composed line with no thread open; dropped ({} bytes)", body.len());
+            return;
+        }
+    };
+    if app.store.is_group_thread(uuid) {
+        log::info!("compose into group thread refused");
+        app.last_status = "Group reply not supported yet".to_string();
+        app.render(sigchat);
+        return;
+    }
+    let timestamp = unix_now_ms();
+    app.store.push_outgoing_pending(uuid, body.clone(), timestamp);
+    // optimistic local echo with the pending glyph
+    if let Some(m) = app.store.thread_messages(uuid).find(|m| m.timestamp == timestamp) {
+        let (author, ts, text) = row_for(m);
+        sigchat.post_add(&author, ts, &text);
+        sigchat.redraw();
+    }
+    let send = Cmd::SendMessage { recipient: uuid.to_string(), body, timestamp };
+    if cmd_tx.send_blocking(send).is_err() {
+        app.store.mark_send_failed(timestamp);
+        repost_row(app, sigchat, timestamp);
+    }
+}
+
+/// First-focus view: land on the newest conversation when the store
+/// has any, otherwise an empty welcome dialogue with a hint post.
+fn initial_view(app: &mut AppStub, sigchat: &SigChat) {
+    let newest = app.store.dialogues().first().map(|d| d.uuid);
+    match newest {
+        Some(uuid) => open_thread(app, sigchat, uuid),
+        None => {
+            sigchat.dialogue_set(Some("welcome"));
+            sigchat.post_add(
+                "sigchat",
+                unix_now_ms(),
+                "No conversations yet. Menu (left arrow): Link device.",
+            );
+            app.render(sigchat);
+        }
+    }
+}
+
+/// Migrated from xas gam_app.rs:837-889: opt-in mock history for
+/// hosted UI work, keyed on XAS_MOCK_MESSAGES=1. Harmless on rv32
+/// (no env there).
+fn seed_mock_messages_if_requested(app: &mut AppStub) {
+    if std::env::var("XAS_MOCK_MESSAGES").ok().as_deref() != Some("1") {
+        return;
+    }
+    log::info!("sigchat: XAS_MOCK_MESSAGES=1, seeding mock history");
+
+    let now_ms = unix_now_ms();
+    let alice = Uuid::from_u128(0x0a11ce_aaaaaa_bbbbbb_cccccc_dddddd_001);
+    let bob = Uuid::from_u128(0x0b0b_bbbbbb_cccccc_dddddd_eeeeee_002);
+    let dad = Uuid::from_u128(0xdad0_cccccc_dddddd_eeeeee_ffffff_003);
+    let unknown = Uuid::from_u128(0x9999_dddddd_eeeeee_ffffff_111111_004);
+    // Pseudo-thread uuid a GV2 group would file under (derived from
+    // a mock master key the same way handle_worker_event does it).
+    let party = Uuid::new_v5(&Uuid::NAMESPACE_OID, &[0x42u8; 32]);
+
+    let mocks: &[(Uuid, &str, &str, u64, bool, SendStatus, bool)] = &[
+        (alice, "Alice", "sure, meet at 6", 2 * 60_000, false, SendStatus::Sent, false),
+        (alice, "Alice", "I'll bring drinks", 1 * 60_000, false, SendStatus::Sent, false),
+        (alice, "Alice", "actually make it 6:30", 30_000, false, SendStatus::Sent, false),
+        (bob, "Bob", "did you get the file?", 12 * 60_000, false, SendStatus::Sent, false),
+        (bob, "You", "yes, on my way", 11 * 60_000, true, SendStatus::Delivered, false),
+        (bob, "Bob", "thanks!", 5 * 60_000, false, SendStatus::Sent, false),
+        (dad, "Dad", "lunch sunday?", 25 * 60 * 60_000, false, SendStatus::Sent, false),
+        (dad, "You", "On my way", 24 * 60 * 60_000, true, SendStatus::Delivered, false),
+        (unknown, "+14155550199", "Your Uber has arrived", 3 * 60 * 60_000, false, SendStatus::Sent, false),
+        (unknown, "+14155550199", "Your driver is waiting", 2 * 60 * 60_000, false, SendStatus::Sent, false),
+        (party, "Bob", "the party is off", 8 * 60_000, false, SendStatus::Sent, true),
+        (party, "Carol", "aw, next week then?", 7 * 60_000, false, SendStatus::Sent, true),
+    ];
+
+    app.store.seed(mocks.iter().map(|(uuid, label, body, age_ms, outgoing, status, group)| {
+        ThreadMessage {
+            uuid: *uuid,
+            author_label: label.to_string(),
+            body: body.to_string(),
+            timestamp: now_ms.saturating_sub(*age_ms),
+            outgoing: *outgoing,
+            status: *status,
+            read: *outgoing, // outgoing always read; incoming starts unread
+            group: *group,
+        }
+    }));
+    // Mark linked so the demo behaves like a populated device rather
+    // than the pre-link welcome.
+    app.linked = true;
+    app.screen = Screen::Home;
+    app.home_focus = 0;
+}
+
+/// Unix milliseconds, or 0 if the system clock is before the epoch.
+/// (xas gam_app.rs:891-896.)
+fn unix_now_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 
@@ -293,6 +564,20 @@ fn wrapped_main() -> ! {
     );
 
     let cid = xous::connect(sid).unwrap();
+    for (name, op) in [
+        ("Conversations...", MenuOp::Threads),
+        ("Link device", MenuOp::Link),
+        ("Help", MenuOp::Help),
+    ] {
+        chat.menu_add(gam::MenuItem {
+            name: String::from(name),
+            action_conn: Some(cid),
+            action_opcode: SigchatOp::Menu as u32,
+            action_payload: MenuPayload::Scalar([op as u32, 0, 0, 0]),
+            close_on_select: true,
+        })
+        .expect("failed add menu");
+    }
     chat.menu_add(gam::MenuItem {
         name: String::from(t!("sigchat.menu.close", locales::LANG)),
         action_conn: Some(cid),
@@ -336,14 +621,14 @@ fn wrapped_main() -> ! {
             .expect("spawn forwarder failed");
     }
 
-    // app is initialised as a Migration App Stub
-    let mut app = AppStub::default();
+    let mut app = AppStub::new();
+    seed_mock_messages_if_requested(&mut app);
 
     // Modals handles for the worker-event handler; SigChat owns its
     // own connection internally.
     let modals_xns = xous_names::XousNames::new().unwrap();
 
-    let mut sigchat = SigChat::new(&chat);
+    let sigchat = SigChat::new(&chat);
     let mut first_focus = true;
     let mut user_post: Option<String> = None;
     loop {
@@ -355,17 +640,21 @@ fn wrapped_main() -> ! {
                 xous::msg_scalar_unpack!(msg, event_code, _, _, _, {
                     match FromPrimitive::from_usize(event_code) {
                         Some(ChatEvent::Focus) => {
-                            if first_focus {
-                                first_focus = false;
-                                match sigchat.connect() {
-                                    Ok(true) => log::info!("connected to Signal Account"),
-                                    Ok(false) => log::info!("not connected to Signal Account"),
-                                    Err(e) => {
-                                        log::warn!("error while connecting to Signal Account: {e}")
-                                    }
+                            // The repeating non-blocking account probe
+                            // (xas gam_app.rs:1277-1283): foreground is
+                            // the first moment the PDDB is reliably
+                            // unlocked, and the guard stops re-asking
+                            // once an answer or a link has arrived.
+                            if !app.linked && app.account_aci.is_none() {
+                                if cmd_tx.send_blocking(Cmd::GetAccountInfo).is_ok() {
+                                    app.account_query_pending = true;
                                 }
                             }
-                            sigchat.redraw();
+                            if first_focus {
+                                first_focus = false;
+                                initial_view(&mut app, &sigchat);
+                            }
+                            app.render(&sigchat);
                         }
                         _ => (),
                     }
@@ -375,6 +664,9 @@ fn wrapped_main() -> ! {
                 log::info!("got Chat Menu Click");
                 xous::msg_scalar_unpack!(msg, menu_code, _, _, _, {
                     match FromPrimitive::from_usize(menu_code) {
+                        Some(MenuOp::Threads) => pick_thread(&mut app, &sigchat),
+                        Some(MenuOp::Link) => start_link(&mut app, &sigchat, &cmd_tx),
+                        Some(MenuOp::Help) => sigchat.help(),
                         Some(MenuOp::Noop) => {}
                         _ => (),
                     }
@@ -399,9 +691,7 @@ fn wrapped_main() -> ! {
                 for ev in drained {
                     handle_worker_event(&mut app, ev, &cmd_tx, &modals_xns, &sigchat);
                 }
-                if let Err(e) = app.render() {
-                    log::warn!("xas/gam_app: render after WorkerEvent: {}", e);
-                }
+                app.render(&sigchat);
             }
             Some(SigchatOp::Rawkeys) => log::info!("got sigchat rawkeys"),
             Some(SigchatOp::Quit) => {
@@ -410,8 +700,8 @@ fn wrapped_main() -> ! {
             }
             _ => (),
         }
-        if let Some(_post) = user_post.take() {
-            //sigchat.post(&post);
+        if let Some(post) = user_post.take() {
+            handle_compose(&mut app, &sigchat, &cmd_tx, post);
         }
     }
 
@@ -479,12 +769,12 @@ fn handle_worker_event(
             // provisioning WS alive waiting for the encrypted
             // envelope. After the user scans + dismisses, we keep
             // looping; LinkComplete or LinkError will arrive next.
+            // Same scan-instruction locale string manager.rs's QR
+            // modal uses.
             if app.linking_in_progress {
                 if let Ok(modals) = modals::Modals::new(modals_xns) {
                     let _ = modals.show_notification(
-                        "Signal on phone.\n\
-                         Scan QR, then press any key.\n\
-                         Don't transfer old messages.",
+                        t!("sigchat.account.link.scan", locales::LANG),
                         Some(&url),
                     );
                 }
@@ -575,6 +865,15 @@ fn handle_worker_event(
                 None => (sender_uuid, false),
             };
             app.store.push_incoming(uuid, author_label, body, timestamp, group);
+            // Live-append when the message's thread is on screen; the
+            // batch-end render repaints, the PostAdd carries the row.
+            if matches!(app.screen, Screen::Thread { uuid: current } if current == uuid) {
+                if let Some(m) = app.store.thread_messages(uuid).find(|m| m.timestamp == timestamp)
+                {
+                    let (author, ts, text) = row_for(m);
+                    sigchat.post_add(&author, ts, &text);
+                }
+            }
             // Physical cue; a missed vibe must not affect delivery.
             app.llio.vibe(llio::VibePattern::Double).ok();
         }
@@ -595,13 +894,17 @@ fn handle_worker_event(
             //
             // Otherwise (no match), the worker emitted an event for
             // a send we don't have an optimistic row for. Log + ignore.
-            if !app.store.mark_send_delivered(timestamp) {
+            if app.store.mark_send_delivered(timestamp) {
+                repost_row(app, sigchat, timestamp);
+            } else {
                 log::info!("xas/gam_app: SendComplete ts={} with no matching pending row", timestamp);
             }
         }
         Event::SendError { reason, timestamp } => {
             let matched = timestamp.is_some_and(|ts| app.store.mark_send_failed(ts));
-            if !matched {
+            if matched {
+                repost_row(app, sigchat, timestamp.unwrap());
+            } else {
                 log::warn!(
                     "xas/gam_app: SendError reason={} ts={:?} with no matching row",
                     reason,
@@ -637,9 +940,9 @@ fn handle_worker_event(
                 if let Err(e) = cmd_tx.send_blocking(Cmd::StartReceive) {
                     log::warn!("xas/gam_app: Cmd::StartReceive send err: {:?}", e);
                 }
-                let _ = app.render();
+                app.render(sigchat);
             } else if matches!(app.screen, Screen::Profile) {
-                let _ = app.render();
+                app.render(sigchat);
             }
         }
         Event::AccountInfo(Err(reason)) => {
@@ -658,13 +961,13 @@ fn handle_worker_event(
             if app.store.resolve_author_labels(aci_uuid, &name)
                 && matches!(app.screen, Screen::Home | Screen::Thread { .. })
             {
-                let _ = app.render();
+                app.render(sigchat);
             }
         }
         Event::SyncComplete => {
             log::info!("xas/gam_app: SyncComplete");
             if matches!(app.screen, Screen::Home | Screen::Thread { .. } | Screen::Settings) {
-                let _ = app.render();
+                app.render(sigchat);
             }
         }
         Event::SyncError(reason) => {
@@ -681,7 +984,7 @@ fn handle_worker_event(
             // no cached account info.
             app.reset_to_unlinked();
             app.last_status.clear();
-            let _ = app.render();
+            app.render(sigchat);
         }
         Event::SignalAuthExpired(reason) => {
             log::warn!("xas/gam_app: SignalAuthExpired: {}", reason);
@@ -692,7 +995,7 @@ fn handle_worker_event(
             // the device is generally broken.
             app.reset_to_unlinked();
             app.last_status = format!("Signal authentication expired:\n{}\n\nPlease re-link.", reason);
-            let _ = app.render();
+            app.render(sigchat);
         }
         Event::SignalConflictingDevice(reason) => {
             log::warn!("xas/gam_app: SignalConflictingDevice: {}", reason);
@@ -705,13 +1008,13 @@ fn handle_worker_event(
             // need to re-link this device to use it.
             app.reset_to_unlinked();
             app.last_status = format!("Another device took over:\n{}\n\nPlease re-link.", reason);
-            let _ = app.render();
+            app.render(sigchat);
         }
         Event::UsernameResolveResult(result) => {
             log::info!("xas/gam_app: UsernameResolveResult: {:?}", result);
             // The Cmd::ResolveUsername caller stores its pending state
             // on app (see drive_new_chat). Apply the result here.
-            handle_username_resolve_result(app, result);
+            handle_username_resolve_result(app, result, sigchat);
         }
         Event::Pong | Event::Whoami(_) => {}
     }
@@ -726,7 +1029,11 @@ fn handle_worker_event(
 /// Stale responses (those arriving after the user navigated away
 /// from the New Chat modal) are silently dropped via the
 /// `username_lookup_in_progress` guard.
-fn handle_username_resolve_result(app: &mut AppStub, result: Result<Option<Uuid>, String>) {
+fn handle_username_resolve_result(
+    app: &mut AppStub,
+    result: Result<Option<Uuid>, String>,
+    sigchat: &SigChat,
+) {
     if !app.username_lookup_in_progress {
         // No-op: probably a stale response after the user navigated
         // away. Just clear the in-flight indicator if any.
@@ -743,18 +1050,18 @@ fn handle_username_resolve_result(app: &mut AppStub, result: Result<Option<Uuid>
                 app.store.resolve_author_labels(uuid, &name);
             }
             app.screen = Screen::Thread { uuid };
-            let _ = app.render();
+            app.render(sigchat);
         }
         Ok(None) => {
             log::info!("xas/gam_app: username not found");
             // Surface as last_status banner for the next render cycle.
             app.last_status = "Username not found.".to_string();
-            let _ = app.render();
+            app.render(sigchat);
         }
         Err(reason) => {
             log::warn!("xas/gam_app: username lookup err: {}", reason);
             app.last_status = format!("Lookup failed:\n{}", reason);
-            let _ = app.render();
+            app.render(sigchat);
         }
     }
 }
