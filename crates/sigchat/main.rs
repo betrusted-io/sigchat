@@ -682,6 +682,10 @@ fn wrapped_main() -> ! {
         })
         .expect("failed add menu");
     }
+    // tray icons for the four function keys: account, chats, new message, help.
+    // The emoji glyph sheet ships in both the hosted and precursor blitstr2 builds.
+    chat.set_icontray_labels(["\u{2699}", "\u{1F4AC}", "\u{1F4DD}", "\u{2753}"])
+        .unwrap_or_else(|e| log::warn!("set_icontray_labels failed: {e:?}"));
     chat.menu_add(gam::MenuItem {
         name: String::from(t!("sigchat.menu.close", locales::LANG)),
         action_conn: Some(cid),
