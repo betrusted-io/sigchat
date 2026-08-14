@@ -1,0 +1,97 @@
+# Derived from the pre-merge sigchat root manifest (git show
+# c244250:Cargo.toml) with three structural changes for the merged
+# workspace:
+#
+# - path deps retargeted from ../xous-core to ../../../repos/xous-core,
+#   the sibling checkout every other member crate references (see
+#   crates/xous-app-signal/Cargo.toml);
+# - the member-level [patch] sections and the rkyv 0.4.3 / ring /
+#   rustls / ureq pins dropped: patches live in the workspace root
+#   manifest, and rkyv/xous-ipc versions now follow what the
+#   xous-core checkout at c4c3fd625 uses (rkyv 0.8.8, xous-ipc
+#   0.10.10);
+# - explicit [lib] and [[bin]] paths, because the sources sit at the
+#   crate root (moved verbatim from the old repo's src/), not under
+#   src/.
+#
+# Deps not used by any current source file (codec, trng, com,
+# ime-plugin-*, content-plugin-api, percent-encoding, serde, ureq,
+# sct, rustls-webpki, ring) were not carried over; graphics-server,
+# ux-api, blitstr2 and utralib are declared only to fan out the
+# hosted/precursor features, mirroring crates/xous-app-signal.
+
+[package]
+name = "sigchat"
+version = "0.1.0"
+authors = ["john <john@nhoj.info>"]
+edition = "2018"
+description = "sigchat"
+
+[lib]
+path = "lib.rs"
+
+[[bin]]
+name = "sigchat"
+path = "main.rs"
+
+[features]
+# Build profiles for the two Xous environments, cascading to each
+# feature-gated xous-core service; same pattern and dep list as
+# crates/xous-app-signal, plus tls (which xous-app-signal does not
+# depend on).
+hosted = [
+    "blitstr2/hosted",
+    "ux-api/hosted",
+    "gam/hosted",
+    "modals/hosted",
+    "graphics-server/hosted",
+    "tls/hosted",
+]
+precursor = [
+    "blitstr2/precursor",
+    "ux-api/precursor",
+    "gam/precursor",
+    "modals/precursor",
+    "graphics-server/precursor",
+    "tls/precursor",
+    "utralib/precursor",
+    "utralib/precursor-pvt",
+]
+
+[dependencies]
+log = "0.4.14"
+num-derive = { version = "0.4.2", default-features = false }
+num-traits = { version = "0.2.14", default-features = false }
+xous = "0.9.70"
+xous-ipc = "0.10.10"
+log-server = { package = "xous-api-log", version = "0.1.69" }
+ticktimer-server = { package = "xous-api-ticktimer", version = "0.9.70" }
+xous-names = { package = "xous-api-names", version = "0.9.71" }
+gam = { path = "../../../repos/xous-core/services/gam" }
+graphics-server = { path = "../../../repos/xous-core/services/graphics-server", default-features = false }
+ux-api = { path = "../../../repos/xous-core/libs/ux-api", default-features = false }
+blitstr2 = { path = "../../../repos/xous-core/libs/blitstr2", default-features = false }
+utralib = { version = "0.1.27", default-features = false }
+locales = { path = "../../../repos/xous-core/locales" }
+com_rs = { git = "https://github.com/betrusted-io/com_rs", rev = "891bdd3ca8e41f81510d112483e178aea3e3a921" }
+llio = { path = "../../../repos/xous-core/services/llio" }
+net = { path = "../../../repos/xous-core/services/net" }
+pddb = { path = "../../../repos/xous-core/services/pddb" }
+chat = { path = "../../../repos/xous-core/libs/chat" }
+modals = { path = "../../../repos/xous-core/services/modals" }
+tls = { path = "../../../repos/xous-core/libs/tls" }
+rkyv = { version = "0.8.8", default-features = false, features = [
+    "std",
+    "alloc",
+] }
+rustls = { version = "0.22" }
+tungstenite = "0.21.0"
+url = "2"
+
+# Worker plumbing hand-copied into main.rs from xas (Migration
+# Stubs); these mirror the deps crates/xous-app-signal declares for
+# the same code.
+xous-signal-worker = { path = "../xous-signal-worker" }
+presage-store-pddb = { path = "../presage-store-pddb" }
+async-channel = { workspace = true }
+uuid = { version = "1", default-features = false, features = ["std", "v5"] }
