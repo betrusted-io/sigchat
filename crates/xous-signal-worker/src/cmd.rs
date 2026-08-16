@@ -340,10 +340,12 @@ pub enum Event {
     /// A single decrypted incoming message. Fields are flattened
     /// from `presage::libsignal_service::content::Content` for the
     /// same IPC reason `LinkComplete` is — string-typed payloads
-    /// cross the boundary cleanly. Only `DataMessage`-style text
-    /// bodies are surfaced; control / sync / receipt messages from
-    /// the receive stream are silently dropped at the worker (their
-    /// effect on the store is already applied).
+    /// cross the boundary cleanly. Text bodies are surfaced from
+    /// `DataMessage`s and from sync-sent transcripts (this account's
+    /// own sends from the linked phone, flagged `outgoing`); other
+    /// control / receipt messages from the receive stream are
+    /// silently dropped at the worker (their effect on the store is
+    /// already applied).
     ///
     /// # Trust boundary
     ///
@@ -366,9 +368,12 @@ pub enum Event {
     /// 3. The string lives in RAM only — `Drop` of this struct deallocates without zeroizing. Defense in
     ///    depth would require a `Zeroizing<String>` wrapper here; out of scope for the channel surface.
     Message {
-        /// `service_id_string()` of the sender — the thread key the
-        /// UI groups conversations by. libsignal-authenticated; see
-        /// the variant's `# Trust boundary`.
+        /// `service_id_string()` of the thread peer — the key the UI
+        /// groups conversations by. The message's sender for inbound
+        /// traffic; the transcript's destination when `outgoing` (the
+        /// sender of a sync-sent transcript is this very account).
+        /// libsignal-authenticated; see the variant's
+        /// `# Trust boundary`.
         sender: String,
         /// Display-friendly phone-number form of the sender, resolved
         /// from the contacts store at the time the message was
@@ -412,6 +417,11 @@ pub enum Event {
         /// fall back to their thread-key label. Plaintext group
         /// metadata: same logging discipline as `body`.
         group_title: Option<String>,
+        /// True for a sync-sent transcript: this account's own
+        /// message, sent from the linked phone and observed here.
+        /// The UI files it as an outgoing "You" row (read, no vibe)
+        /// under the `sender` thread.
+        outgoing: bool,
     },
 
     /// Receive loop hit a fatal error and unwound. The
@@ -419,11 +429,31 @@ pub enum Event {
     /// re-link to resume.
     ReceiveError(String),
 
-    /// A `Cmd::SendMessage` succeeded. `timestamp` is the
-    /// server-side timestamp the message was tagged with — useful
-    /// to the UI for echoing the sent message into the conversation
-    /// list as an outgoing entry.
+    /// A `Cmd::SendMessage` succeeded: the Signal server accepted
+    /// the send and the store batch committed. This is server
+    /// acceptance, nothing more — the recipient's device has not
+    /// necessarily received anything yet (that proof arrives later
+    /// as [`Event::DeliveryReceipt`]). `timestamp` is the same
+    /// client-generated timestamp the UI used when it optimistically
+    /// appended the outgoing message, so it can find the row to mark
+    /// as sent.
     SendComplete { timestamp: u64 },
+
+    /// An inbound Signal DELIVERY receipt: the peer's device
+    /// acknowledged receiving the message(s) identified by
+    /// `timestamps`. Emitted for EVERY delivery receipt on the
+    /// receive stream — not only the ones matching the WsClosing
+    /// grace window — so the UI can walk its send ladder
+    /// (sending → sent → delivered) on wire proof instead of
+    /// claiming delivery at server accept (ISSUES r4 rows 5/6;
+    /// ignore/notes-r4-marks.md section 5.1).
+    ///
+    /// `timestamps` are the client-generated send timestamps the
+    /// receipt acknowledges (the same identity `SendComplete`
+    /// echoes). `sender` is the acknowledging peer's
+    /// `service_id_string()` — libsignal-authenticated, same trust
+    /// basis as [`Event::Message::sender`].
+    DeliveryReceipt { timestamps: Vec<u64>, sender: String },
 
     /// A `Cmd::SendMessage` failed. Common reasons:
     /// invalid recipient UUID, network error, recipient session

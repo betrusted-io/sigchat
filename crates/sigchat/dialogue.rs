@@ -31,9 +31,14 @@ use uuid::Uuid;
 ///
 /// Incoming messages are always `Sent` (the server delivered them to us;
 /// the term carries no meaning for the receive direction). Outgoing
-/// messages move through `Pending` (queued, awaiting the worker's
-/// `Event::SendComplete`) → `Delivered` (worker reported success) or
-/// `Failed` (worker reported `Event::SendError`).
+/// messages walk the ladder `Pending` (composed, awaiting the worker)
+/// → `Sent` (`Event::SendComplete`: the Signal server accepted the
+/// send) → `Delivered` (`Event::DeliveryReceipt`: the peer's device
+/// acknowledged it), or drop to `Failed` (`Event::SendError`). The
+/// words the UI renders for these are `sending` / `sent` /
+/// `delivered` / `NOT SENT` (ignore/notes-r4-marks.md section 5.1);
+/// `Delivered` is terminal against peers that never send read
+/// receipts, signal-cli included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendStatus {
     Pending,
@@ -170,6 +175,25 @@ pub fn rebuild_summaries(
     v
 }
 
+/// Fill the short-uuid fallback with a peer's typed username,
+/// wherever nothing better has resolved.
+///
+/// Called after [`rebuild_summaries`], whose thread-title and
+/// incoming-author-label resolution both take priority: a
+/// `display_name` that already left the `"uuid:"` fallback is
+/// untouched, so a contact or profile name resolved from a real
+/// message always outranks a username the user typed to start the
+/// chat (see `MessageStore::set_peer_username`).
+pub fn apply_username_hints(summaries: &mut [DialogueSummary], peer_usernames: &HashMap<Uuid, String>) {
+    for s in summaries.iter_mut() {
+        if s.display_name.starts_with("uuid:") {
+            if let Some(name) = peer_usernames.get(&s.uuid) {
+                s.display_name = name.clone();
+            }
+        }
+    }
+}
+
 /// Truncate `s` to at most `max` *characters* (not bytes), appending
 /// `'…'` if truncation happened. `max` must be ≥ 1; `max == 0` returns
 /// an empty string.
@@ -218,6 +242,19 @@ pub fn brief_relative(ts_ms: u64, now_ms: u64) -> String {
 fn short_uuid_label(uuid: &Uuid) -> String {
     let s = uuid.simple().to_string();
     let prefix: String = s.chars().take(8).collect();
+    format!("uuid:{}", prefix)
+}
+
+/// Display fallback for a message author whose label is still the
+/// raw UUID string the worker passed through. Takes the *label*
+/// (dashed or undashed hex form), not the thread uuid: a group
+/// message files under a pseudo-thread uuid derived from the group
+/// master key, so deriving the fallback from the thread uuid would
+/// label every author in a group identically
+/// (ignore/notes-r4-identity.md, row 7 spec). For a 1:1 thread the
+/// two agree, because the sender is the thread peer.
+pub(crate) fn short_uuid_label_from_raw(label: &str) -> String {
+    let prefix: String = label.chars().filter(|c| c.is_ascii_hexdigit()).take(8).collect();
     format!("uuid:{}", prefix)
 }
 
@@ -500,6 +537,56 @@ mod tests {
         let v = rebuild_summaries(&[first, second], &HashMap::new());
         assert_eq!(v.len(), 1);
         assert!(v[0].is_group);
+    }
+
+    #[test]
+    fn apply_username_hints_fills_uuid_fallback() {
+        let msgs = vec![outgoing(uuid_a(), 50, "hi there", SendStatus::Delivered)];
+        let mut v = rebuild_summaries(&msgs, &HashMap::new());
+        assert!(v[0].display_name.starts_with("uuid:"));
+        let mut hints = HashMap::new();
+        hints.insert(uuid_a(), "swordfish99".to_string());
+        apply_username_hints(&mut v, &hints);
+        assert_eq!(v[0].display_name, "swordfish99");
+    }
+
+    #[test]
+    fn apply_username_hints_does_not_override_resolved_name() {
+        let msgs = vec![incoming(uuid_a(), 100, "hello", "Alice")];
+        let mut v = rebuild_summaries(&msgs, &HashMap::new());
+        let mut hints = HashMap::new();
+        hints.insert(uuid_a(), "swordfish99".to_string());
+        apply_username_hints(&mut v, &hints);
+        assert_eq!(v[0].display_name, "Alice", "a resolved contact name outranks a typed username");
+    }
+
+    #[test]
+    fn apply_username_hints_does_not_override_thread_title() {
+        let mut m = incoming(uuid_a(), 100, "party is off", "Bob");
+        m.group = true;
+        let mut titles = HashMap::new();
+        titles.insert(uuid_a(), "Party Planning".to_string());
+        let mut v = rebuild_summaries(&[m], &titles);
+        let mut hints = HashMap::new();
+        hints.insert(uuid_a(), "swordfish99".to_string());
+        apply_username_hints(&mut v, &hints);
+        assert_eq!(v[0].display_name, "Party Planning");
+    }
+
+    #[test]
+    fn apply_username_hints_no_op_without_matching_uuid() {
+        let msgs = vec![outgoing(uuid_a(), 50, "hi there", SendStatus::Delivered)];
+        let mut v = rebuild_summaries(&msgs, &HashMap::new());
+        let mut hints = HashMap::new();
+        hints.insert(uuid_b(), "swordfish99".to_string());
+        apply_username_hints(&mut v, &hints);
+        assert!(v[0].display_name.starts_with("uuid:"), "hint for a different uuid must not apply");
+    }
+
+    #[test]
+    fn short_uuid_label_from_raw_handles_both_uuid_forms() {
+        assert_eq!(short_uuid_label_from_raw("caa0817c-396f-4f56-bb38-837eb29446a4"), "uuid:caa0817c");
+        assert_eq!(short_uuid_label_from_raw("caa0817c396f4f56bb38837eb29446a4"), "uuid:caa0817c");
     }
 
     #[test]

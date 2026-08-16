@@ -1690,7 +1690,9 @@ fn handle_worker_event(
                 );
             }
         }
-        Event::Message { sender, sender_phone, sender_name, body, timestamp, group_master_key, group_title: _ } => {
+        // `outgoing` (sync-sent transcripts) is ignored: xas predates
+        // the flag and renders transcripts as incoming rows.
+        Event::Message { sender, sender_phone, sender_name, body, timestamp, group_master_key, group_title: _, outgoing: _ } => {
             // Pretty label preference: name → phone → UUID. The
             // contacts store typically has both name and phone for
             // peers who've been synced from the linked phone; only
@@ -1746,6 +1748,24 @@ fn handle_worker_event(
             // a send we don't have an optimistic row for. Log + ignore.
             if !app.store.mark_send_delivered(timestamp) {
                 log::info!("xas/gam_app: SendComplete ts={} with no matching pending row", timestamp);
+            }
+        }
+        Event::DeliveryReceipt { timestamps, sender } => {
+            // This legacy surface still maps SendComplete straight to
+            // Delivered (the migrated crates/sigchat app owns the
+            // honest sending → sent → delivered ladder). The receipt
+            // is extra wire proof; marking is idempotent when
+            // SendComplete already flipped the row.
+            for ts in timestamps {
+                if app.store.mark_send_delivered(ts) {
+                    log::info!(
+                        "xas/gam_app: delivery receipt from {} confirms ts={}",
+                        presage_store_pddb::log_id(&sender),
+                        ts,
+                    );
+                } else {
+                    log::info!("xas/gam_app: DeliveryReceipt ts={} with no matching row", ts);
+                }
             }
         }
         Event::SendError { reason, timestamp } => {

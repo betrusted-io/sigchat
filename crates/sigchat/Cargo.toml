@@ -108,3 +108,25 @@ presage-store-pddb = { path = "../presage-store-pddb" }
 presage = { git = "https://github.com/whisperfish/presage", rev = "600c4ed" }
 async-channel = { workspace = true }
 uuid = { version = "1", default-features = false, features = ["std", "v5"] }
+
+# getrandom 0.3 custom backend. The cfg `getrandom_backend="custom"`
+# set in `.cargo/config.toml` for rv32-xous makes getrandom expect
+# an extern `__getrandom_v03_custom` function provided by the user
+# binary; without it the rv32 release build won't link. We import
+# the crate here just for `getrandom::Error` (the extern's return
+# type), gated to the rv32-xous target.
+[target.'cfg(target_os = "xous")'.dependencies]
+getrandom = { version = "0.3", default-features = false }
+
+# Trng client lives in `services/trng`
+# (path-dep'd; the crate exposes `Trng::new(&XousNames)` and
+# `Trng::fill_buf(&mut [u32])` which we call from
+# `__getrandom_v03_custom`). xous-api-names provides the
+# `XousNames` constructor. The two flatipc deps come transitively
+# from trng — its IPC buffers are flatipc-derived. xous-api-susres
+# is also transitive via trng's Cargo.toml; carrying it explicitly
+# keeps the path-dep declaration self-contained.
+trng = { path = "../../../repos/xous-core/services/trng" }
+xous-api-susres = { path = "../../../repos/xous-core/api/xous-api-susres" }
+flatipc = { path = "../../../repos/xous-core/libs/flatipc" }
+flatipc-derive = { path = "../../../repos/xous-core/libs/flatipc-derive" }

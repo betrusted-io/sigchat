@@ -871,6 +871,15 @@ async fn manager_task(
         Op(WorkerOp),
         Reopen { reason: String },
         Shutdown,
+        // ISSUES r4 row 12: a profile fetch was queued by an inbound
+        // message and the stream has since sat idle for ~1s (no
+        // further item, no op). Break the pump so the post-pump
+        // drain block runs promptly instead of only running when an
+        // Op or stream death happens to break the pump anyway — a
+        // receive-only session with no sends and no stream churn
+        // never hit that drain at all. See the periodic-timer
+        // `select!` arm below for the trigger.
+        DrainProfiles,
     }
 
     // Tell the UI we're listening (only on the first stream open).
@@ -905,6 +914,17 @@ async fn manager_task(
     // released) and emits `Event::ContactResolved` on success.
     // `fetched_or_failed` tracks ACIs already attempted in this
     // worker run so a 404 doesn't get retried on every cycle.
+    //
+    // The pump's `&mut manager` borrow (held by the open receive
+    // stream) means the drain can only run when that borrow is
+    // released, i.e. when the pump loop breaks. Originally that only
+    // happened on a WorkerOp arriving or the stream dying, so a
+    // receive-only session that never sent anything and whose stream
+    // never churned kept a resolved sender's queued fetch pending
+    // forever (ISSUES r4 row 12). The pump's 1s idle-tick `select!`
+    // arm now also breaks (`PumpExit::DrainProfiles`) when this queue
+    // is non-empty, bounding the wait to about 1s of stream
+    // quiescence instead of an indefinite one.
     //
     // SECURITY: the profile_key bytes (32 bytes per entry) are
     // secret-derived material from the sender. Treated as opaque
@@ -1232,7 +1252,35 @@ async fn manager_task(
                 }
                 _ = futures_timer::Delay::new(std::time::Duration::from_secs(1)).fuse() => {
                     // Wake-up to re-run the pending-send sweep above.
-                    // No other state to touch here.
+                    //
+                    // Also the bounded trigger for ISSUES r4 row 12
+                    // (resolve-on-arrival): if an inbound message
+                    // queued a first-touch profile fetch, and a full
+                    // 1s tick has gone by with no further stream item
+                    // and no op (both of those branches would have
+                    // won the race instead), the stream is idle —
+                    // drain now rather than waiting for a send or a
+                    // stream reopen to happen to break the pump.
+                    // Gating on the idle tick, instead of breaking
+                    // the instant a fetch is queued, lets a burst of
+                    // several inbound messages finish arriving before
+                    // the stream gets torn down for the drain, so one
+                    // burst costs one reopen, not one per message.
+                    // `pending_profile_fetches.is_empty()` is O(1)
+                    // and this arm only runs once per idle second, so
+                    // the check is free; `fetched_or_failed` (below,
+                    // in the drain block) still prevents any entry
+                    // here from being fetched twice even if this arm
+                    // and a later Op/Reopen-triggered drain both see
+                    // the same queue non-empty in edge timing.
+                    if !pending_profile_fetches.is_empty() {
+                        log::info!(
+                            "worker/profile: drain triggered by arrival ({} pending fetch(es), \
+                             stream idle 1s); reopening receive stream to drain",
+                            pending_profile_fetches.len(),
+                        );
+                        break PumpExit::DrainProfiles;
+                    }
                 }
             }
         };
@@ -1243,16 +1291,25 @@ async fn manager_task(
         drop(stream);
 
         // Drain pending first-touch profile fetches now that the
-        // manager borrow is released. Each fetch is one HTTP round-
-        // trip via the identified websocket; on success we cache the
-        // ACI in `fetched_or_failed` (so a churn of messages from the
-        // same sender doesn't re-fetch) and emit ContactResolved so
-        // the UI can swap the UUID for the name in any rendered rows.
-        // On failure we still mark the ACI as attempted — a 404 means
+        // manager borrow is released. Runs regardless of which
+        // `PumpExit` broke the pump — an Op, a dead stream, or (row
+        // 12) the idle-tick `DrainProfiles` trigger above — so this
+        // block cannot double-fetch just because arrival drains are
+        // now more frequent: `pending_profile_fetches.drain(..)`
+        // empties the queue synchronously before any `.await`, and
+        // `fetched_or_failed` still gates each ACI to one attempt per
+        // worker run regardless of how many times this block runs.
+        // Each fetch is one HTTP round-trip via the identified
+        // websocket; on success we cache the ACI in
+        // `fetched_or_failed` (so a churn of messages from the same
+        // sender doesn't re-fetch) and emit ContactResolved so the UI
+        // can swap the UUID for the name in any rendered rows. On
+        // failure we still mark the ACI as attempted — a 404 means
         // the sender opted out of profile lookups and won't change.
         if !pending_profile_fetches.is_empty() {
-            use presage::libsignal_service::protocol::Aci;
+            use presage::libsignal_service::protocol::{Aci, ServiceId};
             use presage::libsignal_service::zkgroup::profiles::ProfileKey;
+            use presage::store::ContentsStore;
             let drained: Vec<_> = pending_profile_fetches.drain(..).collect();
             for (aci_uuid, key_bytes) in drained {
                 if !fetched_or_failed.insert(aci_uuid) {
@@ -1260,9 +1317,48 @@ async fn manager_task(
                 }
                 let key = ProfileKey::create(key_bytes);
                 let aci = Aci::from(aci_uuid);
-                log::info!("worker/profile: fetching profile for {}", aci_uuid);
+                // Purge the persistent profile-cache entry before the
+                // fetch: presage answers retrieve_profile_by_uuid out
+                // of its store cache with no staleness check, and the
+                // cache key sha256(uuid || profile_key) never rotates
+                // in practice, so a pre-name empty entry otherwise
+                // satisfies every future fetch forever (ISSUES r4
+                // row 8, ignore/notes-r4-identity.md F2). Cost: one
+                // HTTP round trip per distinct sender per run; the
+                // `fetched_or_failed` guard above still caps repeats.
+                let cache_state = match store.forget_profile(aci_uuid, key) {
+                    Ok(()) => "purged",
+                    Err(e) => {
+                        log::warn!("worker/profile: cache purge failed for {}: {}", aci_uuid, e);
+                        "purge-failed"
+                    }
+                };
+                // "Did the peer rotate their profile key" as one
+                // boolean, comparing the message-carried key against
+                // signal.profile_keys; nothing key-derived is logged.
+                let key_matches_stored =
+                    match ContentsStore::profile_key(&store, &ServiceId::Aci(aci)).await {
+                        Ok(Some(stored)) => stored.get_bytes() == key_bytes,
+                        _ => false,
+                    };
+                log::info!(
+                    "worker/profile: fetch start aci={} cache={} key_src=message key_matches_stored={}",
+                    aci_uuid,
+                    cache_state,
+                    key_matches_stored,
+                );
                 match manager.retrieve_profile_by_uuid(aci, key).await {
                     Ok(profile) => {
+                        let (given_len, family_len) = profile
+                            .name
+                            .as_ref()
+                            .map(|n| {
+                                (
+                                    n.given_name.trim().chars().count(),
+                                    n.family_name.as_deref().unwrap_or("").trim().chars().count(),
+                                )
+                            })
+                            .unwrap_or((0, 0));
                         let name_str = profile
                             .name
                             .as_ref()
@@ -1272,15 +1368,34 @@ async fn manager_task(
                                 if f.is_empty() { g.to_string() } else { format!("{} {}", g, f) }
                             })
                             .unwrap_or_default();
+                        // The cache was purged above, so this answer
+                        // came over the wire: name_len=0 is proof the
+                        // server has no name, not proof of a cache
+                        // hit (ignore/notes-r4-identity.md L2).
+                        log::info!(
+                            "worker/profile: fetch done aci={} source=network name_len={} given_len={} \
+                             family_len={} name={}",
+                            aci_uuid,
+                            name_str.chars().count(),
+                            given_len,
+                            family_len,
+                            presage_store_pddb::log_id(&name_str),
+                        );
                         if name_str.is_empty() {
-                            log::info!(
-                                "worker/profile: {} resolved with empty name; skipping event",
-                                aci_uuid
-                            );
+                            // A genuinely nameless peer today is not
+                            // final: un-mark the ACI so a later
+                            // message in this run retries. The
+                            // pending-queue batching bounds the cost
+                            // to one fetch per inbound burst
+                            // (ignore/notes-r4-identity.md F3).
+                            fetched_or_failed.remove(&aci_uuid);
                             continue;
                         }
-                        log::info!("worker/profile: {} resolved → {:?}", aci_uuid, name_str);
-                        let _ = event_tx.send(Event::ContactResolved { aci_uuid, name: name_str }).await;
+                        let ok = event_tx
+                            .send(Event::ContactResolved { aci_uuid, name: name_str })
+                            .await
+                            .is_ok();
+                        log::info!("worker/profile: ContactResolved sent aci={} ok={}", aci_uuid, ok);
                     }
                     Err(e) => {
                         log::info!(
@@ -1323,6 +1438,16 @@ async fn manager_task(
                         .await;
                 }
             }
+            PumpExit::DrainProfiles => {
+                // The drain itself already ran above, unconditionally,
+                // once the stream borrow was released — same block
+                // that serves PumpExit::Op and PumpExit::Reopen. Not
+                // a failure: leave consecutive_failures untouched
+                // (already 0 from the real progress that queued the
+                // fetch in the first place) so the reopen below is
+                // immediate, no backoff.
+                log::info!("worker: manager_task — arrival drain done, re-opening stream");
+            }
             PumpExit::Shutdown => break 'outer,
         }
         // Loop back: re-open the stream and continue.
@@ -1338,9 +1463,11 @@ async fn manager_task(
 /// Three variants are handled:
 ///
 /// - `Received::Content(content)` — a decrypted-and-authenticated inbound message. `DataMessage`-style text
-///   bodies surface as [`Event::Message`]; `ReceiptMessage`s of type `DELIVERY` are peeled off to confirm
-///   pending deferred sends (see `pending_unconfirmed_sends` in [`manager_task`]); other body kinds are
-///   silently dropped because presage's internal handlers have already absorbed their effects into the store.
+///   bodies surface as [`Event::Message`]; `ReceiptMessage`s of type `DELIVERY` surface as
+///   [`Event::DeliveryReceipt`] for every acknowledged timestamp (the UI's `sent` → `delivered` transition)
+///   and additionally confirm pending deferred sends (see `pending_unconfirmed_sends` in [`manager_task`]);
+///   other body kinds are silently dropped because presage's internal handlers have already absorbed their
+///   effects into the store.
 /// - `Received::QueueEmpty` — server signals the message queue is drained. Triggers `store.flush_sessions()`
 ///   to persist the batch of double-ratchet steps accumulated since the previous quiescence. Errors are
 ///   logged but non-fatal — the next `QueueEmpty` retries.
@@ -1390,6 +1517,70 @@ async fn process_received(
     );
     match item {
         Received::Content(content) => {
+            // Receipt messages get their own detailed log line (type,
+            // sender, device, acknowledged timestamps) instead of the
+            // bare body_kind line: wave-3 verification greps these
+            // fields to tie a delivery receipt to the send it
+            // confirms (ignore/notes-r4-marks.md section 6, item 1).
+            if let ContentBody::ReceiptMessage(rm) = &content.body {
+                use presage::libsignal_service::proto::receipt_message::Type as RType;
+                let rtype = RType::try_from(rm.r#type.unwrap_or_default()).unwrap_or(RType::Delivery);
+                let sender = content.metadata.sender.service_id_string();
+                log::info!(
+                    "worker/receipt: type={:?} from={} device={} for_ts={:?}",
+                    rtype,
+                    presage_store_pddb::log_id(&sender),
+                    content.metadata.sender_device,
+                    rm.timestamp,
+                );
+                // READ and VIEWED receipts are not acted on; xas's UI
+                // doesn't surface read-state.
+                if rtype == RType::Delivery {
+                    // The WsClosing grace-window peel stays exactly as
+                    // it was: a timestamp parked in
+                    // `pending_unconfirmed_sends` means the send
+                    // future errored but the cipher may have landed;
+                    // the receipt is the proof it did, so the deferred
+                    // `SendComplete` fires now (cause=delivery-receipt
+                    // distinguishes it from the server-accept
+                    // emission in `handle_send`).
+                    for ts in &rm.timestamp {
+                        if pending_unconfirmed_sends.remove(ts).is_some() {
+                            log::info!(
+                                "worker/send: ts={} confirmed by DELIVERY receipt; emitting SendComplete \
+                                 cause=delivery-receipt",
+                                ts,
+                            );
+                            if event_tx.send(Event::SendComplete { timestamp: *ts }).await.is_err() {
+                                return false;
+                            }
+                        }
+                    }
+                    // EVERY delivery receipt surfaces to the UI, not
+                    // only grace-window matches. This is the event
+                    // that flips a row from `sent` to `delivered`;
+                    // before it existed, all happy-path receipts were
+                    // discarded right here (ISSUES r4 rows 5/6,
+                    // ignore/notes-r4-marks.md section 3.1).
+                    if !rm.timestamp.is_empty() {
+                        for ts in &rm.timestamp {
+                            log::info!(
+                                "worker/receipt: emitting DeliveryReceipt ts={} peer={}",
+                                ts,
+                                presage_store_pddb::log_id(&sender),
+                            );
+                        }
+                        if event_tx
+                            .send(Event::DeliveryReceipt { timestamps: rm.timestamp.clone(), sender })
+                            .await
+                            .is_err()
+                        {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
             log::info!(
                 "worker: process_received Content body_kind={}",
                 match &content.body {
@@ -1408,30 +1599,6 @@ async fn process_received(
                     presage::libsignal_service::content::ContentBody::EditMessage(_) => "EditMessage",
                 }
             );
-            // Peel off DELIVERY receipts here so they can confirm
-            // pending deferred sends (see `pending_unconfirmed_sends`
-            // in `manager_task`). Other receipt types (READ, VIEWED)
-            // are not yet acted on; xas's UI doesn't surface
-            // read-state, so they fall through to the catch-all
-            // skip below.
-            if let ContentBody::ReceiptMessage(rm) = &content.body {
-                use presage::libsignal_service::proto::receipt_message::Type as RType;
-                let rtype = RType::try_from(rm.r#type.unwrap_or_default()).unwrap_or(RType::Delivery);
-                if rtype == RType::Delivery {
-                    for ts in &rm.timestamp {
-                        if pending_unconfirmed_sends.remove(ts).is_some() {
-                            log::info!(
-                                "worker/send: ts={} confirmed by DELIVERY receipt; emitting SendComplete",
-                                ts,
-                            );
-                            if event_tx.send(Event::SendComplete { timestamp: *ts }).await.is_err() {
-                                return false;
-                            }
-                        }
-                    }
-                }
-                return true;
-            }
             // Only surface text-bearing DataMessages for MVP.
             // Sync/receipt/typing messages have already been
             // absorbed by the store machinery presage runs
@@ -1448,35 +1615,74 @@ async fn process_received(
             let group_of = |dm: &presage::libsignal_service::content::DataMessage| {
                 dm.group_v2.as_ref().map(|g| g.master_key.clone().unwrap_or_default())
             };
-            let (body, group_master_key) = match &content.body {
-                ContentBody::DataMessage(dm) => (dm.body.clone().unwrap_or_default(), group_of(dm)),
+            // A sync-sent transcript is this account's own message,
+            // observed from the linked phone. It files under the
+            // conversation it was sent TO: the group key when present,
+            // else the destination ACI. Filing under its sender would
+            // grow a bogus thread keyed by our own account.
+            let (body, group_master_key, outgoing, peer) = match &content.body {
+                ContentBody::DataMessage(dm) => (
+                    dm.body.clone().unwrap_or_default(),
+                    group_of(dm),
+                    false,
+                    content.metadata.sender.service_id_string(),
+                ),
                 ContentBody::SynchronizeMessage(sm) => {
-                    match sm.sent.as_ref().and_then(|s| s.message.as_ref()) {
-                        Some(dm) => (dm.body.clone().unwrap_or_default(), group_of(dm)),
-                        None => (String::new(), None),
+                    let sent = sm.sent.as_ref();
+                    match sent.and_then(|s| s.message.as_ref()) {
+                        Some(dm) => {
+                            let group = group_of(dm);
+                            let dest = sent.and_then(|s| s.destination_service_id.clone());
+                            match (group.is_some(), dest) {
+                                (true, _) => (
+                                    dm.body.clone().unwrap_or_default(),
+                                    group,
+                                    true,
+                                    content.metadata.sender.service_id_string(),
+                                ),
+                                (false, Some(dest)) => {
+                                    (dm.body.clone().unwrap_or_default(), None, true, dest)
+                                }
+                                // No destination and no group: nowhere to file it.
+                                (false, None) => (String::new(), None, true, String::new()),
+                            }
+                        }
+                        None => (String::new(), None, true, String::new()),
                     }
                 }
                 _ => return true, // EditMessage / Typing / Call — skip
             };
             if body.is_empty() {
-                return true; // attachment- or reaction-only
+                return true; // attachment- or reaction-only, or an unfileable transcript
             }
             let sender_sid = content.metadata.sender.clone();
-            let sender = sender_sid.service_id_string();
+            let sender = peer;
             let timestamp = content.metadata.timestamp;
 
-            // Resolve display info from the contacts store. Empty if the
-            // sender isn't yet known (peer hasn't been synced from the
-            // linked phone). UI falls back to the UUID.
+            // Resolve display info from the contacts store, targeting
+            // the thread peer: the sender for inbound, the destination
+            // for transcripts. Empty if the peer isn't yet known
+            // (hasn't been synced from the linked phone). UI falls
+            // back to the UUID.
             use presage::libsignal_service::prelude::phonenumber::Mode;
+            use presage::libsignal_service::protocol::ServiceId;
             use presage::store::ContentsStore;
-            let (sender_phone, sender_name) = match store.contact_by_id(&sender_sid).await {
-                Ok(Some(c)) => {
-                    let phone = c.phone_number.as_ref().map(|pn| pn.format().mode(Mode::E164).to_string());
-                    let name = if c.name.is_empty() { None } else { Some(c.name) };
-                    (phone, name)
-                }
-                _ => (None, None),
+            let lookup_sid = if outgoing {
+                ServiceId::parse_from_service_id_string(&sender)
+            } else {
+                Some(sender_sid.clone())
+            };
+            let (sender_phone, sender_name) = match lookup_sid {
+                Some(sid) => match store.contact_by_id(&sid).await {
+                    Ok(Some(c)) => {
+                        let phone =
+                            c.phone_number.as_ref().map(|pn| pn.format().mode(Mode::E164).to_string());
+                        let name = if c.name.is_empty() { None } else { Some(c.name) };
+                        (phone, name)
+                    }
+                    _ => (None, None),
+                },
+                None => (None, None),
             };
 
             // First-touch profile fetch: if the contact is unknown
@@ -1530,6 +1736,7 @@ async fn process_received(
                     timestamp,
                     group_master_key,
                     group_title,
+                    outgoing,
                 })
                 .await
                 .is_ok()
@@ -1746,7 +1953,12 @@ async fn handle_send(
 
     let timestamp = send.timestamp;
     let _perf_handle_send_start = std::time::Instant::now();
-    log::info!("perf/cold-send: START ts={} body_len={}", timestamp, send.body.len());
+    log::info!(
+        "perf/cold-send: START ts={} body_len={} recipient={}",
+        timestamp,
+        send.body.len(),
+        presage_store_pddb::log_id(send.recipient.trim()),
+    );
     log::info!("perf/send: handle_send entry ts={} body_len={}", timestamp, send.body.len());
     log::info!(
         "worker/send: handle_send entered; recipient_raw={:?} body_len={} ts={}",
@@ -1965,7 +2177,11 @@ async fn handle_send(
                     _perf_flush_ms,
                     _perf_commit_ms
                 );
-                log::info!("worker/send: SendComplete ts={} (attempt {})", timestamp, attempt);
+                log::info!(
+                    "worker/send: SendComplete ts={} cause=server-accept (attempt {})",
+                    timestamp,
+                    attempt
+                );
                 log::info!(
                     "perf/cold-send: END ts={} attempt={} handle_send_total_ms={}",
                     timestamp,
@@ -2320,17 +2536,27 @@ mod tests {
     /// Run one `Received::Content` through `process_received` and
     /// return the events it emitted.
     fn process_one(body: ContentBody) -> Vec<Event> {
+        let mut pending = std::collections::HashMap::new();
+        process_one_with_pending(body, &mut pending)
+    }
+
+    /// Same as [`process_one`] but with a caller-owned
+    /// `pending_unconfirmed_sends` map, for the grace-window receipt
+    /// tests.
+    fn process_one_with_pending(
+        body: ContentBody,
+        pending: &mut std::collections::HashMap<u64, std::time::Instant>,
+    ) -> Vec<Event> {
         let store = PddbStore::with_mock_backend();
         let (event_tx, event_rx) = async_channel::bounded::<Event>(8);
         let content = Content::from_body(body, test_metadata());
         let mut fetches = Vec::new();
-        let mut pending = std::collections::HashMap::new();
         let keep_going = futures::executor::block_on(super::process_received(
             presage::model::messages::Received::Content(Box::new(content)),
             &store,
             &event_tx,
             &mut fetches,
-            &mut pending,
+            pending,
         ));
         assert!(keep_going);
         let mut events = Vec::new();
@@ -2385,20 +2611,102 @@ mod tests {
     #[test]
     fn sync_sent_one_to_one_transcript_is_not_mistagged() {
         // The other direction of the same guard: a 1:1 transcript
-        // must NOT come out group-tagged.
+        // must NOT come out group-tagged. It files under the
+        // transcript's destination as an outgoing row, not under its
+        // sender (which is this very account).
+        const DEST: &str = "99999999-8888-7777-6666-555544443333";
         let sm = SyncMessage {
             sent: Some(sync_message::Sent {
                 message: Some(data_message("just for you", false)),
+                destination_service_id: Some(DEST.to_string()),
                 ..Default::default()
             }),
             ..Default::default()
         };
         let events = process_one(ContentBody::SynchronizeMessage(sm));
         match events.as_slice() {
-            [Event::Message { group_master_key: None, body, .. }] => {
+            [Event::Message { group_master_key: None, body, sender, outgoing: true, .. }] => {
                 assert_eq!(body, "just for you");
+                assert_eq!(sender, DEST);
             }
             other => panic!("unexpected events: {other:?}"),
         }
+    }
+
+    // ---- delivery receipts: Event::DeliveryReceipt emission ----
+    //
+    // The recorded-demo ground truth (ignore/notes-r4-marks.md 3.1)
+    // showed every happy-path DELIVERY receipt being discarded,
+    // because only timestamps parked in `pending_unconfirmed_sends`
+    // were acted on. These pin the new contract: every DELIVERY
+    // receipt emits `Event::DeliveryReceipt` with all acknowledged
+    // timestamps, the grace-window peel still emits its deferred
+    // `SendComplete` (and first, so the UI ladder never walks
+    // backwards), and READ receipts emit nothing.
+
+    fn receipt_message(
+        rtype: presage::libsignal_service::proto::receipt_message::Type,
+        ts: &[u64],
+    ) -> ContentBody {
+        let mut rm = presage::libsignal_service::proto::ReceiptMessage::default();
+        rm.r#type = Some(rtype as i32);
+        rm.timestamp = ts.to_vec();
+        ContentBody::ReceiptMessage(rm)
+    }
+
+    #[test]
+    fn delivery_receipt_emits_delivery_receipt_event_for_every_timestamp() {
+        use presage::libsignal_service::proto::receipt_message::Type as RType;
+        let mut pending = std::collections::HashMap::new();
+        let events = process_one_with_pending(receipt_message(RType::Delivery, &[111, 222]), &mut pending);
+        let expected_sender = test_metadata().sender.service_id_string();
+        match events.as_slice() {
+            [Event::DeliveryReceipt { timestamps, sender }] => {
+                assert_eq!(timestamps, &vec![111, 222]);
+                assert_eq!(sender, &expected_sender);
+            }
+            other => panic!("unexpected events: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn delivery_receipt_still_confirms_grace_window_sends_with_send_complete() {
+        use std::time::{Duration, Instant};
+
+        use presage::libsignal_service::proto::receipt_message::Type as RType;
+        let mut pending = std::collections::HashMap::new();
+        pending.insert(333u64, Instant::now() + Duration::from_secs(30));
+        let events = process_one_with_pending(receipt_message(RType::Delivery, &[333]), &mut pending);
+        match events.as_slice() {
+            [Event::SendComplete { timestamp: 333 }, Event::DeliveryReceipt { timestamps, .. }] => {
+                assert_eq!(timestamps, &vec![333]);
+            }
+            other => panic!("unexpected events: {other:?}"),
+        }
+        assert!(pending.is_empty(), "grace-window entry must be consumed");
+    }
+
+    #[test]
+    fn read_receipt_emits_nothing() {
+        use presage::libsignal_service::proto::receipt_message::Type as RType;
+        let mut pending = std::collections::HashMap::new();
+        let events = process_one_with_pending(receipt_message(RType::Read, &[444]), &mut pending);
+        assert!(events.is_empty(), "unexpected events: {events:?}");
+    }
+
+    #[test]
+    fn sync_sent_transcript_without_destination_is_dropped() {
+        // A destination-less 1:1 transcript has no thread to file
+        // under; surfacing it would recreate the misfile this guard
+        // exists for, so it is dropped.
+        let sm = SyncMessage {
+            sent: Some(sync_message::Sent {
+                message: Some(data_message("orphan", false)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let events = process_one(ContentBody::SynchronizeMessage(sm));
+        assert!(events.is_empty(), "unexpected events: {events:?}");
     }
 }
