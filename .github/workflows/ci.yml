@@ -1,11 +1,10 @@
 # CI for xous-app-signal, mirroring betrusted-io/xous-core's gates
 # (build + rustfmt + whitespace) adapted to this repo's layout.
 #
-# Every job that runs cargo needs the BUILDING.md §1 sibling layout:
-# xous-app-signal/ and xous-core/ side by side plus a
-# repos/xous-core symlink, because the Cargo manifests path-dep into
-# ../repos/xous-core/... and [patch.crates-io.getrandom] resolves
-# through the same path at manifest-load time.
+# Every job that runs cargo needs the BUILDING.md sibling layout:
+# this repo and xous-core/ side by side, because the crate manifests
+# path-dep into ../../../xous-core/... (relative to crates/*/) at
+# manifest-load time.
 name: ci
 
 on:
@@ -33,8 +32,6 @@ jobs:
         # manifests only and never compiles gam.)
         run: |
           git clone --depth 1 -b xas-v0.2 https://github.com/tunnell/xous-core.git
-          mkdir -p repos
-          ln -s ../xous-core repos/xous-core
           cat > xous-core/services/gam/src/apps.rs <<'EOF'
           #![cfg_attr(rustfmt, rustfmt_skip)]
           // CI stand-in for the xtask-generated apps.rs (BUILDING.md §2.1).
@@ -84,8 +81,6 @@ jobs:
         # manifests only and never compiles gam.)
         run: |
           git clone --depth 1 -b xas-v0.2 https://github.com/tunnell/xous-core.git
-          mkdir -p repos
-          ln -s ../xous-core repos/xous-core
           cat > xous-core/services/gam/src/apps.rs <<'EOF'
           #![cfg_attr(rustfmt, rustfmt_skip)]
           // CI stand-in for the xtask-generated apps.rs (BUILDING.md §2.1).
@@ -133,14 +128,12 @@ jobs:
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
         # `cargo fmt -p` runs `cargo metadata`, which loads the full
-        # workspace manifest — including the ../repos/xous-core
-        # path-deps and the getrandom [patch]. Without the sibling the
+        # workspace manifest, including the ../xous-core path-deps
+        # and the getrandom [patch]. Without the sibling the
         # job fails before rustfmt ever runs (masked while this was a
         # soft gate).
         run: |
           git clone --depth 1 -b xas-v0.2 https://github.com/tunnell/xous-core.git
-          mkdir -p repos
-          ln -s ../xous-core repos/xous-core
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -188,11 +181,9 @@ jobs:
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
         # cargo-deny resolves the full dependency graph, which includes
-        # the ../repos/xous-core path-deps and the getrandom [patch].
+        # the ../xous-core path-deps and the getrandom [patch].
         run: |
           git clone --depth 1 -b xas-v0.2 https://github.com/tunnell/xous-core.git
-          mkdir -p repos
-          ln -s ../xous-core repos/xous-core
 
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked

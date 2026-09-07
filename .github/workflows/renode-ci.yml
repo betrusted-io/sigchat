@@ -103,8 +103,6 @@ jobs:
         # cargo build below links gam::APP_NAME_XAS before any xtask has run.
         run: |
           git clone --depth 1 -b xas-integration https://github.com/tunnell/xous-core.git
-          mkdir -p repos
-          ln -s ../xous-core repos/xous-core
           cat > xous-core/services/gam/src/apps.rs <<'EOF'
           #![cfg_attr(rustfmt, rustfmt_skip)]
           // CI stand-in for the xtask-generated apps.rs (BUILDING.md §2.1).
@@ -195,8 +193,6 @@ jobs:
         # compiles in this job.
         run: |
           git clone --depth 1 -b xas-integration https://github.com/tunnell/xous-core.git
-          mkdir -p repos
-          ln -s ../xous-core repos/xous-core
 
       # Both files land exactly where the robots expect them: this directory
       # is ${IMAGE_DIR} in tests/renode/xas-ci-common.resource

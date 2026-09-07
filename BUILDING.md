@@ -148,12 +148,11 @@ The forks below are the published source of truth — pull `main`
 for the latest released code, `dev` for the in-progress branch.
 (See `tests/README.md` for the `main` vs `dev` convention.)
 
-`~/code/xas/` below is just an example — any parent directory
-works. What matters is the *layout*: `xous-app-signal/` and
-`xous-core/` as siblings, plus a `repos/xous-core` symlink at the
-same level. The Cargo manifests follow the relative path
-`../repos/xous-core/...`; they do not care what the parent
-directory is named.
+`~/code/xas/` below is just an example, any parent directory
+works. What matters is the *layout*: this repo and `xous-core/`
+as siblings. The crate manifests follow the relative path
+`../../../xous-core/...` (from `crates/*/`); they do not care what
+the parent directory is named.
 
 ```sh
 mkdir -p ~/code/xas && cd ~/code/xas
@@ -186,26 +185,15 @@ git clone https://github.com/tunnell/xous-app-signal.git
 # 'What each clone contributes' table below, drop --depth 1
 # here OR run `git fetch --unshallow` after cloning.
 git clone --depth 1 -b xas-integration https://github.com/tunnell/xous-core.git
-
-# xous-app-signal's workspace Cargo.toml uses paths like
-# `../repos/xous-core/...`, i.e. relative to xous-app-signal's
-# *parent*. So the symlink lives at the parent level — not inside
-# xous-app-signal/. (Putting it inside xous-app-signal/repos/ as
-# earlier revisions of this doc said is a no-op: cargo never
-# looks there.)
-mkdir -p repos
-ln -s ../xous-core repos/xous-core
 ```
 
 Verify the layout:
 
 ```
 ~/code/xas/
-├── repos/
-│   └── xous-core -> ../xous-core      # path used by Cargo manifests
 ├── xous-app-signal/
 │   ├── Cargo.toml                     # [patch] pins the Signal-stack forks (docs/FORKS.md)
-│   └── crates/
+│   └── crates/                        # path deps point at ../../../xous-core/...
 └── xous-core/
     ├── kernel/
     ├── services/
@@ -223,11 +211,11 @@ a dep or leaving a stale `vendor/` directory around will reintroduce
 it. If a previous session left either behind: delete it,
 `git checkout Cargo.lock`, `cargo fetch --locked`.
 
-`repos/xous-core` must point at the same checkout you cloned as
-`~/code/xas/xous-core`. Verify with `ls repos/xous-core/services/gam/Cargo.toml`
-— that file must exist, otherwise the first path-dep cargo tries
-to load (`gam`, from `crates/xous-app-signal`) will fail with
-`failed to read '.../repos/xous-core/services/gam/Cargo.toml'`.
+`xous-core` must sit next to this repo. Verify with
+`ls ../xous-core/services/gam/Cargo.toml` from the repo root: that
+file must exist, otherwise the first path-dep cargo tries to load
+(`gam`, from `crates/xous-app-signal`) will fail with
+`failed to read '.../xous-core/services/gam/Cargo.toml'`.
 
 ### What each clone contributes to the build
 
@@ -667,7 +655,7 @@ registered failing UART string, so a service death fails the pending
 wait immediately.
 
 **Environment.** `XOUS_CORE_DIR` — the xous-core checkout to bundle
-into and boot (default: the `repos/xous-core` symlink from step 1; must
+into and boot (default: the sibling `../xous-core` from step 1; must
 register xas in `apps/manifest.json`). `RENODE_CI_MODE` — exported,
 defaults to `YES`. `SKIP_BUNDLE=1` — boot the existing `xous.img`
 as-is (only safe when it already matches the robot's features).
@@ -931,7 +919,7 @@ When the Precursor boots into Xous:
 | `tests/hosted/test_link_qr.sh` reports `ERROR: Xous never booted within Ns` despite a long timeout | Often a misleading symptom of one of the two rustup pitfalls above — `cargo xtask run` exits before booting | `cat /tmp/xas-hosted-test.*/xous.log` and look for the rustup error before raising `BOOT_TIMEOUT` |
 | `lsusb \| grep 1209` shows nothing | Precursor not in loader mode | Hold left-side button while plugging in USB; release after 2 seconds |
 | `lsusb \| grep 1209` shows `1209:3613` not `1209:5bf0` | Precursor in running mode, not loader | Easiest: main menu → "Lock device (reboot)" — reboots into the loader (verified 2026-07-31). Hardware fallback: hold left-side button + paperclip-reset |
-| `failed to read .../repos/xous-core/services/trng/Cargo.toml` (cargo build, very early) | `repos/xous-core` symlink missing or in the wrong place | See section 1 — symlink lives at `<workspace-parent>/repos/xous-core`, *not* inside `xous-app-signal/`. Run `ln -s ../xous-core repos/xous-core` from the workspace parent. |
+| `failed to read .../xous-core/services/trng/Cargo.toml` (cargo build, very early) | `xous-core` is not a sibling of this repo | See section 1: clone xous-core next to this repo, so `../xous-core/services/gam/Cargo.toml` exists from the repo root. |
 | `error[E0583]: file not found for module 'apps'` in `services/gam/src/lib.rs` | `gam/src/apps.rs` not bootstrapped | See section 2.1 — write `apps.rs` by hand (with `APP_NAME_XAS`) before the standalone hosted build. |
 | `usb_update.py` permission denied (Linux host) | udev rule missing, or in a file that sorts after `73-seat-late.rules` | The "USB access" prerequisite — use the filename given there. Sudo works as a last resort (not recommended) |
 | Hosted xas shows "OOM during link" | Default heap cap too low | Run with `RUST_LOG=info` to see allocator messages; rebuild with `--features pddb-real,hosted` (the dist build is otherwise too lean) |

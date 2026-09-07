@@ -11,8 +11,7 @@ testing approaches.
 ## Prerequisites
 
 - [`../../BUILDING.md`](../../BUILDING.md) sections 0 and 1 done
-  (Rust toolchain, repos cloned with the `repos/xous-core`
-  symlink in place)
+  (Rust toolchain, `xous-core` cloned next to this repo)
 - `xset q` returns without error (X11 display reachable; over
   SSH use `ssh -X`)
 - A real Signal account with `signal-cli` installed as the test

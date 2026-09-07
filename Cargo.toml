@@ -55,10 +55,9 @@ strip = "symbols"
 #
 # Only the git-based patches are mirrored here. xous-core's path-based patches
 # (`aes` -> services/aes, `getrandom` -> imports/getrandom) reference paths
-# that only exist inside the xous-core tree; getrandom is patched below via
-# the repos/xous-core sibling path. The durable fix is a git-rev pin on
-# betrusted-io/xous-core (the pattern betrusted-io/sigchat and
-# dabao-base-app use). Merging xas into xous-core is not on the table:
+# that only exist inside the xous-core tree; getrandom is patched below as
+# a git-rev pin on betrusted-io/xous-core (the pattern betrusted-io/sigchat
+# and dabao-base-app use), so it does not depend on the checkout layout. Merging xas into xous-core is not on the table:
 # the maintainer moved chat apps out of tree (betrusted-io/sigchat
 # precedent, xous-core commit d8542dab7), so xas stays out-of-tree.
 #
@@ -174,7 +173,7 @@ presage = { git = "https://github.com/tunnell/presage", rev = "7b63a451f40890118
 # forked `getrandom` at `imports/getrandom` that calls Xous's TRNG.
 # Pinned as a git dep on betrusted-io/xous-core at a fixed rev (the
 # pattern betrusted-io/sigchat and dabao-base-app use) — replaces the
-# old layout-brittle `../repos/xous-core` sibling-path patch. See the
+# old layout-brittle sibling-path patch. See the
 # getrandom 0.3/0.4 audit roadmap item.
 [patch.crates-io.getrandom]
 git = "https://github.com/betrusted-io/xous-core"

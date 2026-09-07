@@ -15,8 +15,8 @@
 # happens after (envelope arrival or timeout) is outside scope.
 #
 # Prerequisites:
-# - Xous-core checkout at $XOUS_CORE_DIR (default
-#   ~/precursor-signal/repos/xous-core), `xas` branch checked out.
+# - xous-core checkout at $XOUS_CORE_DIR (default: the sibling
+#   <repo>/../xous-core), the integration branch checked out.
 # - xas binary built for hosted WITH `--features link-uri-uart` at
 #   target/release/xas (default $XAS_BIN_PATH): the URL log lines
 #   this test greps are behind that default-off feature (default
@@ -39,8 +39,9 @@
 set -u
 set -o pipefail
 
-XOUS_CORE_DIR="${XOUS_CORE_DIR:-$HOME/precursor-signal/repos/xous-core}"
-XAS_BIN_PATH="${XAS_BIN_PATH:-$HOME/precursor-signal/xous-app-signal/target/release/xas}"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+XOUS_CORE_DIR="${XOUS_CORE_DIR:-$REPO_ROOT/../xous-core}"
+XAS_BIN_PATH="${XAS_BIN_PATH:-$REPO_ROOT/target/release/xas}"
 export DISPLAY="${DISPLAY:-localhost:10.0}"
 LINK_TIMEOUT="${LINK_TIMEOUT:-90}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-180}"

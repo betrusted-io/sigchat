@@ -39,7 +39,7 @@
 #                                 path headless (xas-ci.resc is headless
 #                                 by construction, but CI mode is the
 #                                 right default everywhere)
-#   XOUS_CORE_DIR=<workspace>/repos/xous-core
+#   XOUS_CORE_DIR=<repo>/../xous-core
 #                               — xous-core checkout to bundle into and
 #                                 boot; exported so the robots and
 #                                 xas-ci.resc resolve the same tree
@@ -65,7 +65,7 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/../.." && pwd)"          # the xas repo
-xous_core_dir="${XOUS_CORE_DIR:-$repo_root/../repos/xous-core}"
+xous_core_dir="${XOUS_CORE_DIR:-$repo_root/../xous-core}"
 git_describe="${GIT_DESCRIBE:-v0.9.21-0-g0000000}"
 git_rev="${GIT_REV:-g0000000}"
 robot_timeout="${ROBOT_TIMEOUT_SECS:-900}"
@@ -160,7 +160,7 @@ if ! command -v "$renode_bin" >/dev/null 2>&1; then
 fi
 if [ ! -d "$xous_core_dir" ]; then
     echo "error: xous-core not found at $xous_core_dir" >&2
-    echo "  Set XOUS_CORE_DIR, or create the repos/xous-core symlink per BUILDING.md §1." >&2
+    echo "  Set XOUS_CORE_DIR, or clone xous-core next to this repo per BUILDING.md." >&2
     exit 2
 fi
 

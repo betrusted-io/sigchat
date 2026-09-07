@@ -22,9 +22,9 @@ Library                   OperatingSystem
 *** Variables ***
 # xous-core checkout that holds the bundled loader.bin/xous.img (and the
 # emulation/ tree). run-renode-tests.sh exports XOUS_CORE_DIR; the default
-# is the workspace repos/xous-core symlink (BUILDING.md §1), matching
+# is the sibling xous-core checkout (BUILDING.md), matching
 # xas-ci.resc's own $ORIGIN-relative default.
-${XOUS_CORE_DIR}          %{XOUS_CORE_DIR=${CURDIR}/../../../repos/xous-core}
+${XOUS_CORE_DIR}          %{XOUS_CORE_DIR=${CURDIR}/../../../xous-core}
 ${IMAGE_DIR}              ${XOUS_CORE_DIR}/target/riscv32imac-unknown-xous-elf/release
 ${WORKDIR}                ${CURDIR}/../../target/xas-ci
 # MX66UM1G45G NOR flash: 128 MiB
