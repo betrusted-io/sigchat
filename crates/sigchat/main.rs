@@ -3101,23 +3101,31 @@ fn handle_worker_event(
             log::info!("xas/gam_app: link URL = {}", url);
             #[cfg(not(feature = "link-uri-uart"))]
             log::info!("xas/gam_app: link URL received ({} bytes)", url.len());
-            // Open the QR modal. show_notification blocks until the
-            // user dismisses it — meanwhile the worker keeps the
-            // provisioning WS alive waiting for the encrypted
-            // envelope. After the user scans + dismisses, we keep
-            // looping; LinkComplete or LinkError will arrive next.
-            // Same scan-instruction locale string manager.rs's QR
-            // modal uses.
+            // The QR modal runs on its own thread: show_notification
+            // blocks its caller until a key is pressed, and on the
+            // main thread that parks every worker event in
+            // pending_events for the length of the scan. modals
+            // serialises callers on its own mutex, so a modal raised
+            // later still waits its turn. Same scan-instruction
+            // locale string manager.rs's QR modal uses.
             if app.linking_in_progress {
-                if let Ok(modals) = modals::Modals::new(modals_xns) {
-                    let _ = modals.show_notification(
-                        t!("sigchat.account.link.scan", locales::LANG),
-                        Some(&url),
-                    );
+                if let Err(e) = std::thread::Builder::new().name("sigchat-link-qr".into()).spawn(move || {
+                    let xns = xous_names::XousNames::new().expect("no name server");
+                    match modals::Modals::new(&xns) {
+                        Ok(modals) => {
+                            let _ = modals.show_notification(
+                                t!("sigchat.account.link.scan", locales::LANG),
+                                Some(&url),
+                            );
+                        }
+                        Err(e) => log::warn!("xas/gam_app: link QR modal failed: {e:?}"),
+                    }
+                }) {
+                    log::warn!("xas/gam_app: link QR thread spawn failed: {e:?}");
                 }
-                // The modal blocked until dismissal; the key exchange
-                // and account write that follow a scan are not instant,
-                // so say so instead of leaving the last status up.
+                // The key exchange and account write that follow a
+                // scan are not instant, so the status line says so
+                // from the moment the code goes up.
                 sigchat.set_status_text(t!("sigchat.status.finalizing", locales::LANG));
             }
         }
@@ -3165,16 +3173,13 @@ fn handle_worker_event(
                 // batch-end render.
             } else {
                 // End the ceremony visibly: busy off above, and the
-                // banner xas showed as a full Linked screen becomes a
-                // modal here.
+                // banner as a one-shot status line, not a modal that
+                // would block the loop for a second keypress while
+                // the QR is still up. Set after show_overview, which
+                // clears one-shot hints on the way in.
                 app.screen = Screen::Linked { kind: LinkedKind::Success };
-                sigchat.notify(&format!(
-                    "{}\ndevice: {}\nphone:  {}",
-                    t!("sigchat.account.link.done", locales::LANG),
-                    app.account_device_name.as_deref().unwrap_or("?"),
-                    app.account_phone.as_deref().unwrap_or("?")
-                ));
                 show_overview(app, sigchat);
+                app.set_transient_hint(t!("sigchat.account.link.done", locales::LANG));
             }
         }
         Event::LinkError(msg) => {
