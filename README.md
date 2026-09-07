@@ -221,8 +221,8 @@ and what release-cycle gates a PR has to pass before it can land
 in `main`.
 
 AI-assisted contributions are welcome if you disclose them: the
-`Assisted-by: coding agent` trailer, why it isn't a model name,
-and what you're still vouching for are in
+closing line `Assisted by a coding agent with a human in the loop.`,
+why it isn't a model name, and what you're still vouching for are in
 [CONTRIBUTING.md](CONTRIBUTING.md). Users of this client need to
 be able to audit it, and knowing where a tool was involved tells
 a reviewer where to look harder.

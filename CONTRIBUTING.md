@@ -183,16 +183,18 @@ AI-assisted contributions are welcome, on one condition: disclose
 them. Users of this client need to audit it, and reviewers benefit
 from knowing where to look harder.
 
-Commits carry a trailer, exactly:
+Commits end with one line, exactly, and nothing after it:
 
 ```
-Assisted-by: coding agent
+Assisted by a coding agent with a human in the loop.
 ```
 
-Never a model, product, or vendor name. The trailer records that a
-tool was involved, which is the reviewable fact; which tool it was
-dates badly and reads as advertising. You are the author either way
-— agents are tools, not co-authors, so no `Co-Authored-By` for them.
+Never a model, product, or vendor name. The line records that a tool
+was involved and that a person read the result, which is the
+reviewable fact; which tool it was dates badly and reads as
+advertising. You are the author either way: agents are tools, not
+co-authors, so no `Co-Authored-By` for them, and no `Assisted-by:`
+style trailer either, this sentence replaces it.
 
 You are vouching for every line you submit. "The agent wrote it" is
 not a defence of a diff you did not read.
