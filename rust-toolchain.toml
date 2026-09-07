@@ -1,17 +1,15 @@
 [toolchain]
-# `stable` resolves to whatever the active stable Rust is — currently 1.95.0
-# on this dev box. We use `stable` (rather than pinning the bare version
-# string `1.95.0`) because the `riscv32imac-unknown-xous-elf` target on this
-# machine is registered under the `stable` channel, not under `1.95.0`. Both
-# channels point at the same rustc today; if they diverge in the future,
-# re-evaluate.
+# `stable` is the channel a fresh clone builds with; the rv32 target is
+# not a rustup component. `cargo xtask install-toolkit` (run from the
+# xous-core checkout) unpacks the betrusted-io/rust sysroot for
+# riscv32imac-unknown-xous-elf into the ACTIVE toolchain, and that
+# toolkit exists only for the rustc versions betrusted-io/rust has
+# released. Pin the version that matches the toolkit with
+# `rustup override set <ver> --path <this repo>` (and the same for
+# xous-core); a directory override outranks this file. BUILDING.md has
+# the recipe. Listing the target here would make rustup try to add it as
+# a component on every cargo invocation, sync the channel, and warn.
 #
-# 1.95.0 is well above the 1.85 minimum that edition = "2024" requires.
-# xous-core itself does not pin a toolchain (verified 2026-05); downstream
-# Xous apps install via `betrusted-io/rust`. For libsignal's own builds,
-# `signalapp/libsignal/rust-toolchain` pins `nightly-2026-03-23`; we don't
-# need that nightly because we're a downstream consumer, not a libsignal
-# developer.
+# edition = "2024" needs rustc 1.85 or newer.
 channel = "stable"
 components = ["rustfmt", "clippy"]
-targets = ["riscv32imac-unknown-xous-elf"]
