@@ -2729,22 +2729,28 @@ fn wrapped_main() -> ! {
     log::set_max_level(log::LevelFilter::Info);
     log::info!("my PID is {}", xous::process::id());
 
+    // A floor, not a target: a big-heap kernel already starts every
+    // process at 12 MiB and lowering that runs the Signal stack out of
+    // memory before the first screen is drawn.
     const HEAP_LARGER_LIMIT: usize = 2048 * 1024;
-    let new_limit = HEAP_LARGER_LIMIT;
     let result = xous::rsyscall(xous::SysCall::AdjustProcessLimit(
         xous::Limits::HeapMaximum as usize,
         0,
-        new_limit,
+        HEAP_LARGER_LIMIT,
     ));
 
     if let Ok(xous::Result::Scalar2(1, current_limit)) = result {
-        xous::rsyscall(xous::SysCall::AdjustProcessLimit(
-            xous::Limits::HeapMaximum as usize,
-            current_limit,
-            new_limit,
-        ))
-        .unwrap();
-        log::info!("Heap limit increased to: {}", new_limit);
+        if current_limit < HEAP_LARGER_LIMIT {
+            xous::rsyscall(xous::SysCall::AdjustProcessLimit(
+                xous::Limits::HeapMaximum as usize,
+                current_limit,
+                HEAP_LARGER_LIMIT,
+            ))
+            .unwrap();
+            log::info!("Heap limit increased to: {}", HEAP_LARGER_LIMIT);
+        } else {
+            log::info!("Heap limit kept at: {}", current_limit);
+        }
     } else {
         panic!("Unsupported syscall!");
     }
