@@ -68,6 +68,10 @@ precursor = [
 # PddbStore from the in-memory mock to the real PDDB-backed store.
 pddb-real = ["presage-store-pddb/pddb-backend"]
 
+# Passthrough for the worker feature that logs the full sgnl://
+# provisioning URL: the URL is the link credential, so test units only.
+link-uri-uart = ["xous-signal-worker/link-uri-uart"]
+
 [dependencies]
 log = "0.4.14"
 num-derive = { version = "0.4.2", default-features = false }
