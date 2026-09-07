@@ -40,3 +40,10 @@ rustflags = [
     # Both out of scope for now; uncomment once one ships.
     # "--cfg", "curve25519_dalek_backend=\"u32e_backend\"",
 ]
+
+# Out-of-tree translations. xous-core's locales build script only
+# globs its own tree for i18n.json; this points it at ours (relative
+# to this file's parent, so any checkout location works). Requires
+# the XOUS_EXTRA_LOCALES support in the xous-core checkout.
+[env]
+XOUS_EXTRA_LOCALES = { value = "locales", relative = true }
