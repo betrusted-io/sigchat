@@ -10,12 +10,19 @@ testing approaches.
 
 ## Prerequisites
 
-- [`../../BUILDING.md`](../../BUILDING.md) sections 0 and 1 done
-  (Rust toolchain, `xous-core` cloned next to this repo)
+- [`../../BUILDING.md`](../../BUILDING.md) through "Pin the Rust
+  toolchain" done (toolchain, `xous-core` cloned next to this repo)
 - `xset q` returns without error (X11 display reachable; over
   SSH use `ssh -X`)
-- A real Signal account with `signal-cli` installed as the test
-  peer (BUILDING.md section 0 "Required for hosted path")
+- `WAYLAND_DISPLAY` empty in the shell that launches hosted Xous, so
+  minifb opens an X11 window. The drivers here search for that window
+  and inject keys through X11; under a native Wayland window they find
+  nothing and fail silently.
+- A real Signal account with `signal-cli` 0.14.7 or newer as the test
+  peer. Older releases do not work against the current server: on
+  0.14.3 every `receive` returned rc=2 with a NullPointerException out
+  of `getSender()`, and sending to a phone number failed with a 404
+  from the directory lookup.
 
 ## Scripts in this folder
 
@@ -34,7 +41,7 @@ testing approaches.
 ## Running the headless link smoke test
 
 ```sh
-cd /path/to/xous-app-signal
+cd /path/to/sigchat
 INSPECT_HOLD=900 bash tests/hosted/test_link_qr.sh
 ```
 
@@ -54,16 +61,20 @@ For send/receive testing you'll want a non-headless session.
 Build xas first:
 
 ```sh
-cd /path/to/xous-app-signal
+cd /path/to/sigchat
 cargo build --release -p xous-app-signal --features pddb-real,hosted
 ```
 
-Then from the **xous-core** directory:
+Then from the **xous-core** directory, which is a sibling of this repo:
 
 ```sh
 cd /path/to/xous-core
-cargo xtask run xas:../xous-app-signal/target/release/xas
+cargo xtask run xas:../sigchat/target/release/xas
 ```
+
+`sigchat:../sigchat/target/release/sigchat` is the other cratespec this
+workspace produces: the same client rendered through xous-core's shared
+`libs/chat` UI. None of the scripts here drive it yet.
 
 Once the minifb window appears: launcher → Apps → xas → Link
 device. Scan the QR from your phone. Then send a message from
