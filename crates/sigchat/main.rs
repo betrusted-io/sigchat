@@ -926,6 +926,10 @@ fn outgoing_footer(m: &ThreadMessage, offset_ms: Option<i64>) -> String {
     if marks.is_empty() { time } else { format!("{} {}", time, marks) }
 }
 
+/// One rendered thread row: (author_key, timestamp, header, text,
+/// footer), the tuple `row_for` builds and the thread views post.
+type ThreadRow = (String, u64, Option<String>, String, Option<String>);
+
 /// One post row for the current thread view: (author_key, timestamp,
 /// header, text, footer). The status word that used to be baked into
 /// outgoing text moved out of the bubble entirely in r6: the bubble
@@ -956,11 +960,7 @@ fn outgoing_footer(m: &ThreadMessage, offset_ms: Option<i64>) -> String {
 /// "You"): it is the identity libs/chat uses for right-alignment and
 /// for the author-plus-timestamp dedup that `repost_row` relies on,
 /// not a rendered string.
-fn row_for(
-    m: &ThreadMessage,
-    store: &MessageStore,
-    offset_ms: Option<i64>,
-) -> (String, u64, Option<String>, String, Option<String>) {
+fn row_for(m: &ThreadMessage, store: &MessageStore, offset_ms: Option<i64>) -> ThreadRow {
     if m.outgoing {
         ("You".to_string(), m.timestamp, None, m.body.clone(), Some(outgoing_footer(m, offset_ms)))
     } else {
@@ -1030,6 +1030,25 @@ fn date_separator_text(ts_ms: u64, offset_ms: Option<i64>) -> String {
 /// not an author flag (libs/chat dialogue/post.rs), so sharing this
 /// key does not make the group-chat notice centered too.
 const SYSTEM_AUTHOR: &str = "sigchat";
+
+/// `rows` in the order libs/chat will draw them: ascending timestamp,
+/// equal timestamps left in arrival order, which is where `post_add`
+/// puts them too. `Dialogue::post_add` files every post by timestamp
+/// (xous-core libs/chat/src/dialogue.rs), while
+/// `MessageStore::thread_messages` and the message-request buffer
+/// both yield arrival order, and the two disagree whenever a message
+/// reaches us out of timestamp order: an incoming row carries the
+/// sender's clock, an envelope can queue on the server, a sync-sent
+/// transcript from the phone arrives long after it was written. The
+/// separator below is anchored one millisecond before
+/// the row that opened the date, so a walk in arrival order anchors
+/// it on the wrong row and `post_add` then files it in the middle of
+/// the thread instead of at its top. `show_overview` sorts its rows
+/// before posting for the same reason.
+fn rows_in_draw_order(mut rows: Vec<ThreadRow>) -> Vec<ThreadRow> {
+    rows.sort_by_key(|row| row.1);
+    rows
+}
 
 /// Emit one thread row, first emitting a centered date-separator row
 /// when `ts` opens a new local calendar date relative to `prev_ts`
@@ -1111,8 +1130,9 @@ fn open_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     // copied out of app before the closure so the borrow checker is
     // happy about the &app.store capture
     let offset_ms = app.tz_offset_ms;
-    let rows: Vec<(String, u64, Option<String>, String, Option<String>)> =
-        app.store.thread_messages(uuid).map(|m| row_for(m, &app.store, offset_ms)).collect();
+    let rows = rows_in_draw_order(
+        app.store.thread_messages(uuid).map(|m| row_for(m, &app.store, offset_ms)).collect(),
+    );
     // A centered date separator (ISSUES r6 row 21) is inserted before
     // the first row of each new local date, implemented as an extra
     // post rather than a special case here, so it survives re-render
@@ -1183,11 +1203,14 @@ fn open_pending_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     sigchat.dialogue_set(Some(&thread_key(&uuid)));
     sigchat.author_right_align("You");
     let offset_ms = app.tz_offset_ms;
-    let rows: Vec<(String, u64, Option<String>, String, Option<String>)> = app
-        .reqs
-        .pending(uuid)
-        .map(|p| p.msgs.iter().map(|pm| row_for(&pm.to_thread_message(uuid), &app.store, offset_ms)).collect())
-        .unwrap_or_default();
+    let rows = rows_in_draw_order(
+        app.reqs
+            .pending(uuid)
+            .map(|p| {
+                p.msgs.iter().map(|pm| row_for(&pm.to_thread_message(uuid), &app.store, offset_ms)).collect()
+            })
+            .unwrap_or_default(),
+    );
     // Date separators here too (ISSUES r6 row 21 covers the
     // pending-request view as well as an accepted thread).
     let mut prev_ts: Option<u64> = None;
@@ -4010,6 +4033,69 @@ mod tests {
         assert!(!starts_new_date(utc_0030_next, Some(utc_2330), Some(7_200_000)));
         // At UTC offset 0 they genuinely are different local days.
         assert!(starts_new_date(utc_0030_next, Some(utc_2330), Some(0)));
+    }
+
+    // ---- thread row draw order ----
+
+    fn draw_row(author: &str, ts: u64, text: &str) -> ThreadRow {
+        (author.to_string(), ts, None, text.to_string(), None)
+    }
+
+    // The four rows of the thread that showed the bug. The outgoing
+    // rows carry this device's clock and the incoming ones carry the
+    // sender's, which ran 7_200_000 ms ahead, so the whole exchange
+    // renders with both outgoing rows above both incoming ones.
+    const OWN_1: u64 = 1_788_797_400_000; // 16:10:00Z, ours
+    const HIS_2: u64 = 1_788_804_660_000; // sent 16:11:00Z, stamped 18:11:00Z
+    const HIS_3: u64 = 1_788_804_720_000; // sent 16:12:00Z, stamped 18:12:00Z
+    const OWN_4: u64 = 1_788_797_580_000; // 16:13:00Z, ours
+
+    #[test]
+    fn rows_in_draw_order_sorts_by_timestamp() {
+        let arrived = vec![
+            draw_row("Bob", HIS_2, "his-2"),
+            draw_row("Bob", HIS_3, "his-3"),
+            draw_row("You", OWN_1, "own-1"),
+            draw_row("You", OWN_4, "own-4"),
+        ];
+        let drawn: Vec<String> = rows_in_draw_order(arrived).into_iter().map(|r| r.3).collect();
+        assert_eq!(drawn, ["own-1", "own-4", "his-2", "his-3"]);
+    }
+
+    #[test]
+    fn rows_in_draw_order_leaves_equal_timestamps_in_arrival_order() {
+        // post_add scans past an equal-timestamp run before inserting
+        // a post from another author, so arrival order is where an
+        // equal-timestamp pair ends up; a stable sort matches that.
+        let arrived = vec![draw_row("Bob", AUG13, "first"), draw_row("You", AUG13, "second")];
+        let drawn: Vec<String> = rows_in_draw_order(arrived).into_iter().map(|r| r.3).collect();
+        assert_eq!(drawn, ["first", "second"]);
+    }
+
+    #[test]
+    fn draw_order_gives_the_date_separator_to_the_earliest_row() {
+        // The separator is anchored on the first row the walk sees.
+        // In arrival order that was Bob's row, so the separator was
+        // stamped HIS_2 - 1 and post_add filed it after both outgoing
+        // rows. In draw order the earliest row opens the date and no
+        // later row on the same day opens another.
+        let rows = rows_in_draw_order(vec![
+            draw_row("Bob", HIS_2, "his-2"),
+            draw_row("Bob", HIS_3, "his-3"),
+            draw_row("You", OWN_1, "own-1"),
+            draw_row("You", OWN_4, "own-4"),
+        ]);
+        let mut prev_ts = None;
+        let opens: Vec<bool> = rows
+            .iter()
+            .map(|r| {
+                let opened = starts_new_date(r.1, prev_ts, Some(0));
+                prev_ts = Some(r.1);
+                opened
+            })
+            .collect();
+        assert_eq!(opens, [true, false, false, false]);
+        assert_eq!(rows[0].1, OWN_1, "the separator anchors on the earliest row, at OWN_1 - 1");
     }
 
     #[test]
