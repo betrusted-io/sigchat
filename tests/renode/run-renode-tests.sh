@@ -13,7 +13,7 @@
 #   tests/renode/run-renode-tests.sh                    # xas-smoke.robot
 #   tests/renode/run-renode-tests.sh xas-probe.robot    # one robot
 #   tests/renode/run-renode-tests.sh xas-smoke xas-probe
-#   tests/renode/run-renode-tests.sh --all              # all 8, serially,
+#   tests/renode/run-renode-tests.sh --all              # all 9, serially,
 #                                                       # with a summary
 #                                                       # table; ends by
 #                                                       # restoring the
@@ -32,6 +32,13 @@
 #                                 branch whose net service has that
 #                                 feature; the bundle fails loudly
 #                                 otherwise)
+#   xas-pddb-unlock ............. pddb-real,precursor   (canonical)
+#                                 + IMAGE feature pddb/smalldb: an
+#                                 8 MiB PDDB region, so the first-boot
+#                                 format the robot drives takes seconds
+#                                 instead of erasing ~98 MiB. Emulator
+#                                 only: a smalldb image cannot read a
+#                                 full-size PDDB
 #
 # Environment (defaults shown):
 #   RENODE=renode-test          — renode-test binary
@@ -85,12 +92,14 @@ all_robots=(
     xas-probe.robot
     xas-send-batch.robot
     xas-echo.robot
+    xas-pddb-unlock.robot
 )
 
 features_for() {
     case "$1" in
         xas-smoke.robot|xas-bulk-write-boot.robot|\
-        xas-selective-sync.robot|xas-instrument-noise.robot)
+        xas-selective-sync.robot|xas-instrument-noise.robot|\
+        xas-pddb-unlock.robot)
             echo "$canonical_features" ;;
         xas-pddb-probe.robot)  echo "precursor,probe-pddb" ;;
         xas-probe.robot)       echo "precursor,probe-flow" ;;
@@ -106,15 +115,19 @@ features_for() {
 # IPv4 seed at boot) or smoltcp never gains an interface address and
 # every 127.0.0.1 connect dies — which requires a kernel tree whose
 # net service HAS that feature (xous-core branch xas-integration-net).
+# xas-pddb-unlock drives the first-boot format, so its image gets
+# pddb/smalldb (8 MiB region) to keep the erase to seconds of virtual
+# time; that image is for the emulator only.
 image_features_for() {
     case "$1" in
-        xas-echo.robot)  echo "net/renode-minimal" ;;
-        *)               echo "" ;;
+        xas-echo.robot)         echo "net/renode-minimal" ;;
+        xas-pddb-unlock.robot)  echo "pddb/smalldb" ;;
+        *)                      echo "" ;;
     esac
 }
 
 usage() {
-    sed -n '2,55p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,69p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- Argument parsing ---
