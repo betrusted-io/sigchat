@@ -71,7 +71,7 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-repo_root="$(cd "$script_dir/../.." && pwd)"          # the xas repo
+repo_root="$(cd "$script_dir/../.." && pwd)"          # the sigchat repo
 xous_core_dir="${XOUS_CORE_DIR:-$repo_root/../xous-core}"
 git_describe="${GIT_DESCRIBE:-v0.9.21-0-g0000000}"
 git_rev="${GIT_REV:-g0000000}"
@@ -203,7 +203,8 @@ ensure_image() {
         return 0
     fi
     # Preflight: gam's apps.rs must register APP_NAME_XAS or the launcher
-    # won't see Signal (same trap as BUILDING.md §2.1).
+    # won't see Signal (same trap as BUILDING.md, "Bootstrap gam's
+    # apps.rs").
     local apps_rs="$xous_core_dir/services/gam/src/apps.rs"
     if [ ! -f "$apps_rs" ] || ! grep -q '\bAPP_NAME_XAS\b' "$apps_rs"; then
         echo "error: $apps_rs missing or lacks APP_NAME_XAS." >&2
@@ -217,7 +218,8 @@ ensure_image() {
     # ("Couldn't allocate new page: OutOfMemory" -> KERNEL FAILURE ->
     # reboot loop) right after xas/usb start, short of the PDDB password
     # prompt. XIP executes services from flash-mapped addresses and is
-    # the same bundle the hardware flash flow uses (BUILDING.md §3.2).
+    # the same bundle the hardware flash flow uses (BUILDING.md,
+    # "Build the rv32 binary and bundle the image").
     echo "==> bundling xous.img (XIP) into $xous_core_dir (features: $features; image features: ${image_features:-none})"
     local extra_args=()
     local f
