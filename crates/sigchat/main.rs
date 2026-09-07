@@ -680,11 +680,14 @@ fn compose_status_text(
 /// "sigchat (linking...)" while an account lookup is pending or the
 /// fields have not arrived yet, "sigchat (unlinked)" once a lookup
 /// has come back negative.
+///
+/// A completed link outranks a lookup still in flight: once the
+/// account fields are here, the header says so.
 fn status_base_text(linked: bool, query_pending: bool, phone_loaded: bool) -> &'static str {
-    if query_pending || (linked && !phone_loaded) {
-        "sigchat (linking...)"
-    } else if linked {
+    if linked && phone_loaded {
         "sigchat"
+    } else if query_pending || linked {
+        "sigchat (linking...)"
     } else {
         "sigchat (unlinked)"
     }
@@ -2909,7 +2912,10 @@ fn wrapped_main() -> ! {
                             // the first moment the PDDB is reliably
                             // unlocked, and the guard stops re-asking
                             // once an answer or a link has arrived.
-                            if !app.linked && app.account_aci.is_none() {
+                            // Nothing but LinkCancel survives an
+                            // in-flight link (xous-signal-worker
+                            // lib.rs:358), so no probe during one.
+                            if !app.linked && !app.linking_in_progress && app.account_aci.is_none() {
                                 if cmd_tx.send_blocking(Cmd::GetAccountInfo).is_ok() {
                                     app.account_query_pending = true;
                                 }
@@ -4497,6 +4503,15 @@ mod tests {
         // old "(loading linked account...)"), both read as linking.
         assert_eq!(status_base_text(false, true, false), "sigchat (linking...)");
         assert_eq!(status_base_text(true, false, false), "sigchat (linking...)");
+    }
+
+    #[test]
+    fn status_base_linked_wins_over_a_lookup_still_in_flight() {
+        // The hosted run's stuck header: a Focus probe sent during
+        // the link ceremony is dropped by the worker, so its pending
+        // flag never clears. The account arrived with LinkComplete,
+        // so the header reads linked.
+        assert_eq!(status_base_text(true, true, true), "sigchat");
     }
 
     // compose_status_text (ISSUES r4 row 13, reshaped by r9 rows
