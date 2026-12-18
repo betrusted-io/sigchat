@@ -1,7 +1,9 @@
 # sigchat
 
 Unofficial Signal client for [Xous](https://github.com/betrusted-io/xous-core)
-on [Precursor](https://www.crowdsupply.com/sutajio-kosagi/precursor).
+on [Precursor](https://www.crowdsupply.com/sutajio-kosagi/precursor).  The
+previous sigchat branch used for collecting thoughts is available as the 
+branch called [legacy](https://github.com/betrusted-io/sigchat/tree/legacy).  
 
 **Prototype. Not for production use.**
 
