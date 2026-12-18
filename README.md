@@ -1,42 +1,21 @@
-# xous-app-signal (`xas`)
+# sigchat
 
 Unofficial Signal client for [Xous](https://github.com/betrusted-io/xous-core)
 on [Precursor](https://www.crowdsupply.com/sutajio-kosagi/precursor).
 
 **Prototype. Not for production use.**
 
-Built on the Whisperfish Rust stack —
-[`presage`](https://github.com/whisperfish/presage),
+Built on the Whisperfish Rust stack 
+([`presage`](https://github.com/whisperfish/presage),
 [`libsignal-service-rs`](https://github.com/whisperfish/libsignal-service-rs),
-and [`signalapp/libsignal`](https://github.com/signalapp/libsignal) — rather
-than reimplementing the Signal protocol from primitives. The on-device binary
-is named **`xas`** ("**X**ous **a**pp **s**ignal").
+and [`signalapp/libsignal`](https://github.com/signalapp/libsignal)) rather
+than reimplementing the Signal protocol from primitives. 
 
 The driving project value is end-user verifiability: a user who buys a
 Precursor should be able to read every line of Rust that ends up on their
 device. The design therefore leans on upstream community-maintained code
 (reused as-is or with small reviewable patches) and minimizes bespoke
 Xous-specific glue.
-
----
-
-## Why a Signal client on Precursor
-
-Smartphones are the primary target for surveillance of journalists and human-rights workers. The [Pegasus Project](https://forbiddenstories.org/about-the-pegasus-project/) — coordinated by Forbidden Stories with forensic support from [Amnesty International's Security Lab](https://securitylab.amnesty.org/case-study-the-pegasus-project/) — documented commercial spyware on devices belonging to journalists, activists, and dissidents in [over 50 countries](https://www.eff.org/deeplinks/2026/04/digital-hopes-real-power-how-arab-spring-fueled-global-surveillance-boom). Zero-click exploits like [BLASTPASS](https://securitylab.amnesty.org/latest/2023/12/india-damning-new-forensic-investigation-reveals-repeated-use-of-pegasus-spyware-to-target-high-profile-journalists/) install spyware without the target tapping anything. End-to-end encryption in apps like Signal is necessary but insufficient when the host operating system itself is compromised — once Pegasus is on the phone, [it can read messages and turn on the microphone and camera regardless of which app you used](https://forbiddenstories.org/about-the-pegasus-project/).
-
-[Precursor](https://www.crowdsupply.com/sutajio-kosagi/precursor) is an open-hardware mobile device built around the principle of [evidence-based trust](https://www.bunniestudios.com/blog/2022/precursor-from-boot-to-root/): every layer from the FPGA bitstream up through the [Xous microkernel](https://betrusted.io/) is inspectable and reproducible, and Precursor [generates and seals its own keys](https://www.bunniestudios.com/blog/?p=5979) without relying on factory secrets. Until now most Precursor applications have focused on credential storage (password managers, FIDO/U2F, cryptocurrency wallets). This project fills the missing piece — **communications** — by porting Signal's secondary-device protocol to Xous so that messages a journalist or activist sends from their pocket are protected by hardware they can audit themselves.
-
-**Short-term goal**: a communications device journalists and activists who already have a Precursor can audit end to end.
-
-**Long-term goal**: a cheaper successor (the [Betrusted](https://betrusted.io/) ASIC currently in development) that puts this same threat model in reach of users in the Global South, where surveillance pressure is highest and where activists and journalists [most often lack resources to recover from compromise](https://www.amnesty.org/en/latest/news/2024/12/serbia-authorities-using-spyware-and-cellebrite-forensic-extraction-tools-to-hack-journalists-and-activists/).
-
-**Scope tradeoff**: Precursor's hardware constraints (16 MiB
-total RAM, no GPU, single-screen monochrome 336×536 display, no
-audio/video hardware) mean this client implements a deliberately
-minimal Signal feature set. The goal is "your most sensitive
-conversations on hardware you can audit," not "feature parity
-with the mobile app." The feature support matrix below makes the
-tradeoffs explicit.
 
 ---
 
@@ -57,9 +36,9 @@ or a roadmap item (planned but not yet built).
 | Conversation list (Home) | ✅ | Per-thread last-message + relative timestamp + unread indicator |
 | Per-thread message view | ✅ | Optimistic-render compose; auto-mark-read on thread open |
 | Group chats (read or write) | ❌ | Roadmap. Adds ~1 MiB of state per group + UI surface |
-| Disappearing messages | ❌ | Body still displays but no timer indicator; xas doesn't honor the expire_timer (no auto-delete). Roadmap |
+| Disappearing messages | ❌ | Body still displays but no timer indicator; sigchat doesn't honor the expire_timer (no auto-delete). Roadmap |
 | Typing indicators | ❌ | Roadmap. Low priority |
-| Read receipts (sending) | ❌ | Auto-mark-read on thread open updates UI state only; xas doesn't call any send-receipt API. Roadmap |
+| Read receipts (sending) | ❌ | Auto-mark-read on thread open updates UI state only; sigchat doesn't call any send-receipt API. Roadmap |
 | Stories | ❌ | Out of scope. Built around media |
 
 ### Media + attachments
@@ -96,19 +75,19 @@ or a roadmap item (planned but not yet built).
 | Feature | Status | Note |
 |---|---|---|
 | Wi-Fi (2.4 GHz only — Precursor is single-band) | ✅ | Configured via shellchat (`wlan off; wlan on; ssid scan; wlan status`); no in-app onboarding |
-| Hardware-rooted key sealing (PDDB) | ✅ | Inherited from Xous; xas writes registration + sessions through `presage-store-pddb` |
+| Hardware-rooted key sealing (PDDB) | ✅ | Inherited from Xous; sigchat writes registration + sessions through `presage-store-pddb` |
 | Sealed sender (Signal Protocol) | ✅ | Handled transparently by libsignal-service-rs |
 | PQXDH (post-quantum key agreement) | ✅ | libsignal default; verified working on rv32 |
 
-### Things handled by upstream code (not xas's own logic)
+### Things handled by upstream code (not sigchat's own logic)
 
-xas uses the Signal Protocol implementation in
+sigchat uses the Signal Protocol implementation in
 [`signalapp/libsignal`](https://github.com/signalapp/libsignal)
 (via [`libsignal-service-rs`](https://github.com/whisperfish/libsignal-service-rs)
 and [`presage`](https://github.com/whisperfish/presage)). Cryptographic
 primitives — Double Ratchet, X3DH/PQXDH, sealed sender, prekeys,
 identity keys — are **not reimplemented** here. See
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for what xas adds
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for what sigchat adds
 on top of those libraries (mostly: Xous IPC plumbing, a
 sync-blocking-on-async transport bridge, and the GAM-rendered
 UI).
@@ -119,7 +98,7 @@ UI).
 
 - [`BUILDING.md`](BUILDING.md) — clone-to-running instructions
   for both hosted-mode emulator and Precursor hardware paths
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — how xas
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — how sigchat
   works, written for a Rust developer with passing crypto
   knowledge
 - [`tests/README.md`](tests/README.md) — overview of the four
@@ -134,7 +113,7 @@ UI).
 
 ## Upstream patches
 
-**Nothing xas needs is waiting on an upstream merge.** The two
+**Nothing sigchat needs is waiting on an upstream merge.** The two
 encoding bugs that originally forced a kernel fork are both fixed
 upstream: the net-service error-encoding mismatch
 ([betrusted-io/xous-core#877](https://github.com/betrusted-io/xous-core/pull/877),
@@ -146,13 +125,13 @@ stable toolchain). The keepalive-tolerance PR
 was closed unmerged by its author in 2026-07; its fix is a
 deliberate fork delta now, not a pending patch.
 
-What xas deliberately carries that upstream doesn't have — pins
+What sigchat deliberately carries that upstream doesn't have — pins
 and compare URLs in [docs/FORKS.md](docs/FORKS.md):
 
-- **Kernel fork** (`tunnell/xous-core`, branch `xas-integration` =
+- **Kernel fork** (`tunnell/xous-core`, branch `sigchat-integration` =
   upstream `dev` + a small cherry-pick set; releases freeze it
   into `xas-vN` tags — v0.2 builds use the frozen `xas-v0.2`
-  tag): the `apps/manifest.json` xas registration, the DNS
+  tag): the `apps/manifest.json` sigchat registration, the DNS
   CNAME-chain fix, the quiet-socket reaper fixes (filed once as
   [#880](https://github.com/betrusted-io/xous-core/pull/880),
   closed pending the upstream Renode-CI net refactor), and a few
@@ -161,12 +140,6 @@ and compare URLs in [docs/FORKS.md](docs/FORKS.md):
   (`libsignal-service-rs`); tokio removal + a PNI-cipher fix
   (`presage`); the lizard module port from signalapp's tree
   (`curve25519-dalek`).
-
-Separately, a batch of maintainer PRs is open at
-`betrusted-io/xous-core` — the Renode net-CI suite
-[#918](https://github.com/betrusted-io/xous-core/pull/918) and
-eight pddb `std::fs` fixes #910–#917 — which came out of xas
-testing but stand on their own.
 
 ---
 
@@ -203,7 +176,7 @@ You can choose between one of them if you use this work.
 * [AGPLv3.0](https://www.gnu.org/licenses/license-list.html#AGPLv3.0)
 * [Apachev2.0](https://www.apache.org/licenses/GPL-compatibility.html)
 
-We have a **desire** to license xas under Apache-2.0 so that elements may
+We have a **desire** to license sigchat under Apache-2.0 so that elements may
 be readily incorporated into other future
 [Xous](https://github.com/betrusted-io/xous-core) related projects.
 We are **required** to license any derivative works of
@@ -220,9 +193,7 @@ PRs, and commit messages should read, and
 and what release-cycle gates a PR has to pass before it can land
 in `main`.
 
-AI-assisted contributions are welcome if you disclose them: the
-`Assisted-by: coding agent` trailer, why it isn't a model name,
-and what you're still vouching for are in
-[CONTRIBUTING.md](CONTRIBUTING.md). Users of this client need to
-be able to audit it, and knowing where a tool was involved tells
-a reviewer where to look harder.
+AI-assisted contributions are welcome if you disclose them and
+everything is in your own words (PR text, commit messages, issues).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Human users of this client need to
+be able to audit it.
