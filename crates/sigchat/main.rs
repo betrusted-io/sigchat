@@ -4,6 +4,8 @@
 mod api;
 mod convert;
 mod dialogue;
+#[cfg(any(target_os = "xous", test))]
+mod log_filter;
 mod msgreq;
 mod store;
 use std::collections::{HashSet, VecDeque};
@@ -1527,6 +1529,11 @@ fn main() -> ! {
 }
 
 fn wrapped_main() -> ! {
+    #[cfg(target_os = "xous")]
+    if log_filter::init().is_err() {
+        log_server::init_wait().unwrap();
+    }
+    #[cfg(not(target_os = "xous"))]
     log_server::init_wait().unwrap();
     log::set_max_level(log::LevelFilter::Info);
     log::info!("my PID is {}", xous::process::id());

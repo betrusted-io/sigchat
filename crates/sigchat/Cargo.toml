@@ -38,6 +38,8 @@ pddb-real = ["presage-store-pddb/pddb-backend"]
 
 link-uri-uart = ["xous-signal-worker/link-uri-uart"]
 
+verbose-upstream-logs = []
+
 [dependencies]
 log = "0.4.14"
 num-derive = { version = "0.4.2", default-features = false }
