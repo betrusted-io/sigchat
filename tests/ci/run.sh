@@ -8,6 +8,7 @@ usage: tests/ci/run.sh <tier>...
   t0            cargo metadata, rustfmt, trailing whitespace, shell syntax
   t1            hosted check and the unit tests of every crate
   t3            rv32 release build of the sigchat binary
+  deny          cargo deny check of advisories, bans and sources
   hw-preflight  read-only check of the Pi rig (needs PI_HOST)
 
 environment:
@@ -68,6 +69,13 @@ for tier in "$@"; do
         step t3-rv32-sigchat cargo build --locked --release \
             --target riscv32imac-unknown-xous-elf \
             -p sigchat --features pddb-real,precursor
+        ;;
+    deny)
+        if cargo deny --version > /dev/null 2>&1; then
+            step deny cargo deny check advisories bans sources
+        else
+            echo "SKIP deny: cargo-deny not installed"
+        fi
         ;;
     hw-preflight)
         tests/precursor/preflight.sh || fail=1

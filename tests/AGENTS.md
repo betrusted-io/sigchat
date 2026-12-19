@@ -504,9 +504,12 @@ The whitespace step of t0 checks every tracked *.rs, *.toml, *.md,
 *.sh, *.py, *.robot, *.resc and *.yml file, so it covers at least what
 the trailing-whitespace job of ci.yml used to grep on its own.
 cargo runs with --locked, so a stale Cargo.lock fails t0. t3 needs the
-toolchain the xous toolkit is unpacked in. Not covered yet: the hosted
-link test, the Renode robots, hosted send and receive, hardware beyond
-the preflight.
+toolchain the xous toolkit is unpacked in. The deny tier runs
+`cargo deny check advisories bans sources` with deny.toml; it fetches
+the advisory database, so it needs the network. When `cargo deny` does
+not run at all it prints one SKIP line and does not fail. Not covered
+yet: the hosted link test, the Renode robots, hosted send and receive,
+hardware beyond the preflight.
 ```
 
 ## tests/precursor/preflight.sh
