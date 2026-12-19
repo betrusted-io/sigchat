@@ -107,7 +107,7 @@ the server replies). That's it — no shared memory by default,
 no async runtime in the kernel.
 
 sigchat is an unprivileged Xous app. Its `main()` (in
-[`crates/xous-app-signal/src/main.rs`](../crates/xous-app-signal/src/main.rs))
+[`crates/sigchat/main.rs`](../crates/sigchat/main.rs))
 spawns a worker thread (`run_signal_worker`, line ~145), then
 enters the GAM (Graphics Abstraction Manager) event loop. The
 GAM event loop is a `match` over IPC messages from the GUI
@@ -168,7 +168,7 @@ can jump straight to the code.
    sender, body, timestamp), and sends `Event::Message` over
    the async-channel.
 8. **sigchat's GAM main loop** in
-   [`crates/xous-app-signal/src/gam_app.rs`](../crates/xous-app-signal/src/gam_app.rs)
+   [`crates/sigchat/main.rs`](../crates/sigchat/main.rs)
    `handle_worker_event` matches `Event::Message`, appends a
    new `ThreadMessage` to `App.messages`, rebuilds the
    `DialogueSummary` cache, and calls `app.render()` which
