@@ -1,33 +1,3 @@
-//! `SessionStoreExt` — bulk session deletion methods. Walks both the
-//! in-memory cache and PDDB so deletions land in both stores.
-//!
-//! 4 user-facing methods (the 5th, `compute_safety_number`, has a
-//! default impl in the trait). `delete_service_addr_device_session`
-//! also has a default impl that we let through.
-//!
-//! On-disk schema: one PDDB key per address; value is a
-//! [`SessionBundle`](crate::protocol::session_store::SessionBundle)
-//! (`device_id -> serialized SessionRecord`). See `session_store.rs`
-//! for the read/write helpers.
-//!
-//! # Security
-//!
-//! `delete_session` and `delete_all_sessions` are the
-//! user-deletes-a-conversation path. After they return successfully,
-//! the corresponding session bytes are gone from the cache and the
-//! PDDB. Note however:
-//!
-//! - PDDB's underlying basis storage may still hold ciphertext in pages that have been freed but not yet
-//!   overwritten. PDDB's free list reuses pages, but there is no zero-on-free guarantee.
-//! - The `delete_session` "drop just this device_id" path reads, modifies, and writes the bundle back; the
-//!   old bundle value remains in whatever PDDB page the previous write occupied until subsequent writes
-//!   overwrite it.
-//! - The transient `bundle` `HashMap<u32, Vec<u8>>` and the `serialize_session_bundle` output `Vec<u8>` do
-//!   not zero on drop.
-//!
-//! Treat `delete_session` as "best-effort durable forget", not as a
-//! cryptographic wipe.
-
 use async_trait::async_trait;
 use presage::libsignal_service::prelude::SessionStoreExt;
 use presage::libsignal_service::protocol::{DeviceId, ProtocolAddress, ServiceId, SignalProtocolError};
@@ -44,9 +14,6 @@ impl SessionStoreExt for PddbProtocolStore {
         let uuid = name.raw_uuid().to_string();
         let main: u32 = u32::from(*DEFAULT_DEVICE_ID);
 
-        // Combine cache (entries not yet flushed) with PDDB
-        // (already-persisted bundle). The same `(addr, device_id)`
-        // can appear in both; dedup at the end.
         let mut device_ids: Vec<u32> = Vec::new();
 
         {
@@ -95,9 +62,6 @@ impl SessionStoreExt for PddbProtocolStore {
             dirty.remove(&key);
         }
 
-        // Drop just this device_id from the PDDB bundle. If the
-        // bundle becomes empty, delete the whole key so a future
-        // `list_keys` doesn't return a stale empty entry.
         let dict = dict_session(self.identity);
         let Some(mut bundle) = backend_get_session_bundle_protocol(&*self.store.backend, &dict, &key.1)?
         else {
@@ -115,9 +79,6 @@ impl SessionStoreExt for PddbProtocolStore {
     }
 
     async fn delete_all_sessions(&self, address: &ServiceId) -> Result<usize, SignalProtocolError> {
-        // Count UNIQUE (uuid, device_id) entries removed across cache
-        // + PDDB. Cache and bundle can overlap on a not-yet-flushed
-        // session; counting both would double-count.
         use std::collections::HashSet;
 
         let uuid = address.raw_uuid().to_string();

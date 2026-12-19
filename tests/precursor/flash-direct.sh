@@ -1,26 +1,4 @@
 #!/usr/bin/env bash
-# Flash a built xous.img to a Precursor PVT2 directly from this host
-# (no Raspberry Pi). Use this when you don't have the Pi rig.
-#
-# Prerequisites:
-#   - Precursor in loader window connected via USB to THIS host
-#   - lsusb shows 1209:5bf0
-#   - bash tests/precursor/build-and-bundle.sh has produced xous.img
-#   - You have permission to talk to USB device 1209:5bf0
-#     (a udev rule is the right long-term answer; sudo is the
-#      short-term escape hatch)
-#
-# SAFETY:
-#   - Kernel-only flash (-k). Recoverable via USB if anything goes wrong.
-#     Do not edit this script to add -l or --soc/--factory-reset
-#     without reading tests/precursor/README.md "Brick prevention" first.
-#   - This ties up your laptop for ~25 minutes. The Pi-rig variant
-#     (flash-via-pi.sh) frees the laptop during the flash.
-#
-# Env vars (defaults shown):
-#   XOUS_CORE_DIR=../xous-core
-#   XOUS_TARGET=riscv32imac-unknown-xous-elf
-#   FLASH_LOG=/tmp/flash-$(date +%s).log
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -57,8 +35,6 @@ echo "    log:   $FLASH_LOG"
 echo "    expect ~25 min; do not unplug the Precursor"
 echo
 
-# Don't pipe through tee/head — it would close stdin and break usb_update.py.
-# Redirect to file; tail at the end. -k = kernel only (recoverable).
 python3 "$USB_UPDATE" -k "$XOUS_IMG" --bounce > "$FLASH_LOG" 2>&1
 RC=$?
 

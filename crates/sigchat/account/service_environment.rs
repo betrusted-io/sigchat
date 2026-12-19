@@ -1,7 +1,6 @@
 use std::fmt;
 use std::str::FromStr;
 
-// The server environment to use:
 #[derive(Clone, Debug)]
 pub enum ServiceEnvironment {
     Live,

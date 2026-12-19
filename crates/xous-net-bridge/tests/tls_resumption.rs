@@ -1,22 +1,3 @@
-//! Integration test for TLS session resumption via shared
-//! `Arc<ClientConfig>` ("Stage 0" of issue #1).
-//!
-//! The test stands up a rustls 1.3 server in a worker thread, mints a fresh
-//! self-signed certificate via `rcgen`, drives two HTTPS-style handshakes
-//! through `tls_connect_with_config` using the SAME `Arc<ClientConfig>`, and
-//! asserts that the second handshake performs a session-ticket lookup
-//! (`take`). The actual fix being guarded against here is "someone reverts
-//! `SyncHttpClient` / `tls_connect` to construct a fresh `ClientConfig` per
-//! call" — in that world, every `ClientConfig` carries its own empty cache,
-//! `take` is never called against a populated cache, and resumption never
-//! happens.
-//!
-//! We deliberately do NOT exercise `SyncHttpClient` itself here — its
-//! `execute()` runs an HTTP/1.1 request which the test server would also
-//! have to implement. The load-bearing claim is at the `tls_connect_with_config`
-//! layer; if that's correct, `SyncHttpClient` inherits it because the same
-//! `Arc<ClientConfig>` flows through both `execute()` and `connect_websocket()`.
-
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -31,13 +12,6 @@ use rustls::server::ServerConnection;
 use rustls::{ClientConfig, NamedGroup, RootCertStore, ServerConfig};
 use xous_net_bridge::{RustlsStream, tls_connect_with_config};
 
-/// Counts the three load-bearing operations on the rustls client session
-/// cache. After two handshakes against the same Arc<ClientConfig>:
-///
-/// * a working shared cache produces `inserts >= 1` (server issues a ticket on the first handshake; client
-///   stores it) and `takes >= 1` (client looks up the stored ticket on the second handshake);
-/// * a broken per-call ClientConfig produces `inserts >= 1` from the first handshake but `takes == 0` because
-///   the second handshake's ClientConfig never sees the first one's cache.
 struct CountingStore {
     tls13: Mutex<Vec<(ServerName<'static>, Tls13ClientSessionValue)>>,
     inserts_tls13: AtomicUsize,
@@ -109,7 +83,6 @@ fn mint_self_signed() -> (
 
 fn build_test_client_config(roots: RootCertStore, counting: Arc<CountingStore>) -> Arc<ClientConfig> {
     let mut config = ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
-    // No ALPN — the test server doesn't speak HTTP, just raw TLS.
     config.resumption = Resumption::store(counting);
     Arc::new(config)
 }
@@ -125,9 +98,6 @@ fn build_test_server_config(
     Arc::new(config)
 }
 
-/// Run a tiny rustls echo server on `localhost:port`. Accepts exactly
-/// `n_handshakes` connections, completes the handshake on each, sends one
-/// "hi" line, and closes. Stays alive until the last connection is served.
 fn run_server(port: u16, n_handshakes: usize, server_config: Arc<ServerConfig>) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind");
@@ -135,7 +105,6 @@ fn run_server(port: u16, n_handshakes: usize, server_config: Arc<ServerConfig>) 
             let (mut sock, _peer) = listener.accept().expect("accept");
             sock.set_read_timeout(Some(Duration::from_secs(5))).ok();
             let mut srv = ServerConnection::new(Arc::clone(&server_config)).expect("server conn");
-            // Drive handshake to completion via complete_io.
             srv.complete_io(&mut sock).expect("server complete_io");
             srv.writer().write_all(b"hi\n").expect("server write");
             srv.complete_io(&mut sock).expect("server complete_io flush");
@@ -146,9 +115,6 @@ fn run_server(port: u16, n_handshakes: usize, server_config: Arc<ServerConfig>) 
 }
 
 fn drive_client_handshake(stream: &mut RustlsStream) {
-    // Force the lazy TLS handshake by writing zero bytes via a flush, then
-    // reading the server's "hi\n" greeting which finalizes the handshake on
-    // both sides.
     stream.flush().expect("client flush");
     let mut buf = [0u8; 8];
     let n = stream.read(&mut buf).expect("client read");
@@ -156,8 +122,6 @@ fn drive_client_handshake(stream: &mut RustlsStream) {
 }
 
 fn pick_port() -> u16 {
-    // Bind to :0, read the assigned port, drop the listener so the test
-    // server can immediately rebind.
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("port pick");
     let port = listener.local_addr().unwrap().port();
     drop(listener);
@@ -166,9 +130,6 @@ fn pick_port() -> u16 {
 
 #[test]
 fn shared_arc_clientconfig_enables_session_resumption() {
-    // rustls 0.22 uses ring as the implicit crypto provider via the
-    // default ClientConfig::builder(); no install_default() needed.
-
     let (_cert, cert_der, key_der, roots) = mint_self_signed();
     let server_config = build_test_server_config(cert_der, key_der);
 
@@ -178,21 +139,13 @@ fn shared_arc_clientconfig_enables_session_resumption() {
     let port = pick_port();
     let server = run_server(port, 2, server_config);
 
-    // Give the server a moment to bind. (TcpListener::bind in the spawned
-    // thread can race with the client's connect; a tiny sleep avoids
-    // flake without adding bespoke synchronization.)
     thread::sleep(Duration::from_millis(50));
 
-    // First handshake: full handshake. The server should issue a session
-    // ticket which our CountingStore records via insert_tls13_ticket.
     let mut stream1 =
         tls_connect_with_config("localhost", port, Arc::clone(&client_config)).expect("first connect");
     drive_client_handshake(&mut stream1);
     drop(stream1);
 
-    // Second handshake: with the same Arc<ClientConfig>, the cache is
-    // populated, so take_tls13_ticket should produce the ticket from the
-    // first handshake and the client offers PSK resumption.
     let mut stream2 =
         tls_connect_with_config("localhost", port, Arc::clone(&client_config)).expect("second connect");
     drive_client_handshake(&mut stream2);

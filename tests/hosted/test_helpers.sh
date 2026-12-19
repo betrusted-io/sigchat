@@ -1,22 +1,14 @@
-# Shared shell helpers for hosted-mode signal-cli tests.
-# Source from other tests/hosted/*.sh scripts; do not run directly.
-#
-# Adapted from ~/workdir/xous-signal-client/tools/test-helpers.sh.
-# Trimmed to what xas's MVP tests actually exercise.
-
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     echo "test_helpers.sh is a library; source it from another script." >&2
     exit 64
 fi
 
-# Repo root (the xous-app-signal/ directory).
 xas_repo_root() {
     local here
     here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     cd "$here/../.." && pwd
 }
 
-# Load tests/hosted/test_env if present.
 xas_load_env() {
     local root env
     root="$(xas_repo_root)"
@@ -55,9 +47,6 @@ xas_require_cmd() {
     return 0
 }
 
-# Verify signal-cli is linked to a given account with at least one
-# expected linked secondary. Refuse to run the scan if the expected
-# secondary is absent. (Same hard-rule the previous project used.)
 xas_verify_linked_device() {
     local account="$1"; shift
     if (( $# == 0 )); then
@@ -85,13 +74,6 @@ xas_verify_linked_device() {
     return 2
 }
 
-# Clear signal-cli's stored sessions for a target UUID, looked up by
-# phone number. Forces signal-cli's next outbound to that target to
-# issue a PreKey-bundle (envelope type 3) — needed when xas's PDDB
-# state has been rolled back relative to signal-cli's session table.
-# Best-effort: returns 0 even when the account/recipient/db is missing.
-#
-# Args: signal_cli_account_e164, target_phone_e164
 xas_clear_signal_cli_sessions() {
     local sender="$1"
     local target="$2"

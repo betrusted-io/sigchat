@@ -2,112 +2,1519 @@
 #![cfg_attr(target_os = "none", no_main)]
 
 mod api;
+mod convert;
+mod dialogue;
+mod msgreq;
+mod store;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+
 use api::*;
-use chat::{Chat, Event, POST_TEXT_MAX};
-use gam::{MenuItem, MenuPayload};
+use async_channel::{bounded, Sender};
+use chat::{Chat, Event as ChatEvent};
+use gam::MenuPayload;
 use locales::t;
 use num_traits::*;
+use presage_store_pddb::{KvBackend, PddbStore};
 use sigchat::SigChat;
+use uuid::Uuid;
+use xous::{Message, CID};
 use xous_ipc::Buffer;
 use xous_signal_worker::{Cmd, Event, run_signal_worker};
 
+#[cfg(target_os = "xous")]
+#[unsafe(no_mangle)]
+unsafe extern "Rust" fn __getrandom_v03_custom(dest: *mut u8, len: usize) -> Result<(), getrandom::Error> {
+    use std::cell::OnceCell;
+    thread_local! {
+        static TRNG: OnceCell<trng::Trng> = const { OnceCell::new() };
+    }
 
-/// Capacity of the [`Cmd`] and [`Event`] async channels between
-/// the UI and the worker.
-///
-/// Sized for the UI's typical command pattern: a small handful of
-/// commands in flight at any time (link, send, sync, account
-/// info). The worker drains commands eagerly so back-pressure on
-/// the UI side is unlikely on real workloads.
-///
-/// Capacity tradeoff: the `event_tx` cap bounds how many
-/// back-pressured `Event::Message` emissions
-/// `xous_signal_worker::manager_task` can buffer before its
-/// `event_tx.send(...).await` blocks the worker's receive stream.
-/// Too small → an idle or slow UI stalls inbound receive; too large
-/// → unbounded memory on a poorly-behaved peer with high message
-/// flux. 16 is the negotiated middle: enough for a bursty receive
-/// from a chat the user just opened, small enough to keep the
-/// post-Drop bare-`String` body exposure window bounded (SecretBox
-/// wrapping of message bodies is tracked in issue #37, item 3).
+    if len == 0 {
+        return Ok(());
+    }
+
+    TRNG.with(|cell| -> Result<(), getrandom::Error> {
+        let trng = cell.get_or_init(|| {
+            let xns = xous_names::XousNames::new().expect("connect to xous-names");
+            trng::Trng::new(&xns).expect("connect to TRNG service")
+        });
+
+        let words = len / 4;
+        let mut filled_bytes = 0usize;
+        let mut remaining_words = words;
+        while remaining_words > 0 {
+            let chunk = remaining_words.min(1020);
+            let mut buf = [0u32; 1020];
+            trng.fill_buf(&mut buf[..chunk]).map_err(|_| getrandom::Error::UNSUPPORTED)?;
+            unsafe {
+                core::ptr::copy_nonoverlapping(buf.as_ptr() as *const u8, dest.add(filled_bytes), chunk * 4);
+            }
+            filled_bytes += chunk * 4;
+            remaining_words -= chunk;
+        }
+
+        let tail = len - filled_bytes;
+        if tail > 0 {
+            let mut scratch = [0u32; 1];
+            trng.fill_buf(&mut scratch).map_err(|_| getrandom::Error::UNSUPPORTED)?;
+            unsafe {
+                core::ptr::copy_nonoverlapping(scratch.as_ptr() as *const u8, dest.add(filled_bytes), tail);
+            }
+        }
+
+        Ok(())
+    })
+}
+
 const CHAN_CAP: usize = 16;
 
-
-/// This is a Migration Stub
-/// see tunnell/xous-app-signal/crates/xous-app-signal/main.rs
 use crate::dialogue::{SendStatus, ThreadMessage};
+use crate::msgreq::{GateOutcome, PendingMsg, RequestStore};
 use crate::store::MessageStore;
 
-/// This is a Migration Stub
-/// see tunnell/xous-app-signal/crates/xous-app-signal/main.rs
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Screen {
+    Boot,
+    Menu,
+    About,
+    Linking,
+    Wiping,
+    Linked {
+        kind: LinkedKind,
+    },
+    Home,
+    Thread {
+        uuid: Uuid,
+    },
+    Settings,
+    Profile,
+    Help,
+    NoInternet {
+        next: NextScreenAfterInternet,
+        reason: String,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NextScreenAfterInternet {
+    Link,
+    Home,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LinkedKind {
+    Success,
+    Failure,
+}
+
+#[cfg(feature = "pddb-real")]
+fn build_store() -> (PddbStore, bool, Arc<dyn KvBackend>) {
+    match presage_store_pddb::PddbBackend::connect() {
+        Ok(b) => {
+            log::info!("xas: store=PDDB (real)");
+            let backend: Arc<dyn KvBackend> = Arc::new(b);
+            (PddbStore::new_buffering(backend.clone()), true, backend)
+        }
+        Err(e) => {
+            log::warn!("xas: PDDB connect failed ({}); falling back to mock", e);
+            let backend: Arc<dyn KvBackend> = Arc::new(presage_store_pddb::MockBackend::new());
+            (PddbStore::new(backend.clone()), false, backend)
+        }
+    }
+}
+
+#[cfg(not(feature = "pddb-real"))]
+fn build_store() -> (PddbStore, bool, Arc<dyn KvBackend>) {
+    log::info!("xas: store=mock");
+    let backend: Arc<dyn KvBackend> = Arc::new(presage_store_pddb::MockBackend::new());
+    (PddbStore::new(backend.clone()), false, backend)
+}
+
+const INBOX_CAPACITY: usize = 5;
+
 struct AppStub {
-    gam: gam::Gam,
-    content: Gid,
-    bounds: Point,
     screen: Screen,
-    selected: MenuItem,
     linked: bool,
     store: MessageStore,
     llio: llio::Llio,
     home_focus: usize,
-    compose_buffer: String,
     last_status: String,
     linking_in_progress: bool,
-    settings_selected: SettingsItem,
     account_device_name: Option<String>,
     account_aci: Option<String>,
     account_phone: Option<String>,
     account_query_pending: bool,
     username_lookup_in_progress: bool,
     username_lookup_pending: Option<String>,
+    overview_uuids: Vec<Uuid>,
+    overview_sel: Option<usize>,
+    boot_ts: u64,
+    boot_servers_ts: Option<u64>,
+    boot_account_ts: Option<u64>,
+    boot_device_ts: Option<u64>,
+    boot_notlinked_noted: bool,
+    delivered_hint_shown: bool,
+    last_status_one_shot: bool,
+    localtime: llio::LocalTime,
+    tz_offset_ms: Option<i64>,
+    held: VecDeque<Held>,
+    hold_attempted: HashSet<Uuid>,
+    hold_tx: Sender<u64>,
+    reqs: RequestStore,
+    wipe_quit_pending: bool,
 }
 
-/// This is a Migration Stub
-/// see tunnell/xous-app-signal/crates/xous-app-signal/main.rs
-impl Default for AppStub {
-    fn default() -> Self {
+impl AppStub {
+    fn new(hold_tx: Sender<u64>, kv_backend: Arc<dyn KvBackend>) -> Self {
+        let xns = xous_names::XousNames::new().unwrap();
         AppStub {
-        gam,
-        content,
-        bounds,
-        screen: Screen::Menu,
-        selected: MenuItem::Link,
-        linked: false,
-        store: MessageStore::new(INBOX_CAPACITY),
-        llio: llio::Llio::new(&xns),
-        home_focus: 0,
-        compose_buffer: String::new(),
-        last_status: String::new(),
-        linking_in_progress: false,
-        settings_selected: SettingsItem::Profile,
-        account_device_name: None,
-        account_aci: None,
-        account_phone: None,
-        account_query_pending: false,
-        username_lookup_in_progress: false,
-        username_lookup_pending: None,
+            screen: Screen::Menu,
+            linked: false,
+            store: MessageStore::new(INBOX_CAPACITY),
+            llio: llio::Llio::new(&xns),
+            home_focus: 0,
+            last_status: String::new(),
+            linking_in_progress: false,
+            account_device_name: None,
+            account_aci: None,
+            account_phone: None,
+            account_query_pending: false,
+            username_lookup_in_progress: false,
+            username_lookup_pending: None,
+            overview_uuids: Vec::new(),
+            overview_sel: None,
+            boot_ts: 0,
+            boot_servers_ts: None,
+            boot_account_ts: None,
+            boot_device_ts: None,
+            boot_notlinked_noted: false,
+            delivered_hint_shown: false,
+            last_status_one_shot: false,
+            localtime: llio::LocalTime::new(),
+            tz_offset_ms: None,
+            held: VecDeque::new(),
+            hold_attempted: HashSet::new(),
+            hold_tx,
+            reqs: RequestStore::new(kv_backend),
+            wipe_quit_pending: false,
+        }
+    }
+
+    fn refresh_tz_offset(&mut self, startup: bool) {
+        let local = self.localtime.get_local_time_ms();
+        let wallclock_init = local.is_some();
+        let off = local.and_then(|l| local_offset_ms_from(l as i64, unix_now_ms() as i64));
+        if startup || off != self.tz_offset_ms {
+            log::info!(
+                "sigchat/time: offset_ms={} source={} wallclock_init={}",
+                off.map(|o| o.to_string()).unwrap_or_else(|| "none".to_string()),
+                if off.is_some() { "llio-localtime" } else { "utc-fallback" },
+                wallclock_init,
+            );
+        }
+        self.tz_offset_ms = off;
+    }
+
+    fn set_transient_hint(&mut self, text: impl Into<String>) {
+        self.last_status = text.into();
+        self.last_status_one_shot = true;
+    }
+
+    fn set_persistent_status(&mut self, text: impl Into<String>) {
+        self.last_status = text.into();
+        self.last_status_one_shot = false;
+    }
+
+    fn clear_status(&mut self) {
+        self.last_status.clear();
+        self.last_status_one_shot = false;
+    }
+
+    fn clear_stale_hint(&mut self) {
+        if self.last_status_one_shot {
+            self.last_status.clear();
+            self.last_status_one_shot = false;
+        }
+    }
+
+    fn reset_to_unlinked(&mut self) {
+        self.linked = false;
+        self.store.clear();
+        self.home_focus = 0;
+        self.linking_in_progress = false;
+        self.username_lookup_in_progress = false;
+        self.username_lookup_pending = None;
+        self.account_device_name = None;
+        self.account_aci = None;
+        self.account_phone = None;
+        self.overview_uuids.clear();
+        self.overview_sel = None;
+        self.held.clear();
+        self.hold_attempted.clear();
+        self.reqs.wipe();
+        self.screen = Screen::Menu;
+        self.wipe_quit_pending = false;
+    }
+
+    fn status_base(&self) -> &'static str {
+        status_base_text(self.linked, self.account_query_pending, self.account_phone.is_some())
+    }
+
+    fn peer_label(&self, uuid: Uuid) -> Option<String> {
+        self.store
+            .dialogues()
+            .iter()
+            .find(|d| d.uuid == uuid)
+            .map(|d| d.display_name.clone())
+            .or_else(|| self.store.peer_username(uuid).map(|s| s.to_string()))
+    }
+
+    fn render(&mut self, sigchat: &SigChat) {
+        let peer = match self.screen {
+            Screen::Thread { uuid } => self.peer_label(uuid),
+            _ => None,
+        };
+        let peer_ident = match self.screen {
+            Screen::Thread { uuid } => {
+                let parts: Vec<&str> =
+                    vec![self.store.peer_username(uuid), self.store.peer_phone(uuid)].into_iter().flatten().collect();
+                if parts.is_empty() { None } else { Some(parts.join("/")) }
+            }
+            _ => None,
+        };
+        let status = compose_status_text(
+            self.status_base(),
+            peer.as_deref(),
+            peer_ident.as_deref(),
+            &self.last_status,
+            self.store.total_unread(),
+        );
+        if !self.linking_in_progress && !matches!(self.screen, Screen::Wiping) {
+            sigchat.set_status_text(&status);
+        }
+        sigchat.set_status_idle_text(&status);
+        sigchat.redraw();
+        if self.last_status_one_shot {
+            self.last_status.clear();
+            self.last_status_one_shot = false;
+        }
     }
 }
 
-/// This is a Migration Stub
-/// see tunnell/xous-app-signal/crates/xous-app-signal/main.rs
-impl AppStub {
-    fn reset_to_unlinked(&mut self) {todo!();}
-    fn menu_items(&self) -> [Option<MenuItem>; 4] {todo!();}
-    fn move_cursor(&mut self, delta: isize) {todo!();}
-    fn render(&self) -> Result<(), String> {todo!();}
-    fn identity_line(&self) -> String {todo!();}
-    fn write_menu(&self, out: &mut String) -> Result<(), String> {todo!();}
-    fn write_home(&self, out: &mut String) -> Result<(), String> {todo!();}
-    fn write_thread(&self, out: &mut String, uuid: &Uuid) -> Result<(), String> {todo!();}
-    fn settings_items(&self) -> [SettingsItem; 4] {todo!();}
-    fn settings_move(&mut self, delta: isize) {todo!();}
-    fn write_settings(&self, out: &mut String) -> Result<(), String> {todo!();}
-    fn write_profile(&self, out: &mut String) -> Result<(), String> {todo!();}
-    fn write_help(&self, out: &mut String) -> Result<(), String> {todo!();}
-    fn write_no_internet(&self, out: &mut String, reason: &str) -> Result<(), String> {todo!();}
+fn compose_status_text(
+    base: &str,
+    peer: Option<&str>,
+    peer_ident: Option<&str>,
+    last_status: &str,
+    unread: u32,
+) -> String {
+    let mut status = match peer {
+        Some(peer) => match peer_ident {
+            Some(ident) => format!("{}: conversation with {} ({})", base, peer, ident),
+            None => format!("{}: conversation with {}", base, peer),
+        },
+        None => format!("{}: conversation list", base),
+    };
+    if !last_status.is_empty() {
+        status = format!("{}  {}", status, last_status);
+    }
+    if unread > 0 {
+        status = format!("{} ({} unread)", status, unread);
+    }
+    status
 }
 
+fn status_base_text(linked: bool, query_pending: bool, phone_loaded: bool) -> &'static str {
+    if linked && phone_loaded {
+        "sigchat"
+    } else if query_pending || linked {
+        "sigchat (linking...)"
+    } else {
+        "sigchat (unlinked)"
+    }
+}
+
+fn status_label(status: SendStatus) -> &'static str {
+    match status {
+        SendStatus::Pending => "sending",
+        SendStatus::Sent => "sent",
+        SendStatus::Delivered => "delivered",
+        SendStatus::Failed => "NOT SENT",
+    }
+}
+
+fn author_display(m: &ThreadMessage, store: &MessageStore) -> String {
+    let label = if !crate::dialogue::looks_like_raw_uuid(&m.author_label) {
+        m.author_label.clone()
+    } else if let Some(hint) = store.peer_username(m.uuid) {
+        hint.to_string()
+    } else {
+        crate::dialogue::short_uuid_label_from_raw(&m.author_label)
+    };
+    crate::dialogue::ellipsize(&flatten(&label), 24)
+}
+
+const AUTHOR_HEADER_SUFFIX: &str = ":";
+
+const HEADER_PX_BUDGET: usize = 260;
+
+fn bold_px(s: &str) -> usize {
+    s.chars()
+        .map(|c| {
+            let g = blitstr2::style_glyph(locales::LANG, c, &blitstr2::GlyphStyle::Bold);
+            g.wide as usize + g.kern as usize
+        })
+        .sum()
+}
+
+fn fit_bold(name: &str, suffix: &str) -> String {
+    let budget = HEADER_PX_BUDGET.saturating_sub(bold_px(suffix));
+    if bold_px(name) <= budget {
+        return name.to_string();
+    }
+    let budget = budget.saturating_sub(bold_px("\u{2026}"));
+    let mut out = String::new();
+    let mut used = 0usize;
+    for c in name.chars() {
+        let g = blitstr2::style_glyph(locales::LANG, c, &blitstr2::GlyphStyle::Bold);
+        let w = g.wide as usize + g.kern as usize;
+        if used + w > budget {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    out.push('\u{2026}');
+    out
+}
+
+fn local_offset_ms_from(local_ms: i64, utc_ms: i64) -> Option<i64> {
+    let raw = local_ms - utc_ms;
+    let off = (raw + 30_000).div_euclid(60_000) * 60_000;
+    if off.abs() > 14 * 3_600_000 + 60_000 { None } else { Some(off) }
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn header_time(msg_ms: u64, now_ms: u64, offset_ms: Option<i64>) -> String {
+    let off = offset_ms.unwrap_or(0);
+    let shifted = msg_ms as i64 + off;
+    let day = shifted.div_euclid(86_400_000);
+    let ms_of_day = shifted.rem_euclid(86_400_000);
+    let hh = ms_of_day / 3_600_000;
+    let mm = (ms_of_day % 3_600_000) / 60_000;
+    let today = (now_ms as i64 + off).div_euclid(86_400_000);
+    let mut out = String::new();
+    if day != today {
+        let (_year, month, dom) = civil_from_days(day);
+        out.push_str(&format!("{:02}-{:02} ", month, dom));
+    }
+    out.push_str(&format!("{:02}:{:02}", hh, mm));
+    if off == 0 {
+        out.push('Z');
+    }
+    out
+}
+
+fn author_header(m: &ThreadMessage, store: &MessageStore) -> String {
+    format!("{}{}", fit_bold(&author_display(m, store), AUTHOR_HEADER_SUFFIX), AUTHOR_HEADER_SUFFIX)
+}
+
+fn footer_time(msg_ms: u64, offset_ms: Option<i64>) -> String {
+    let off = offset_ms.unwrap_or(0);
+    let ms_of_day = (msg_ms as i64 + off).rem_euclid(86_400_000);
+    let hh = ms_of_day / 3_600_000;
+    let mm = (ms_of_day % 3_600_000) / 60_000;
+    let mut out = format!("{:02}:{:02}", hh, mm);
+    if off == 0 {
+        out.push('Z');
+    }
+    out
+}
+
+fn status_marks(status: SendStatus) -> &'static str {
+    match status {
+        SendStatus::Pending => "",
+        SendStatus::Sent => "\u{2714}",
+        SendStatus::Delivered => "\u{2714}\u{2714}",
+        SendStatus::Failed => "\u{274C} not sent",
+    }
+}
+
+fn outgoing_footer(m: &ThreadMessage, offset_ms: Option<i64>) -> String {
+    let time = footer_time(m.timestamp, offset_ms);
+    let marks = status_marks(m.status);
+    if marks.is_empty() { time } else { format!("{} {}", time, marks) }
+}
+
+type ThreadRow = (String, u64, Option<String>, String, Option<String>);
+
+fn row_for(m: &ThreadMessage, store: &MessageStore, offset_ms: Option<i64>) -> ThreadRow {
+    if m.outgoing {
+        ("You".to_string(), m.timestamp, None, m.body.clone(), Some(outgoing_footer(m, offset_ms)))
+    } else {
+        (
+            m.author_label.clone(),
+            m.timestamp,
+            Some(author_header(m, store)),
+            m.body.clone(),
+            Some(footer_time(m.timestamp, offset_ms)),
+        )
+    }
+}
+
+fn log_thread_render(uuid: Uuid, ts: u64, header: Option<&str>, text: &str, footer: Option<&str>) {
+    log::info!(
+        "sigchat/render: thread uuid={} ts={} header=\"{}\" text=\"{}\" footer=\"{}\"",
+        presage_store_pddb::log_id(&uuid.to_string()),
+        ts,
+        header.unwrap_or("").replace('\u{a0}', " ").replace('\n', "\\n"),
+        text.replace('\u{a0}', " ").replace('\n', "\\n"),
+        footer.unwrap_or("").replace('\u{a0}', " ").replace('\n', "\\n"),
+    );
+}
+
+fn starts_new_date(ts: u64, prev_ts: Option<u64>, offset_ms: Option<i64>) -> bool {
+    match prev_ts {
+        None => true,
+        Some(prev) => local_day(ts, offset_ms) != local_day(prev, offset_ms),
+    }
+}
+
+fn local_day(ts_ms: u64, offset_ms: Option<i64>) -> i64 {
+    (ts_ms as i64 + offset_ms.unwrap_or(0)).div_euclid(86_400_000)
+}
+
+fn date_separator_text(ts_ms: u64, offset_ms: Option<i64>) -> String {
+    let (y, mo, d) = civil_from_days(local_day(ts_ms, offset_ms));
+    format!("{:04}-{:02}-{:02}", y, mo, d)
+}
+
+const SYSTEM_AUTHOR: &str = "sigchat";
+
+fn rows_in_draw_order(mut rows: Vec<ThreadRow>) -> Vec<ThreadRow> {
+    rows.sort_by_key(|row| row.1);
+    rows
+}
+
+fn post_row_with_date_separator(
+    sigchat: &SigChat,
+    uuid: Uuid,
+    prev_ts: Option<u64>,
+    ts: u64,
+    offset_ms: Option<i64>,
+    author: &str,
+    header: Option<&str>,
+    text: &str,
+    footer: Option<&str>,
+) -> u64 {
+    if starts_new_date(ts, prev_ts, offset_ms) {
+        let sep_ts = ts.saturating_sub(1);
+        let sep_text = date_separator_text(ts, offset_ms);
+        log_thread_render(uuid, sep_ts, None, &sep_text, None);
+        sigchat.post_add_full(SYSTEM_AUTHOR, sep_ts, &sep_text, None, None, true);
+    }
+    log_thread_render(uuid, ts, header, text, footer);
+    sigchat.post_add_full(author, ts, text, header, footer, false);
+    ts
+}
+
+fn log_mark(ts: u64, peer: Option<Uuid>, status: &str, cause: &str) {
+    log::info!(
+        "sigchat/mark: ts={} peer={} status={} cause={}",
+        ts,
+        peer.map(|u| presage_store_pddb::log_id(&u.to_string())).unwrap_or_else(|| "?".to_string()),
+        status,
+        cause,
+    );
+}
+
+fn log_mark_dropped(ts: u64, status: &str) {
+    log::info!("sigchat/mark: ts={} DROPPED status={} reason=no-matching-row", ts, status);
+}
+
+fn thread_key(uuid: &Uuid) -> String { format!("{}", uuid.simple()) }
+
+fn open_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
+    app.clear_stale_hint();
+    if app.reqs.is_pending(uuid) {
+        open_pending_thread(app, sigchat, uuid);
+        return;
+    }
+    app.store.mark_thread_read(uuid);
+    sigchat.set_post_style(chat::GlyphStyle::Regular, true);
+    sigchat.dialogue_set(Some(&thread_key(&uuid)));
+    sigchat.author_right_align("You");
+    let offset_ms = app.tz_offset_ms;
+    let rows = rows_in_draw_order(
+        app.store.thread_messages(uuid).map(|m| row_for(m, &app.store, offset_ms)).collect(),
+    );
+    let mut prev_ts: Option<u64> = None;
+    for (author, ts, header, text, footer) in rows {
+        prev_ts = Some(post_row_with_date_separator(
+            sigchat,
+            uuid,
+            prev_ts,
+            ts,
+            offset_ms,
+            &author,
+            header.as_deref(),
+            &text,
+            footer.as_deref(),
+        ));
+    }
+    if app.store.is_group_thread(uuid) {
+        sigchat.post_add(SYSTEM_AUTHOR, unix_now_ms(), "[group chat: reply not supported yet]");
+    }
+    app.screen = Screen::Thread { uuid };
+    app.render(sigchat);
+}
+
+const MSGREQ_INSTRUCTION_BAR: &str = "New contact. Not yet in your contacts.\n\
+RIGHT: accept  DOWN: delete  UP: info\n\
+Accepting shares your name and profile\n\
+photo with this sender.";
+
+const MSGREQ_BAR_TS: u64 = u64::MAX;
+
+const MSGREQ_DELETE_CONFIRM: &str =
+    "This message request will be\ndeleted either way.\n\nAlso block this sender?";
+
+const MSGREQ_BLOCK_NOT_IMPLEMENTED: &str = "Blocking is not implemented yet.\n\
+The request was deleted, but the\n\
+sender is not blocked and can\n\
+send a new request later.";
+
+fn open_pending_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
+    sigchat.set_post_style(chat::GlyphStyle::Regular, true);
+    sigchat.dialogue_set(Some(&thread_key(&uuid)));
+    sigchat.author_right_align("You");
+    let offset_ms = app.tz_offset_ms;
+    let rows = rows_in_draw_order(
+        app.reqs
+            .pending(uuid)
+            .map(|p| {
+                p.msgs.iter().map(|pm| row_for(&pm.to_thread_message(uuid), &app.store, offset_ms)).collect()
+            })
+            .unwrap_or_default(),
+    );
+    let mut prev_ts: Option<u64> = None;
+    for (author, ts, header, text, footer) in rows {
+        prev_ts = Some(post_row_with_date_separator(
+            sigchat,
+            uuid,
+            prev_ts,
+            ts,
+            offset_ms,
+            &author,
+            header.as_deref(),
+            &text,
+            footer.as_deref(),
+        ));
+    }
+    sigchat.post_add_full(SYSTEM_AUTHOR, MSGREQ_BAR_TS, MSGREQ_INSTRUCTION_BAR, None, None, true);
+    app.screen = Screen::Thread { uuid };
+    app.render(sigchat);
+}
+
+fn msgreq_accept_into_store(app: &mut AppStub, uuid: Uuid, cause: &str) {
+    let drained = app.reqs.accept(uuid);
+    log::info!(
+        "sigchat/msgreq: uuid={} state=accepted cause={} drained={}",
+        presage_store_pddb::log_id(&uuid.to_string()),
+        cause,
+        drained.len(),
+    );
+    for pm in drained {
+        app.store.push_incoming(uuid, pm.author_label, pm.body, pm.timestamp, pm.group);
+    }
+}
+
+fn msgreq_delete_confirm(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
+    match sigchat.confirm_yes_no(MSGREQ_DELETE_CONFIRM) {
+        Some(also_block) => {
+            app.reqs.reject(uuid);
+            log::info!(
+                "sigchat/msgreq: uuid={} state=rejected cause=dpad-down also_block={}",
+                presage_store_pddb::log_id(&uuid.to_string()),
+                also_block,
+            );
+            if also_block {
+                sigchat.notify(MSGREQ_BLOCK_NOT_IMPLEMENTED);
+            }
+            show_overview(app, sigchat);
+        }
+        None => log::warn!("sigchat/msgreq: delete confirm modal failed; request kept"),
+    }
+}
+
+fn msgreq_show_info(app: &AppStub, sigchat: &SigChat, uuid: Uuid) {
+    let Some(p) = app.reqs.pending(uuid) else { return };
+    let text = msgreq_info_text(
+        &uuid.to_string(),
+        p.phone.as_deref(),
+        app.store.peer_username(uuid),
+        p.total_seen,
+        &header_time(p.first_contact_ms, unix_now_ms(), app.tz_offset_ms),
+    );
+    sigchat.notify(&text);
+}
+
+fn msgreq_info_text(
+    uuid: &str,
+    phone: Option<&str>,
+    username: Option<&str>,
+    count: u32,
+    first_contact: &str,
+) -> String {
+    format!(
+        "Message request\n\nuuid/aci: {}\nphone: {}\nusername: {}\nmessages: {}\nfirst contact: {}",
+        uuid,
+        phone.unwrap_or("(unknown)"),
+        username.unwrap_or("(unknown)"),
+        count,
+        first_contact,
+    )
+}
+
+fn request_display_name(store: &MessageStore, uuid: Uuid, p: &msgreq::PendingRequest) -> String {
+    if let Some(t) = store.thread_title(uuid) {
+        return t.to_string();
+    }
+    if let Some(m) = p.msgs.first() {
+        if !crate::dialogue::looks_like_raw_uuid(&m.author_label) {
+            return m.author_label.clone();
+        }
+    }
+    if let Some(hint) = store.peer_username(uuid) {
+        return hint.to_string();
+    }
+    match p.msgs.first() {
+        Some(m) => crate::dialogue::short_uuid_label_from_raw(&m.author_label),
+        None => {
+            let prefix: String = uuid.simple().to_string().chars().take(8).collect();
+            format!("uuid:{}", prefix)
+        }
+    }
+}
+
+fn repost_row(app: &AppStub, sigchat: &SigChat, timestamp: u64) {
+    if let Screen::Thread { uuid } = app.screen {
+        if let Some(m) = app.store.thread_messages(uuid).find(|m| m.timestamp == timestamp) {
+            let (author, ts, header, text, footer) = row_for(m, &app.store, app.tz_offset_ms);
+            log_thread_render(uuid, ts, header.as_deref(), &text, footer.as_deref());
+            sigchat.post_add_full(&author, ts, &text, header.as_deref(), footer.as_deref(), false);
+            sigchat.redraw();
+        }
+    }
+}
+
+fn nbsp(s: &str) -> String { s.replace(' ', "\u{a0}") }
+
+fn flatten(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
+
+fn fit(s: &str, width: usize) -> String {
+    let count = s.chars().count();
+    if count > width {
+        let mut out: String = s.chars().take(width.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    } else {
+        let mut out = s.to_string();
+        out.extend(std::iter::repeat('\u{a0}').take(width - count));
+        out
+    }
+}
+
+fn fit_right(s: &str, width: usize) -> String {
+    let count = s.chars().count();
+    if count >= width {
+        return fit(s, width);
+    }
+    let mut out: String = std::iter::repeat('\u{a0}').take(width - count).collect();
+    out.push_str(s);
+    out
+}
+
+fn overview_line2(d: &crate::dialogue::DialogueSummary) -> String {
+    let label = if d.last_msg_outgoing { status_label(d.last_msg_status) } else { "" };
+    let snippet = flatten(&d.last_msg_snippet);
+    let badge = if d.unread_count > 0 { format!("({})", d.unread_count.min(99)) } else { String::new() };
+    format!("  {}{}{}", fit(label, 10), fit(&snippet, 21), fit_right(&badge, 5))
+}
+
+fn overview_row(d: &crate::dialogue::DialogueSummary, now_ms: u64) -> String {
+    let flag = if d.unread_count > 0 { "*" } else { " " };
+    let display = flatten(&d.display_name);
+    let name = if d.is_group { format!("#{}", display) } else { display };
+    let line1 = format!(
+        "{}{}{}",
+        flag,
+        fit(&name, 28),
+        fit_right(&crate::dialogue::brief_relative(d.last_msg_ts, now_ms), 9)
+    );
+    nbsp(&format!("{}\n{}", line1, overview_line2(d)))
+}
+
+fn request_overview_row(name: &str, p: &msgreq::PendingRequest, now_ms: u64) -> String {
+    let line1 = format!(
+        "?{}{}",
+        fit(&flatten(name), 28),
+        fit_right(&crate::dialogue::brief_relative(p.last_ts(), now_ms), 9)
+    );
+    let snippet = p.msgs.first().map(|m| flatten(&m.body)).unwrap_or_default();
+    let badge = format!("({})", p.total_seen.min(99));
+    let line2 = format!("  {}{}{}", fit("request", 10), fit(&snippet, 21), fit_right(&badge, 5));
+    nbsp(&format!("{}\n{}", line1, line2))
+}
+
+const OVERVIEW_META_AUTHOR: &str = "sigchat";
+
+fn show_overview(app: &mut AppStub, sigchat: &SigChat) {
+    app.clear_stale_hint();
+    sigchat.set_post_style(chat::GlyphStyle::Monospace, false);
+    sigchat.dialogue_set(Some("overview"));
+    app.overview_uuids.clear();
+    app.overview_sel = None;
+    let now_ms = unix_now_ms();
+    let mut rows: Vec<(Uuid, u64, String)> = app
+        .store
+        .dialogues()
+        .iter()
+        .map(|d| (d.uuid, d.last_msg_ts, overview_row(d, now_ms)))
+        .collect();
+    for (uuid, p) in app.reqs.pending_threads() {
+        let name = request_display_name(&app.store, uuid, p);
+        rows.push((uuid, p.last_ts(), request_overview_row(&name, p, now_ms)));
+    }
+    rows.sort_by_key(|&(_, ts, _)| ts);
+    if rows.is_empty() {
+        sigchat.post_add(
+            OVERVIEW_META_AUTHOR,
+            unix_now_ms(),
+            "No conversations yet. F1: account and linking. F3: new message. F4: help and message states.",
+        );
+    }
+    for (i, (uuid, _ts, text)) in rows.into_iter().enumerate() {
+        app.overview_uuids.push(uuid);
+        sigchat.post_add("overview", (i + 1) as u64, &text);
+    }
+    for d in app.store.dialogues() {
+        log::info!(
+            "sigchat/render: overview uuid={} line2=\"{}\"",
+            presage_store_pddb::log_id(&d.uuid.to_string()),
+            overview_line2(d).replace('\u{a0}', " "),
+        );
+    }
+    for (uuid, p) in app.reqs.pending_threads() {
+        log::info!(
+            "sigchat/render: overview request uuid={} buffered={} total_seen={}",
+            presage_store_pddb::log_id(&uuid.to_string()),
+            p.msgs.len(),
+            p.total_seen,
+        );
+    }
+    app.screen = Screen::Home;
+    app.render(sigchat);
+}
+
+fn overview_step(sel: Option<usize>, delta: isize, last: usize) -> usize {
+    match (sel, delta) {
+        (None, _) => last,
+        (Some(s), d) if d < 0 => s.saturating_sub(1),
+        (Some(s), _) => (s + 1).min(last),
+    }
+}
+
+fn overview_move(app: &mut AppStub, delta: isize) {
+    if app.overview_uuids.is_empty() {
+        return;
+    }
+    app.overview_sel = Some(overview_step(app.overview_sel, delta, app.overview_uuids.len() - 1));
+}
+
+fn overview_resolve(uuids: &[Uuid], idx: usize) -> Option<Uuid> {
+    uuids.get(idx).copied()
+}
+
+fn open_selected(app: &mut AppStub, sigchat: &SigChat) {
+    if app.overview_uuids.is_empty() {
+        return;
+    }
+    let idx = app.overview_sel.unwrap_or(app.overview_uuids.len() - 1);
+    if let Some(uuid) = overview_resolve(&app.overview_uuids, idx) {
+        open_thread(app, sigchat, uuid);
+    }
+}
+
+const BOOT_LOGO: &str = r"     _            _           _
+ ___(_) __ _  ___| |__   __ _| |_
+/ __| |/ _` |/ __| '_ \ / _` | __|
+\__ \ | (_| | (__| | | | (_| | |_
+|___/_|\__, |\___|_| |_|\__,_|\__|
+       |___/";
+
+const BOOT_RULE_COLS: usize = 32;
+
+fn boot_line(label: &str, value: &str) -> String {
+    let fixed = 2 + label.chars().count() + 2 + value.chars().count();
+    let dots = BOOT_RULE_COLS.saturating_sub(fixed).max(2);
+    format!("> {} {} {}", label, ".".repeat(dots), value)
+}
+
+fn boot_subline(label: &str, value: &str) -> String {
+    let fixed = 4 + label.chars().count() + 2 + value.chars().count();
+    let dots = BOOT_RULE_COLS.saturating_sub(fixed).max(2);
+    format!("    {} {} {}", label, ".".repeat(dots), value)
+}
+
+const SIGNAL_SERVICE_HOST: &str = "chat.signal.org";
+
+fn boot_post(app: &mut AppStub, sigchat: &SigChat, text: &str) {
+    app.boot_ts += 1;
+    sigchat.post_add("boot", app.boot_ts, &nbsp(text));
+}
+
+fn boot_update(sigchat: &SigChat, ts: u64, text: &str) {
+    sigchat.post_add("boot", ts, &nbsp(text));
+}
+
+fn pddb_basis_name() -> String {
+    pddb::Pddb::new().latest_basis().unwrap_or_else(|| pddb::PDDB_DEFAULT_SYSTEM_BASIS.to_string())
+}
+
+fn boot_pddb_line(store_mounted: bool, basis: &str) -> String {
+    if store_mounted { boot_line("pddb", basis) } else { boot_line("pddb", "not mounted") }
+}
+
+fn show_boot(app: &mut AppStub, sigchat: &SigChat, store_mounted: bool) {
+    sigchat.set_post_style(chat::GlyphStyle::Monospace, false);
+    sigchat.dialogue_set(Some("boot"));
+    app.screen = Screen::Boot;
+    app.boot_ts = 0;
+    app.boot_account_ts = None;
+    app.boot_device_ts = None;
+    boot_post(app, sigchat, &format!("{}\n\n       signal for precursor", BOOT_LOGO));
+    boot_post(
+        app,
+        sigchat,
+        &format!("sigchat v{} :: betrusted\n{}", env!("CARGO_PKG_VERSION"), "-".repeat(BOOT_RULE_COLS)),
+    );
+    boot_post(app, sigchat, &boot_pddb_line(store_mounted, &pddb_basis_name()));
+    boot_post(app, sigchat, &boot_line("signal status", "off"));
+    app.boot_servers_ts = Some(app.boot_ts);
+    boot_post(app, sigchat, &boot_subline("address", SIGNAL_SERVICE_HOST));
+    app.render(sigchat);
+}
+
+fn boot_ready(app: &mut AppStub, sigchat: &SigChat) {
+    boot_post(
+        app,
+        sigchat,
+        &format!("{}\npress [enter] to open the conversation list", "-".repeat(BOOT_RULE_COLS)),
+    );
+}
+
+fn boot_account_lines(app: &mut AppStub, sigchat: &SigChat) {
+    let phone = app.account_phone.clone().unwrap_or_else(|| "?".to_string());
+    let device = app.account_device_name.clone().unwrap_or_else(|| "?".to_string());
+    let account = boot_line("account", &phone);
+    match app.boot_account_ts {
+        Some(ts) => boot_update(sigchat, ts, &account),
+        None => {
+            boot_post(app, sigchat, &account);
+            app.boot_account_ts = Some(app.boot_ts);
+        }
+    }
+    let device_line = boot_line("device name", &device);
+    match app.boot_device_ts {
+        Some(ts) => boot_update(sigchat, ts, &device_line),
+        None => {
+            boot_post(app, sigchat, &device_line);
+            app.boot_device_ts = Some(app.boot_ts);
+        }
+    }
+}
+
+fn account_menu_labels() -> Vec<String> {
+    [
+        "Profile info",
+        "Link new account",
+        "Server address",
+        "Switch Account (Plausible Deniability)",
+        "Stranger danger",
+        "Wipe and quit",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+const SWITCH_ACCOUNT_TEXT: &str = "Switching accounts changes which PDDB basis sigchat uses. This is how the Xous PDDB provides plausible deniability: each basis holds its own account, hidden until unlocked with its own password. Not implemented yet. TODO.";
+
+const STRANGER_DANGER_TEXT: &str = "This blocks all new account requests. TODO.";
+
+const SERVER_ADDRESS_TEXT: &str = "Server address\n\nNot implemented yet, planned. sigchat uses Signal's own servers today. Later it will be able to use a self-hosted server such as flatline, which needs more than an address: the device must also trust that server's certificate and keys. Changing servers will need a factory reset: the app restarts, all settings are wiped, and this device is delinked. TODO.";
+
+fn account_menu(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
+    let labels = account_menu_labels();
+    match sigchat.radio("Account and settings", &labels) {
+        Some(0) => {
+            sigchat.notify(&format!(
+                "phone:  {}
+device: {}
+aci:    {}",
+                app.account_phone.as_deref().unwrap_or("(not loaded)"),
+                app.account_device_name.as_deref().unwrap_or("(not loaded)"),
+                app.account_aci.as_deref().unwrap_or("(not loaded)"),
+            ));
+        }
+        Some(1) => start_link(app, sigchat, cmd_tx),
+        Some(2) => sigchat.notify(SERVER_ADDRESS_TEXT),
+        Some(3) => sigchat.notify(SWITCH_ACCOUNT_TEXT),
+        Some(4) => sigchat.notify(STRANGER_DANGER_TEXT),
+        Some(5) => wipe_and_quit(app, sigchat, cmd_tx),
+        _ => {}
+    }
+}
+
+fn new_message(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
+    let input = match sigchat.text_modal("To: username (name.1234) or uuid", None) {
+        Some(text) => text.trim().to_string(),
+        None => return,
+    };
+    if input.is_empty() {
+        return;
+    }
+    if let Ok(uuid) = Uuid::parse_str(&input) {
+        app.reqs.note_exempt(uuid, "f3-new-chat");
+        open_thread(app, sigchat, uuid);
+        return;
+    }
+    if input.contains('.') && !input.starts_with('+') {
+        app.username_lookup_in_progress = true;
+        app.username_lookup_pending = Some(input.clone());
+        app.set_persistent_status("looking up username ...");
+        app.render(sigchat);
+        if cmd_tx.send_blocking(Cmd::ResolveUsername(input)).is_err() {
+            app.username_lookup_in_progress = false;
+            sigchat.notify("Worker unavailable.");
+        }
+    } else {
+        sigchat.notify(
+            "Phone numbers alone cannot start\na chat here yet. Use a username\nlike name.1234, or a uuid.",
+        );
+    }
+}
+
+const HELP_TIME_AND_MARKS: &str = "Time and delivery marks:\n\nAll times show UTC with a trailing Z (\"17:20Z\" means 17:20 UTC, also called Zulu time). Showing your own local timezone instead: TODO.\n\nOne check: the server accepted your message. Two checks: their device has it, which is the last state you will see. \"not sent\" with a cross means it failed.";
+
+fn show_help(sigchat: &SigChat) {
+    sigchat.notify(
+        "sigchat: Signal for Precursor (alpha).\n\nFirst time: press F1, pick 'Link new\naccount', then on your phone: Signal >\nSettings > Linked devices > Link new\ndevice, and scan the QR.\n\nYour chats are the home list.\nup / down : pick a chat\nright or Enter : open it\nF2 : back to the list\n\nIn a chat: type, then Enter to send.",
+    );
+    sigchat.notify(
+        "Message state (yours):\nsending : leaving this device\nsent : Signal's server has it\ndelivered : their device has it\nNOT SENT : failed, try again\n\ndelivered is the last state. Signal\nread receipts are optional and most\npeers here never send them, so\ndelivered means done.",
+    );
+    sigchat.notify(HELP_TIME_AND_MARKS);
+    sigchat.notify(
+        "Keys:\nF1 : account and settings\nF2 : chat list (home)\nF3 : new message, by username\nlike name.1234\nF4 : this help\n\nIn a message request: right\naccepts, down deletes, up shows\nwho is asking.\n\nThe center key raises the system\nmenu; the left arrow raises the\napp menu.\nWi-Fi lives in shellchat: wlan\nsetssid / setpass / join",
+    );
+    sigchat.notify_qr(
+        "Full FAQ:\nscan to open on your phone",
+        "https://github.com/tunnell/sigchat/blob/ui-xas/FAQ.md",
+    );
+}
+
+fn start_link(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
+    if app.linked {
+        sigchat.notify("Already linked.");
+        return;
+    }
+    let name = sigchat.device_name_modal();
+    app.linking_in_progress = true;
+    app.screen = Screen::Linking;
+    sigchat.set_busy_state(true);
+    sigchat.set_status_text(t!("sigchat.status.contacting", locales::LANG));
+    if let Err(e) = cmd_tx.send_blocking(Cmd::LinkDevice { device_name: name }) {
+        log::warn!("Cmd::LinkDevice send err: {:?}", e);
+        app.linking_in_progress = false;
+        app.screen = Screen::Menu;
+        sigchat.set_busy_state(false);
+        sigchat.notify("Worker unavailable; cannot link.");
+    }
+}
+
+const WIPE_CONFIRM_QUERY: &str = "Wipe and quit?\n\nThis permanently deletes your\nlinked account, keys, contacts,\nprofiles and message history\nfrom this device, then closes\nsigchat. This cannot be undone.";
+
+fn wipe_and_quit(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
+    match sigchat.confirm_no_first(WIPE_CONFIRM_QUERY) {
+        Some(true) => {
+            app.screen = Screen::Wiping;
+            app.wipe_quit_pending = true;
+            sigchat.set_busy_state(true);
+            sigchat.set_status_text("Wiping Signal data, please wait...");
+            if let Err(e) = cmd_tx.send_blocking(Cmd::Logout) {
+                log::warn!("sigchat/wipe: Cmd::Logout send err: {:?}", e);
+                app.wipe_quit_pending = false;
+                app.screen = Screen::Menu;
+                sigchat.set_busy_state(false);
+                sigchat.notify("Worker unavailable; wipe cancelled. Nothing was deleted.");
+            }
+        }
+        Some(false) => sigchat.notify("Wipe cancelled. Nothing was deleted."),
+        None => log::warn!("sigchat/wipe: confirm modal failed; wipe cancelled"),
+    }
+}
+
+const WIPE_THREAD_DICT_PREFIX: &str = "signal.threads.";
+
+fn is_sigchat_owned_dict(name: &str) -> bool {
+    name.starts_with("signal.") || name.starts_with("sigchat.")
+}
+
+fn wipe_sweep_targets(all_dicts: &[String]) -> Vec<String> {
+    all_dicts
+        .iter()
+        .filter(|d| is_sigchat_owned_dict(d))
+        .filter(|d| {
+            d.starts_with(WIPE_THREAD_DICT_PREFIX)
+                || d.as_str() == sigchat::SIGCHAT_DIALOGUE
+                || d.as_str() == sigchat::SIGCHAT_ACCOUNT
+        })
+        .cloned()
+        .collect()
+}
+
+fn finish_wipe_and_quit(app: &mut AppStub, sigchat: &SigChat) {
+    let pddb = pddb::Pddb::new();
+    pddb.try_mount();
+    let all_dicts = match pddb.list_dict(None) {
+        Ok(dicts) => dicts,
+        Err(e) => {
+            log::warn!("sigchat/wipe: list_dict failed: {:?}", e);
+            sigchat.set_busy_state(false);
+            app.screen = Screen::Menu;
+            sigchat.notify(
+                "Wipe did not fully complete: could not\nlist remaining Signal data. Some data\nmay still be on this device. Try\nWipe and quit again.",
+            );
+            app.render(sigchat);
+            return;
+        }
+    };
+    let targets = wipe_sweep_targets(&all_dicts);
+    let mut failed: Vec<String> = Vec::new();
+    for dict in &targets {
+        if let Err(e) = pddb.delete_dict(dict, None) {
+            log::warn!("sigchat/wipe: delete_dict({}) failed: {:?}", dict, e);
+            failed.push(dict.clone());
+        }
+    }
+    log::info!(
+        "sigchat/wipe: sweep targets={} failed={}",
+        targets.len(),
+        failed.len()
+    );
+    sigchat.set_busy_state(false);
+    if !failed.is_empty() {
+        app.screen = Screen::Menu;
+        sigchat.notify(&format!(
+            "Wipe did not fully complete:\n{} item(s) failed to delete.\nSome Signal data may remain on\nthis device. Open Wipe and quit\nagain to retry.",
+            failed.len()
+        ));
+        app.render(sigchat);
+        return;
+    }
+    sigchat.notify("Signal data wiped. Closing sigchat now.");
+    sigchat.quit();
+    app.screen = Screen::Menu;
+    app.render(sigchat);
+}
+
+fn sanitize_compose_line(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_ascii_control() && !matches!(c, '\u{2699}' | '\u{1F4AC}' | '\u{1F4DD}' | '\u{2753}'))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+const INBOUND_BODY_MAX: usize = chat::POST_TEXT_MAX - 128;
+
+fn sanitize_inbound_body(s: &str) -> String {
+    let mut out = String::with_capacity(s.len().min(INBOUND_BODY_MAX));
+    let mut newline_run = 0usize;
+    let mut truncated = false;
+    for c in s.chars() {
+        if c.is_ascii_control() && c != '\n' {
+            continue;
+        }
+        if matches!(c, '\u{2699}' | '\u{1F4AC}' | '\u{1F4DD}' | '\u{2753}') {
+            continue;
+        }
+        if c == '\n' {
+            newline_run += 1;
+            if newline_run > 2 {
+                continue;
+            }
+        } else {
+            newline_run = 0;
+        }
+        if out.len() + c.len_utf8() > INBOUND_BODY_MAX {
+            truncated = true;
+            break;
+        }
+        out.push(c);
+    }
+    if truncated {
+        out.push('\u{2026}');
+    }
+    out
+}
+
+const HOLD_MS: u64 = 5000;
+const HOLD_CAPACITY: usize = 8;
+const HOLD_HARD_CAP: usize = 32;
+
+struct InboundMessage {
+    aci: Uuid,
+    thread: Uuid,
+    group: bool,
+    author_label: String,
+    sender_name: Option<String>,
+    sender_phone: Option<String>,
+    group_title: Option<String>,
+    body: String,
+    timestamp: u64,
+    outgoing: bool,
+}
+
+struct Held {
+    m: InboundMessage,
+    aci: Uuid,
+    thread: Uuid,
+    arrived_ms: u64,
+    deadline_ms: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FlushCause {
+    Deadline,
+    Resolved(Uuid),
+    Compose,
+    Capacity,
+    Terminal,
+}
+
+fn hold_decision(
+    outgoing: bool,
+    author_label: &str,
+    has_username_hint: bool,
+    already_attempted: bool,
+    thread_already_held: bool,
+    held_len: usize,
+) -> bool {
+    if thread_already_held {
+        return true;
+    }
+    if outgoing {
+        return false;
+    }
+    if held_len >= HOLD_CAPACITY {
+        return false;
+    }
+    if !crate::dialogue::looks_like_raw_uuid(author_label) {
+        return false;
+    }
+    if has_username_hint {
+        return false;
+    }
+    if already_attempted {
+        return false;
+    }
+    true
+}
+
+fn releasable_prefix(held: &VecDeque<Held>, cause: FlushCause, now_ms: u64) -> usize {
+    let mut n = 0;
+    for h in held.iter() {
+        let release = match cause {
+            FlushCause::Compose | FlushCause::Capacity | FlushCause::Terminal => true,
+            FlushCause::Deadline => now_ms >= h.deadline_ms,
+            FlushCause::Resolved(aci) => aci == h.aci || now_ms >= h.deadline_ms,
+        };
+        if release {
+            n += 1;
+        } else {
+            break;
+        }
+    }
+    n
+}
+
+fn release_cause_label(cause: FlushCause, h: &Held, now_ms: u64) -> &'static str {
+    match cause {
+        FlushCause::Compose => "compose",
+        FlushCause::Capacity => "capacity",
+        FlushCause::Terminal => "terminal",
+        FlushCause::Deadline => "deadline",
+        FlushCause::Resolved(aci) if aci == h.aci => "resolved",
+        FlushCause::Resolved(_) => {
+            debug_assert!(now_ms >= h.deadline_ms);
+            "deadline"
+        }
+    }
+}
+
+fn flush_cause_for_event(_event: Option<ChatEvent>) -> Option<FlushCause> { None }
+
+fn flush_holds(app: &mut AppStub, sigchat: &SigChat, cause: FlushCause) {
+    let now_ms = unix_now_ms();
+    let n = releasable_prefix(&app.held, cause, now_ms);
+    if n == 0 {
+        return;
+    }
+    for _ in 0..n {
+        let h = app.held.pop_front().expect("releasable prefix within queue");
+        log::info!(
+            "sigchat/hold: released aci={} ts={} cause={} held_ms={} label=\"{}\"",
+            presage_store_pddb::log_id(&h.aci.to_string()),
+            h.m.timestamp,
+            release_cause_label(cause, &h, now_ms),
+            now_ms.saturating_sub(h.arrived_ms),
+            h.m.author_label,
+        );
+        deliver_message(app, sigchat, h.m);
+    }
+    app.render(sigchat);
+}
+
+fn should_mark_read_on_deliver(screen: &Screen, uuid: Uuid, is_pending: bool) -> bool {
+    matches!(screen, Screen::Thread { uuid: current } if *current == uuid) && !is_pending
+}
+
+fn deliver_message(app: &mut AppStub, sigchat: &SigChat, m: InboundMessage) {
+    let InboundMessage {
+        aci: _,
+        thread: uuid,
+        group,
+        author_label,
+        sender_name,
+        sender_phone,
+        group_title,
+        body,
+        timestamp,
+        outgoing,
+    } = m;
+    if outgoing {
+        match app.reqs.state(uuid) {
+            Some(msgreq::RequestState::Pending) => msgreq_accept_into_store(app, uuid, "sync-sent"),
+            Some(msgreq::RequestState::Accepted) => {}
+            _ => {
+                app.reqs.note_exempt(uuid, "sync-sent");
+            }
+        }
+        app.store.push_synced_outgoing(uuid, body, timestamp, group);
+        if !group && (sender_name.is_some() || sender_phone.is_some()) {
+            app.store.set_thread_title(uuid, &author_label);
+        }
+    } else {
+        if !group {
+            if let Some(phone) = sender_phone.as_deref() {
+                app.store.set_peer_phone(uuid, phone);
+            }
+        }
+        let state = app.reqs.state(uuid);
+        match msgreq::gate_decision(state, app.store.is_self_initiated(uuid)) {
+            GateOutcome::Deliver => {
+                app.store.push_incoming(uuid, author_label, body, timestamp, group);
+            }
+            GateOutcome::DeliverNewlyAccepted => {
+                app.reqs.note_exempt(uuid, "outgoing-history");
+                app.store.push_incoming(uuid, author_label, body, timestamp, group);
+            }
+            GateOutcome::GatePending => {
+                app.reqs.buffer_pending(
+                    uuid,
+                    PendingMsg { author_label, body, timestamp, group },
+                    sender_phone,
+                );
+                log::info!(
+                    "sigchat/msgreq: uuid={} state=pending cause=inbound buffered={}",
+                    presage_store_pddb::log_id(&uuid.to_string()),
+                    app.reqs.pending(uuid).map(|p| p.msgs.len()).unwrap_or(0),
+                );
+                if let Some(title) = group_title.as_deref() {
+                    app.store.set_thread_title(uuid, title);
+                }
+                if matches!(app.screen, Screen::Thread { uuid: current } if current == uuid) {
+                    open_pending_thread(app, sigchat, uuid);
+                } else if matches!(app.screen, Screen::Home) {
+                    show_overview(app, sigchat);
+                }
+                return;
+            }
+        }
+    }
+    if let Some(title) = group_title.as_deref() {
+        app.store.set_thread_title(uuid, title);
+    }
+    if matches!(app.screen, Screen::Thread { uuid: current } if current == uuid) {
+        let offset_ms = app.tz_offset_ms;
+        if let Some(msg) = app.store.thread_messages(uuid).find(|msg| msg.timestamp == timestamp) {
+            let (author, ts, header, text, footer) = row_for(msg, &app.store, offset_ms);
+            let prev_ts =
+                app.store.thread_messages(uuid).map(|m| m.timestamp).filter(|&t| t < ts).max();
+            post_row_with_date_separator(
+                sigchat,
+                uuid,
+                prev_ts,
+                ts,
+                offset_ms,
+                &author,
+                header.as_deref(),
+                &text,
+                footer.as_deref(),
+            );
+        }
+    }
+    if should_mark_read_on_deliver(&app.screen, uuid, app.reqs.is_pending(uuid)) {
+        app.store.mark_thread_read(uuid);
+    }
+    if matches!(app.screen, Screen::Home) {
+        show_overview(app, sigchat);
+    }
+    if !outgoing {
+        app.llio.vibe(llio::VibePattern::Double).ok();
+    }
+}
+
+fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, body: String) {
+    let body = sanitize_compose_line(&body);
+    let uuid = match app.screen {
+        Screen::Thread { uuid } => uuid,
+        Screen::Home => {
+            open_selected(app, sigchat);
+            return;
+        }
+        Screen::Boot => {
+            show_overview(app, sigchat);
+            return;
+        }
+        _ => {
+            log::info!("composed line with no thread open; dropped ({} bytes)", body.len());
+            return;
+        }
+    };
+    if body.trim().is_empty() {
+        return;
+    }
+    if app.reqs.is_pending(uuid) {
+        if app.reqs.pending(uuid).is_some_and(|p| p.is_group()) {
+            log::info!("compose into pending group request refused");
+            app.set_transient_hint("Group reply not supported yet");
+            app.render(sigchat);
+            return;
+        }
+        msgreq_accept_into_store(app, uuid, "compose");
+        open_thread(app, sigchat, uuid);
+    }
+    if app.store.is_group_thread(uuid) {
+        log::info!("compose into group thread refused");
+        app.set_transient_hint("Group reply not supported yet");
+        app.render(sigchat);
+        return;
+    }
+    flush_holds(app, sigchat, FlushCause::Compose);
+    let timestamp = unix_now_ms();
+    app.store.push_outgoing_pending(uuid, body.clone(), timestamp);
+    log_mark(timestamp, Some(uuid), "sending", "compose");
+    let offset_ms = app.tz_offset_ms;
+    if let Some(m) = app.store.thread_messages(uuid).find(|m| m.timestamp == timestamp) {
+        let (author, ts, header, text, footer) = row_for(m, &app.store, offset_ms);
+        let prev_ts = app.store.thread_messages(uuid).map(|m| m.timestamp).filter(|&t| t < ts).max();
+        post_row_with_date_separator(
+            sigchat,
+            uuid,
+            prev_ts,
+            ts,
+            offset_ms,
+            &author,
+            header.as_deref(),
+            &text,
+            footer.as_deref(),
+        );
+        sigchat.redraw();
+    }
+    let send = Cmd::SendMessage { recipient: uuid.to_string(), body, timestamp };
+    if cmd_tx.send_blocking(send).is_err() {
+        app.store.mark_send_failed(timestamp);
+        log_mark(timestamp, Some(uuid), "not-sent", "SendError");
+        repost_row(app, sigchat, timestamp);
+    }
+}
+
+fn seed_mock_messages_if_requested(app: &mut AppStub) {
+    if std::env::var("XAS_MOCK_MESSAGES").ok().as_deref() != Some("1") {
+        return;
+    }
+    log::info!("sigchat: XAS_MOCK_MESSAGES=1, seeding mock history");
+
+    let now_ms = unix_now_ms();
+    let alice = Uuid::from_u128(0x0a11ce_aaaaaa_bbbbbb_cccccc_dddddd_001);
+    let bob = Uuid::from_u128(0x0b0b_bbbbbb_cccccc_dddddd_eeeeee_002);
+    let dad = Uuid::from_u128(0xdad0_cccccc_dddddd_eeeeee_ffffff_003);
+    let unknown = Uuid::from_u128(0x9999_dddddd_eeeeee_ffffff_111111_004);
+    let party = Uuid::new_v5(&Uuid::NAMESPACE_OID, &[0x42u8; 32]);
+
+    let mocks: &[(Uuid, &str, &str, u64, bool, SendStatus, bool)] = &[
+        (alice, "Alice", "sure, meet at 6", 2 * 60_000, false, SendStatus::Sent, false),
+        (alice, "Alice", "I'll bring drinks", 1 * 60_000, false, SendStatus::Sent, false),
+        (alice, "Alice", "actually make it 6:30", 30_000, false, SendStatus::Sent, false),
+        (bob, "Bob", "did you get the file?", 12 * 60_000, false, SendStatus::Sent, false),
+        (bob, "You", "yes, on my way", 11 * 60_000, true, SendStatus::Delivered, false),
+        (bob, "Bob", "thanks!", 5 * 60_000, false, SendStatus::Sent, false),
+        (dad, "Dad", "lunch sunday?", 25 * 60 * 60_000, false, SendStatus::Sent, false),
+        (dad, "You", "On my way", 24 * 60 * 60_000, true, SendStatus::Delivered, false),
+        (unknown, "+14155550199", "Your Uber has arrived", 3 * 60 * 60_000, false, SendStatus::Sent, false),
+        (unknown, "+14155550199", "Your driver is waiting", 2 * 60 * 60_000, false, SendStatus::Sent, false),
+        (party, "Bob", "the party is off", 8 * 60_000, false, SendStatus::Sent, true),
+        (party, "Carol", "aw, next week then?", 7 * 60_000, false, SendStatus::Sent, true),
+    ];
+
+    app.store.seed(mocks.iter().map(|(uuid, label, body, age_ms, outgoing, status, group)| {
+        ThreadMessage {
+            uuid: *uuid,
+            author_label: label.to_string(),
+            body: body.to_string(),
+            timestamp: now_ms.saturating_sub(*age_ms),
+            outgoing: *outgoing,
+            status: *status,
+            read: *outgoing,
+            group: *group,
+        }
+    }));
+    app.linked = true;
+    app.screen = Screen::Home;
+    app.home_focus = 0;
+}
+
+fn unix_now_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
 
 fn main() -> ! {
     let stack_size = 1024 * 1024;
@@ -125,21 +1532,24 @@ fn wrapped_main() -> ! {
     log::info!("my PID is {}", xous::process::id());
 
     const HEAP_LARGER_LIMIT: usize = 2048 * 1024;
-    let new_limit = HEAP_LARGER_LIMIT;
     let result = xous::rsyscall(xous::SysCall::AdjustProcessLimit(
         xous::Limits::HeapMaximum as usize,
         0,
-        new_limit,
+        HEAP_LARGER_LIMIT,
     ));
 
     if let Ok(xous::Result::Scalar2(1, current_limit)) = result {
-        xous::rsyscall(xous::SysCall::AdjustProcessLimit(
-            xous::Limits::HeapMaximum as usize,
-            current_limit,
-            new_limit,
-        ))
-        .unwrap();
-        log::info!("Heap limit increased to: {}", new_limit);
+        if current_limit < HEAP_LARGER_LIMIT {
+            xous::rsyscall(xous::SysCall::AdjustProcessLimit(
+                xous::Limits::HeapMaximum as usize,
+                current_limit,
+                HEAP_LARGER_LIMIT,
+            ))
+            .unwrap();
+            log::info!("Heap limit increased to: {}", HEAP_LARGER_LIMIT);
+        } else {
+            log::info!("Heap limit kept at: {}", current_limit);
+        }
     } else {
         panic!("Unsupported syscall!");
     }
@@ -160,8 +1570,26 @@ fn wrapped_main() -> ! {
     );
 
     let cid = xous::connect(sid).unwrap();
-    chat.menu_add(MenuItem {
-        name: xous_ipc::String::from_str(t!("sigchat.menu.close", locales::LANG)),
+    for (name, op) in [
+        ("Conversations...", MenuOp::Threads),
+        ("Link device", MenuOp::Link),
+        ("Help", MenuOp::Help),
+    ] {
+        chat.menu_add(gam::MenuItem {
+            name: String::from(name),
+            action_conn: Some(cid),
+            action_opcode: SigchatOp::Menu as u32,
+            action_payload: MenuPayload::Scalar([op as u32, 0, 0, 0]),
+            close_on_select: true,
+        })
+        .expect("failed add menu");
+    }
+    chat.set_icontray_labels(["\u{2699}", "\u{1F4AC}", "\u{1F4DD}", "\u{2753}"])
+        .unwrap_or_else(|e| log::warn!("set_icontray_labels failed: {e:?}"));
+    chat.set_imef_menu_mode(true)
+        .unwrap_or_else(|e| log::warn!("set_imef_menu_mode failed: {e:?}"));
+    chat.menu_add(gam::MenuItem {
+        name: String::from(t!("sigchat.menu.close", locales::LANG)),
         action_conn: Some(cid),
         action_opcode: SigchatOp::Menu as u32,
         action_payload: MenuPayload::Scalar([MenuOp::Noop as u32, 0, 0, 0]),
@@ -169,21 +1597,14 @@ fn wrapped_main() -> ! {
     })
     .expect("failed add menu");
 
+    let (store, store_mounted, kv_backend) = build_store();
     let (cmd_tx, cmd_rx) = bounded::<Cmd>(CHAN_CAP);
     let (event_tx, event_rx) = bounded::<Event>(CHAN_CAP);
     let worker = run_signal_worker(store, cmd_rx, event_tx);
     log::info!("xas: worker started");
 
-    // === Worker-event forwarder ===
-    //
-    // gam_app's main loop blocks on `xous::receive_message(sid)`,
-    // but worker events arrive on `event_rx`. A dedicated thread
-    // bridges the two: it blocks on `event_rx.recv_blocking`,
-    // pushes each event onto a shared deque, and pokes our SID via
-    // a `SigchatOp::WorkerEvent` scalar so our main loop wakes and
-    // drains the deque.
     let pending_events: Arc<Mutex<VecDeque<Event>>> = Arc::new(Mutex::new(VecDeque::new()));
-    let self_cid: CID = xous::connect(sid).map_err(|e| format!("self-connect: {:?}", e))?;
+    let self_cid: CID = xous::connect(sid).expect("self-connect failed");
     {
         let pending = pending_events.clone();
         let event_rx = event_rx.clone();
@@ -199,14 +1620,39 @@ fn wrapped_main() -> ! {
                 }
                 log::warn!("xas/gam_app: event forwarder exited (event_rx closed)");
             })
-            .map_err(|e| format!("spawn forwarder: {}", e))?;
+            .expect("spawn forwarder failed");
     }
 
-    // app is initialised as a Migration App Stub
-    let mut app = AppStub::default();
+    let (hold_tx, hold_rx) = async_channel::unbounded::<u64>();
+    {
+        let timer_cid = self_cid;
+        std::thread::Builder::new()
+            .name("xas-hold-timer".into())
+            .spawn(move || {
+                let tt = ticktimer_server::Ticktimer::new().unwrap();
+                while let Ok(deadline_ms) = hold_rx.recv_blocking() {
+                    let now = unix_now_ms();
+                    if deadline_ms > now {
+                        tt.sleep_ms((deadline_ms - now) as usize).ok();
+                    }
+                    let _ = xous::send_message(
+                        timer_cid,
+                        Message::new_scalar(SigchatOp::HoldExpired.to_usize().unwrap(), 0, 0, 0, 0),
+                    );
+                }
+                log::warn!("xas-hold-timer exited (hold_tx closed)");
+            })
+            .expect("spawn hold timer failed");
+    }
 
-    let mut sigchat = SigChat::new(&chat);
-    let mut first_focus = true;
+    let mut app = AppStub::new(hold_tx, kv_backend);
+    app.refresh_tz_offset(true);
+    seed_mock_messages_if_requested(&mut app);
+
+    let modals_xns = xous_names::XousNames::new().unwrap();
+
+    let sigchat = SigChat::new(&chat);
+    show_boot(&mut app, &sigchat, store_mounted);
     let mut user_post: Option<String> = None;
     loop {
         let msg = xous::receive_message(sid).unwrap();
@@ -215,19 +1661,63 @@ fn wrapped_main() -> ! {
             Some(SigchatOp::Event) => {
                 log::info!("got Chat UI Event");
                 xous::msg_scalar_unpack!(msg, event_code, _, _, _, {
+                    if let Some(cause) = flush_cause_for_event(FromPrimitive::from_usize(event_code)) {
+                        flush_holds(&mut app, &sigchat, cause);
+                    }
                     match FromPrimitive::from_usize(event_code) {
-                        Some(Event::Focus) => {
-                            if first_focus {
-                                first_focus = false;
-                                match sigchat.connect() {
-                                    Ok(true) => log::info!("connected to Signal Account"),
-                                    Ok(false) => log::info!("not connected to Signal Account"),
-                                    Err(e) => {
-                                        log::warn!("error while connecting to Signal Account: {e}")
-                                    }
+                        Some(ChatEvent::Focus) => {
+                            if !app.linked && !app.linking_in_progress && app.account_aci.is_none() {
+                                if cmd_tx.send_blocking(Cmd::GetAccountInfo).is_ok() {
+                                    app.account_query_pending = true;
                                 }
                             }
-                            sigchat.redraw();
+                            app.refresh_tz_offset(false);
+                            app.render(&sigchat);
+                        }
+                        Some(ChatEvent::F1) => account_menu(&mut app, &sigchat, &cmd_tx),
+                        Some(ChatEvent::F2) => show_overview(&mut app, &sigchat),
+                        Some(ChatEvent::F3) => new_message(&mut app, &sigchat, &cmd_tx),
+                        Some(ChatEvent::F4) => show_help(&sigchat),
+                        Some(ChatEvent::Up) if matches!(app.screen, Screen::Home) => {
+                            overview_move(&mut app, -1)
+                        }
+                        Some(ChatEvent::Down) if matches!(app.screen, Screen::Home) => {
+                            overview_move(&mut app, 1)
+                        }
+                        Some(ChatEvent::Right) if matches!(app.screen, Screen::Home) => {
+                            open_selected(&mut app, &sigchat)
+                        }
+                        Some(ChatEvent::Right)
+                            if matches!(app.screen, Screen::Thread { uuid } if app.reqs.is_pending(uuid)) =>
+                        {
+                            if let Screen::Thread { uuid } = app.screen {
+                                msgreq_accept_into_store(&mut app, uuid, "dpad-right");
+                                open_thread(&mut app, &sigchat, uuid);
+                            }
+                        }
+                        Some(ChatEvent::Down)
+                            if matches!(app.screen, Screen::Thread { uuid } if app.reqs.is_pending(uuid)) =>
+                        {
+                            if let Screen::Thread { uuid } = app.screen {
+                                msgreq_delete_confirm(&mut app, &sigchat, uuid);
+                            }
+                        }
+                        Some(ChatEvent::Up)
+                            if matches!(app.screen, Screen::Thread { uuid } if app.reqs.is_pending(uuid)) =>
+                        {
+                            if let Screen::Thread { uuid } = app.screen {
+                                msgreq_show_info(&app, &sigchat, uuid);
+                            }
+                        }
+                        Some(ChatEvent::Top) if matches!(app.screen, Screen::Home) => {
+                            if !app.overview_uuids.is_empty() {
+                                app.overview_sel = Some(0);
+                            }
+                        }
+                        Some(ChatEvent::Bottom) if matches!(app.screen, Screen::Home) => {
+                            if !app.overview_uuids.is_empty() {
+                                app.overview_sel = Some(app.overview_uuids.len() - 1);
+                            }
                         }
                         _ => (),
                     }
@@ -237,6 +1727,9 @@ fn wrapped_main() -> ! {
                 log::info!("got Chat Menu Click");
                 xous::msg_scalar_unpack!(msg, menu_code, _, _, _, {
                     match FromPrimitive::from_usize(menu_code) {
+                        Some(MenuOp::Threads) => show_overview(&mut app, &sigchat),
+                        Some(MenuOp::Link) => start_link(&mut app, &sigchat, &cmd_tx),
+                        Some(MenuOp::Help) => sigchat.help(),
                         Some(MenuOp::Noop) => {}
                         _ => (),
                     }
@@ -245,13 +1738,8 @@ fn wrapped_main() -> ! {
             Some(SigchatOp::Post) => {
                 let buffer =
                     unsafe { Buffer::from_memory_message(msg.body.memory_message().unwrap()) };
-                let s = buffer
-                    .to_original::<xous_ipc::String<{ POST_TEXT_MAX }>, _>()
-                    .unwrap();
-                if s.len() > 0 {
-                    // capture input instead of calling here, so message can drop and calling server is released
-                    user_post = Some(s.to_string());
-                }
+                let s = buffer.to_original::<String, _>().unwrap();
+                user_post = Some(s.to_string());
             }
             Some(SigchatOp::WorkerEvent) => {
                 let drained: Vec<Event> = {
@@ -259,31 +1747,27 @@ fn wrapped_main() -> ! {
                     q.drain(..).collect()
                 };
                 for ev in drained {
-                    handle_worker_event(&mut app, ev, &cmd_tx, &modals_xns);
+                    handle_worker_event(&mut app, ev, &cmd_tx, &modals_xns, &sigchat);
                 }
-                if let Err(e) = app.render() {
-                    log::warn!("xas/gam_app: render after WorkerEvent: {}", e);
-                }
+                app.render(&sigchat);
             }
             Some(SigchatOp::Rawkeys) => log::info!("got sigchat rawkeys"),
+            Some(SigchatOp::HoldExpired) => {
+                flush_holds(&mut app, &sigchat, FlushCause::Deadline);
+            }
             Some(SigchatOp::Quit) => {
                 log::error!("got Quit");
                 break;
             }
             _ => (),
         }
-        if let Some(_post) = user_post {
-            //sigchat.post(&post);
-            user_post = None;
+        if let Some(post) = user_post.take() {
+            handle_compose(&mut app, &sigchat, &cmd_tx, post);
         }
     }
 
-    // Worker has been told to shut down; join it. If the join hangs
-    // it's a worker-side bug — surface as a nonzero exit, not a
-    // silent hang.
     let _ = worker.join();
 
-    // clean up our program
     log::error!("main loop exit, destroying servers");
     xns.unregister_server(sid).unwrap();
     xous::destroy_server(sid).unwrap();
@@ -291,65 +1775,35 @@ fn wrapped_main() -> ! {
     xous::terminate_process(0)
 }
 
-
-
-
-/// Process a worker [`Event`] delivered via the forwarder thread.
-/// Mutates `app` state in place; the caller renders once after
-/// draining the entire deque, so multiple events batch into one
-/// redraw.
-///
-/// All `Event` variants land here — including the link-flow
-/// (`LinkUrl`, `LinkComplete`, `LinkError`), the receive loop
-/// (`ReceiveStarted`, `Message`, `ReceiveError`), the send loop
-/// (`SendComplete`, `SendError`), and the terminal-state banners
-/// (`LoggedOut`, `SignalAuthExpired`, `SignalConflictingDevice`).
-///
-/// # Trust boundary
-///
-/// This is the **post-decrypt boundary**: every event payload
-/// originated inside the worker after libsignal completed its
-/// ratchet and authentication checks. The body / sender / ACI /
-/// phone fields are all plaintext PII or higher.
-///
-/// # Security
-///
-/// Existing `log::info!` lines record only structured metadata
-/// (sender label, byte length, ACI for the audit trail). When
-/// extending this function, mirror that discipline — never log
-/// `body`, never `Debug`-print the whole `Event`.
 fn handle_worker_event(
-    app: &mut App,
+    app: &mut AppStub,
     event: Event,
     cmd_tx: &Sender<Cmd>,
     modals_xns: &xous_names::XousNames,
+    sigchat: &SigChat,
 ) {
     match event {
         Event::LinkUrl(url) => {
-            // LOGGING / SECURITY: the URL is the link credential
-            // during its window — anyone with UART access can replay
-            // it to pair their own device against the pending request.
-            // Full URL only under the default-off `link-uri-uart`
-            // feature; the exact "link URL = " text is grepped by
-            // tests/hosted/test_link_qr.sh.
             #[cfg(feature = "link-uri-uart")]
             log::info!("xas/gam_app: link URL = {}", url);
             #[cfg(not(feature = "link-uri-uart"))]
             log::info!("xas/gam_app: link URL received ({} bytes)", url.len());
-            // Open the QR modal. show_notification blocks until the
-            // user dismisses it — meanwhile the worker keeps the
-            // provisioning WS alive waiting for the encrypted
-            // envelope. After the user scans + dismisses, we keep
-            // looping; LinkComplete or LinkError will arrive next.
             if app.linking_in_progress {
-                if let Ok(modals) = modals::Modals::new(modals_xns) {
-                    let _ = modals.show_notification(
-                        "Signal on phone.\n\
-                         Scan QR, then press any key.\n\
-                         Don't transfer old messages.",
-                        Some(&url),
-                    );
+                if let Err(e) = std::thread::Builder::new().name("sigchat-link-qr".into()).spawn(move || {
+                    let xns = xous_names::XousNames::new().expect("no name server");
+                    match modals::Modals::new(&xns) {
+                        Ok(modals) => {
+                            let _ = modals.show_notification(
+                                t!("sigchat.account.link.scan", locales::LANG),
+                                Some(&url),
+                            );
+                        }
+                        Err(e) => log::warn!("xas/gam_app: link QR modal failed: {e:?}"),
+                    }
+                }) {
+                    log::warn!("xas/gam_app: link QR thread spawn failed: {e:?}");
                 }
+                sigchat.set_status_text(t!("sigchat.status.finalizing", locales::LANG));
             }
         }
         Event::LinkComplete { device_name, aci, phone } => {
@@ -360,46 +1814,37 @@ fn handle_worker_event(
                 presage_store_pddb::log_id(&phone)
             );
             app.linked = true;
+            let resume = !app.linking_in_progress;
             app.linking_in_progress = false;
-            app.screen = Screen::Linked { kind: LinkedKind::Success };
-            app.last_status = format!("device: {}\naci:    {}\nphone:  {}", device_name, aci, phone);
+            sigchat.set_busy_state(false);
+            app.clear_status();
             app.account_device_name = Some(device_name);
             app.account_aci = Some(aci);
             app.account_phone = Some(phone);
-            // Auto-fire StartReceive so the inbox begins
-            // accumulating. Bridge dedupes; calling again later is
-            // harmless.
             log::info!("xas/gam_app: sending Cmd::StartReceive");
             match cmd_tx.send_blocking(Cmd::StartReceive) {
                 Ok(()) => log::info!("xas/gam_app: Cmd::StartReceive sent ok"),
                 Err(e) => log::warn!("xas/gam_app: Cmd::StartReceive send err: {:?}", e),
             }
+            if resume {
+                if matches!(app.screen, Screen::Boot) {
+                    if let Some(ts) = app.boot_servers_ts {
+                        boot_update(sigchat, ts, &boot_line("signal status", "connecting"));
+                    }
+                    boot_account_lines(app, sigchat);
+                }
+            } else {
+                app.screen = Screen::Linked { kind: LinkedKind::Success };
+                show_overview(app, sigchat);
+                app.set_transient_hint(t!("sigchat.account.link.done", locales::LANG));
+            }
         }
         Event::LinkError(msg) => {
             log::info!("failed to link Signal Account: {}", msg);
-            self.chat.set_busy_state(false);
-            Err(Error::new(
-                ErrorKind::Other,
-                "failed to link Signal Account",
-            ))
-            self.modals
-               .show_notification(t!("sigchat.account.link.fail", locales::LANG), None)
-               .expect("notification failed");
-            if self.yes_no_approval(&format!(
-                "{}\n{}",
-                t!("sigchat.account.delete.confirm", locales::LANG),
-                entry.description
-            )) {
-                Account::delete(SIGCHAT_ACCOUNT).unwrap_or_else(|e| {
-                    log::warn!("failed to delete unregistered account from pddb: {e}")
-                });
-            }
+            app.linking_in_progress = false;
+            sigchat.link_error();
         }
         Event::StaleStoreDetected => {
-            // The worker refused Cmd::LinkDevice: the store still holds
-            // account state from a previous link. The modal names the
-            // remedy; the cursor is deliberately left where it was, so
-            // reaching a destructive wipe still takes navigation.
             log::warn!("xas/gam_app: StaleStoreDetected — link refused");
             app.linking_in_progress = false;
             app.screen = Screen::Menu;
@@ -415,78 +1860,134 @@ fn handle_worker_event(
                 );
             }
         }
-        Event::Message { sender, sender_phone, sender_name, body, timestamp, group_master_key } => {
-            // Pretty label preference: name → phone → UUID. The
-            // contacts store typically has both name and phone for
-            // peers who've been synced from the linked phone; only
-            // first-sight peers fall through to UUID.
+        Event::Message { sender, sender_phone, sender_name, body, timestamp, group_master_key, group_title, outgoing } => {
             let author_label =
                 sender_name.clone().or_else(|| sender_phone.clone()).unwrap_or_else(|| sender.clone());
             log::info!(
-                "xas/gam_app: inbound message from {} ({} bytes) group={}",
+                "xas/gam_app: {} message, peer {} ({} bytes) group={}",
+                if outgoing { "sync-sent" } else { "inbound" },
                 presage_store_pddb::log_id(&author_label),
                 body.len(),
                 group_master_key.is_some(),
             );
-            // ACI from the worker is a canonical UUID string.
-            // Fall back to the nil UUID if parse fails (defensive
-            // — practically shouldn't happen since the worker only
-            // surfaces senders it recognized).
             let sender_uuid = Uuid::parse_str(&sender).unwrap_or_else(|_| {
                 log::warn!("xas/gam_app: sender {:?} doesn't parse as UUID; using nil", sender);
                 Uuid::nil()
             });
-            // Misfile guard: a group message must NOT land in the
-            // sender's private 1:1 thread. File it under a
-            // pseudo-thread UUID derived deterministically from the
-            // GV2 master key (v5/SHA-1; no collision risk with real
-            // contact ACIs in practice), keeping the Uuid thread-key
-            // shape until real ThreadKey typing lands with the
-            // gam_app split. The message row is group-tagged so the
-            // UI labels the thread and blocks compose into it.
             let (uuid, group) = match &group_master_key {
                 Some(key) => (Uuid::new_v5(&Uuid::NAMESPACE_OID, key), true),
                 None => (sender_uuid, false),
             };
-            app.store.push_incoming(uuid, author_label, body, timestamp, group);
-            // Physical cue; a missed vibe must not affect delivery.
-            app.llio.vibe(llio::VibePattern::Double).ok();
+            let body = if outgoing { body } else { sanitize_inbound_body(&body) };
+            let m = InboundMessage {
+                aci: sender_uuid,
+                thread: uuid,
+                group,
+                author_label,
+                sender_name,
+                sender_phone,
+                group_title,
+                body,
+                timestamp,
+                outgoing,
+            };
+            let thread_already_held = app.held.iter().any(|h| h.thread == uuid);
+            let hold = hold_decision(
+                m.outgoing,
+                &m.author_label,
+                app.store.peer_username(uuid).is_some(),
+                app.hold_attempted.contains(&sender_uuid),
+                thread_already_held,
+                app.held.len(),
+            );
+            if hold {
+                if app.held.len() >= HOLD_HARD_CAP {
+                    flush_holds(app, sigchat, FlushCause::Capacity);
+                    deliver_message(app, sigchat, m);
+                } else {
+                    let arrived_ms = unix_now_ms();
+                    let deadline_ms = arrived_ms + HOLD_MS;
+                    app.hold_attempted.insert(sender_uuid);
+                    log::info!(
+                        "sigchat/hold: held aci={} thread={} ts={} deadline_ms={} reason=uuid-label queue_len={}",
+                        presage_store_pddb::log_id(&sender_uuid.to_string()),
+                        presage_store_pddb::log_id(&uuid.to_string()),
+                        timestamp,
+                        deadline_ms,
+                        app.held.len() + 1,
+                    );
+                    app.held.push_back(Held { aci: m.aci, thread: m.thread, m, arrived_ms, deadline_ms });
+                    if app.hold_tx.send_blocking(deadline_ms).is_err() {
+                        log::warn!("xas-hold-timer unavailable; flushing holds");
+                        flush_holds(app, sigchat, FlushCause::Terminal);
+                    }
+                }
+            } else {
+                deliver_message(app, sigchat, m);
+            }
         }
         Event::ReceiveStarted => {
             log::info!("xas/gam_app: receive loop established");
+            if matches!(app.screen, Screen::Boot) {
+                if let Some(ts) = app.boot_servers_ts {
+                    boot_update(sigchat, ts, &boot_line("signal status", "connected"));
+                }
+                boot_ready(app, sigchat);
+            }
         }
         Event::ReceiveError(msg) => {
             log::warn!("xas/gam_app: receive error: {}", msg);
-            app.last_status = format!("Receive: {}", msg);
+            flush_holds(app, sigchat, FlushCause::Terminal);
+            app.set_persistent_status(format!("Receive: {}", msg));
         }
         Event::SendComplete { timestamp } => {
-            // If the send originated from a Thread compose, there's a
-            // pending optimistic-rendered row in the store with this
-            // timestamp. Update its status in place (the store
-            // rebuilds the dialogue summaries so any cached
-            // snippet/status reflects the new state). No screen
-            // change — the Thread is already showing the message.
-            //
-            // Otherwise (no match), the worker emitted an event for
-            // a send we don't have an optimistic row for. Log + ignore.
-            if !app.store.mark_send_delivered(timestamp) {
-                log::info!("xas/gam_app: SendComplete ts={} with no matching pending row", timestamp);
+            if app.store.mark_send_sent(timestamp) {
+                log_mark(timestamp, app.store.outgoing_thread(timestamp), "sent", "SendComplete");
+                repost_row(app, sigchat, timestamp);
+            } else {
+                log_mark_dropped(timestamp, "sent");
             }
+        }
+        Event::DeliveryReceipt { timestamps, sender } => {
+            let mut flipped_any = false;
+            for ts in timestamps {
+                if app.store.mark_send_delivered(ts) {
+                    flipped_any = true;
+                    log_mark(ts, app.store.outgoing_thread(ts), "delivered", "DeliveryReceipt");
+                    log::info!(
+                        "xas/gam_app: delivery receipt from {} confirms ts={}",
+                        presage_store_pddb::log_id(&sender),
+                        ts,
+                    );
+                    repost_row(app, sigchat, ts);
+                } else {
+                    log_mark_dropped(ts, "delivered");
+                }
+            }
+            let _ = flipped_any;
         }
         Event::SendError { reason, timestamp } => {
             let matched = timestamp.is_some_and(|ts| app.store.mark_send_failed(ts));
-            if !matched {
+            if matched {
+                let ts = timestamp.unwrap();
+                log_mark(ts, app.store.outgoing_thread(ts), "not-sent", "SendError");
+                repost_row(app, sigchat, ts);
+            } else {
+                if let Some(ts) = timestamp {
+                    log_mark_dropped(ts, "not-sent");
+                }
                 log::warn!(
                     "xas/gam_app: SendError reason={} ts={:?} with no matching row",
                     reason,
                     timestamp
                 );
             }
-            app.last_status = format!("Send: {}", reason);
+            app.set_persistent_status(format!("Send: {}", reason));
         }
         Event::ShuttingDown => {
             log::info!("xas/gam_app: worker is shutting down");
-            app.last_status = "worker shutdown".to_string();
+            flush_holds(app, sigchat, FlushCause::Terminal);
+            app.set_persistent_status("worker shutdown");
         }
         Event::AccountInfo(Ok(info)) => {
             app.account_query_pending = false;
@@ -500,135 +2001,1439 @@ fn handle_worker_event(
             app.account_aci = Some(info.aci);
             app.account_phone = Some(info.phone);
             if !app.linked {
-                // A registered account in the store means linked, even if this
-                // boot never saw LinkComplete. Without this the UI stays on the
-                // pre-link Menu, whose only actions are a link the worker will
-                // refuse and a destructive wipe.
                 log::info!("xas/gam_app: account found on an unlinked UI — resuming linked state");
                 app.linked = true;
-                app.screen = Screen::Home;
-                app.home_focus = 0;
                 if let Err(e) = cmd_tx.send_blocking(Cmd::StartReceive) {
                     log::warn!("xas/gam_app: Cmd::StartReceive send err: {:?}", e);
                 }
-                let _ = app.render();
+                if matches!(app.screen, Screen::Boot) {
+                    if let Some(ts) = app.boot_servers_ts {
+                        boot_update(sigchat, ts, &boot_line("signal status", "connecting"));
+                    }
+                    boot_account_lines(app, sigchat);
+                } else {
+                    app.screen = Screen::Home;
+                    app.home_focus = 0;
+                    show_overview(app, sigchat);
+                }
             } else if matches!(app.screen, Screen::Profile) {
-                let _ = app.render();
+                app.render(sigchat);
             }
         }
         Event::AccountInfo(Err(reason)) => {
             app.account_query_pending = false;
             log::warn!("xas/gam_app: AccountInfo Err: {}", reason);
-            // Leave account_* fields as-is. Profile screen will
-            // continue to show "(not loaded)" placeholders. Not
-            // worth showing a popup since this is a passive lookup.
+            if matches!(app.screen, Screen::Boot) && !app.linked && !app.boot_notlinked_noted {
+                app.boot_notlinked_noted = true;
+                boot_post(app, sigchat, &boot_line("account", "(not linked)"));
+                app.boot_account_ts = Some(app.boot_ts);
+                boot_post(
+                    app,
+                    sigchat,
+                    &format!(
+                        "{}\npress [F1] to link this device\npress [enter] for the app",
+                        "-".repeat(BOOT_RULE_COLS)
+                    ),
+                );
+            }
         }
         Event::ContactResolved { aci_uuid, name } => {
-            log::info!("xas/gam_app: ContactResolved {} → {:?}", aci_uuid, name);
-            // Replace any UUID-shaped author_label whose uuid matches
-            // with the resolved name. Outgoing messages (author_label
-            // == "You") are untouched by virtue of "You" not looking
-            // like a raw UUID.
-            if app.store.resolve_author_labels(aci_uuid, &name)
-                && matches!(app.screen, Screen::Home | Screen::Thread { .. })
-            {
-                let _ = app.render();
+            flush_holds(app, sigchat, FlushCause::Resolved(aci_uuid));
+            let rows_updated = app.store.resolve_author_labels(aci_uuid, &name);
+            let reqs_updated = app.reqs.resolve_author_labels(aci_uuid, &name);
+            let updated = rows_updated || reqs_updated;
+            let surface = match app.screen {
+                Screen::Home => "home",
+                Screen::Thread { uuid } if uuid == aci_uuid => "thread",
+                _ => "other",
+            };
+            let reposted = updated && surface != "other";
+            if updated {
+                match app.screen {
+                    Screen::Home => show_overview(app, sigchat),
+                    Screen::Thread { uuid } if uuid == aci_uuid => open_thread(app, sigchat, uuid),
+                    _ => {}
+                }
             }
+            log::info!(
+                "xas/gam_app: ContactResolved {} rows_updated={} reqs_updated={} surface={} reposted={}",
+                aci_uuid,
+                rows_updated,
+                reqs_updated,
+                surface,
+                reposted,
+            );
         }
         Event::SyncComplete => {
             log::info!("xas/gam_app: SyncComplete");
             if matches!(app.screen, Screen::Home | Screen::Thread { .. } | Screen::Settings) {
-                let _ = app.render();
+                app.render(sigchat);
             }
         }
         Event::SyncError(reason) => {
             log::warn!("xas/gam_app: SyncError: {}", reason);
-            // Surface as a notification so the user knows the Sync
-            // they tapped didn't actually run.
-            // (Modals from inside handle_worker_event would need an
-            //  XousNames handle we don't have here — log only for now.)
         }
         Event::LoggedOut => {
             log::info!("xas/gam_app: LoggedOut — resetting App state");
-            // Wipe link-derived state so the app behaves like a
-            // fresh boot: pre-link Menu, no messages, no dialogues,
-            // no cached account info.
+            flush_holds(app, sigchat, FlushCause::Terminal);
+            let wipe_quit = app.wipe_quit_pending;
             app.reset_to_unlinked();
-            app.last_status.clear();
-            let _ = app.render();
+            app.clear_status();
+            if wipe_quit {
+                finish_wipe_and_quit(app, sigchat);
+            } else {
+                app.render(sigchat);
+            }
         }
         Event::SignalAuthExpired(reason) => {
             log::warn!("xas/gam_app: SignalAuthExpired: {}", reason);
-            // Mirrors LoggedOut, but the reset is involuntary:
-            // server-forced WS 4401 + failed reauth (see #13). The
-            // banner tells the user why their app suddenly looks
-            // unlinked, so they know to re-link rather than thinking
-            // the device is generally broken.
+            flush_holds(app, sigchat, FlushCause::Terminal);
             app.reset_to_unlinked();
-            app.last_status = format!("Signal authentication expired:\n{}\n\nPlease re-link.", reason);
-            let _ = app.render();
+            app.set_persistent_status(format!(
+                "Signal authentication expired:\n{}\n\nPlease re-link.",
+                reason
+            ));
+            app.render(sigchat);
         }
         Event::SignalConflictingDevice(reason) => {
             log::warn!("xas/gam_app: SignalConflictingDevice: {}", reason);
-            // Mirrors LoggedOut + SignalAuthExpired, but the trigger
-            // is server-forced WS 4409 "Connected elsewhere" — another
-            // authenticated WS for the same (account, deviceId) pair
-            // displaced ours. Auto-reconnect would self-displace, so
-            // the worker treats this as terminal. The banner tells
-            // the user a different app instance is active and they
-            // need to re-link this device to use it.
+            flush_holds(app, sigchat, FlushCause::Terminal);
             app.reset_to_unlinked();
-            app.last_status = format!("Another device took over:\n{}\n\nPlease re-link.", reason);
-            let _ = app.render();
+            app.set_persistent_status(format!("Another device took over:\n{}\n\nPlease re-link.", reason));
+            app.render(sigchat);
         }
         Event::UsernameResolveResult(result) => {
             log::info!("xas/gam_app: UsernameResolveResult: {:?}", result);
-            // The Cmd::ResolveUsername caller stores its pending state
-            // on app (see drive_new_chat). Apply the result here.
-            handle_username_resolve_result(app, result);
+            handle_username_resolve_result(app, result, sigchat);
         }
         Event::Pong | Event::Whoami(_) => {}
     }
 }
 
-
-/// Apply an `Event::UsernameResolveResult` to the in-flight New
-/// Chat flow. On success, transitions to [`Screen::Thread`]. On
-/// error or not-found, clears `username_lookup_in_progress` and
-/// surfaces the reason in `app.last_status` for the next render.
-///
-/// Stale responses (those arriving after the user navigated away
-/// from the New Chat modal) are silently dropped via the
-/// `username_lookup_in_progress` guard.
-fn handle_username_resolve_result(app: &mut App, result: Result<Option<Uuid>, String>) {
+fn handle_username_resolve_result(
+    app: &mut AppStub,
+    result: Result<Option<Uuid>, String>,
+    sigchat: &SigChat,
+) {
     if !app.username_lookup_in_progress {
-        // No-op: probably a stale response after the user navigated
-        // away. Just clear the in-flight indicator if any.
         return;
     }
     app.username_lookup_in_progress = false;
+    app.clear_status();
     match result {
         Ok(Some(uuid)) => {
             log::info!("xas/gam_app: username resolved to {}", presage_store_pddb::log_id(&uuid.to_string()));
-            // Label the thread with the username the user typed. Without
-            // this the row falls back to a UUID prefix — the one
-            // identifier they never entered and cannot recognise.
             if let Some(name) = app.username_lookup_pending.take() {
-                app.store.resolve_author_labels(uuid, &name);
+                app.store.set_peer_username(uuid, &name);
             }
-            app.screen = Screen::Thread { uuid };
-            let _ = app.render();
+            app.reqs.note_exempt(uuid, "f3-username");
+            open_thread(app, sigchat, uuid);
         }
         Ok(None) => {
             log::info!("xas/gam_app: username not found");
-            // Surface as last_status banner for the next render cycle.
-            app.last_status = "Username not found.".to_string();
-            let _ = app.render();
+            app.set_transient_hint("Username not found.");
+            app.render(sigchat);
         }
         Err(reason) => {
             log::warn!("xas/gam_app: username lookup err: {}", reason);
-            app.last_status = format!("Lookup failed:\n{}", reason);
-            let _ = app.render();
+            app.set_transient_hint(format!("Lookup failed:\n{}", reason));
+            app.render(sigchat);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_icontray_glyph_prefix() {
+        assert_eq!(sanitize_compose_line("\u{1F4AC}Ping"), "Ping");
+    }
+
+    #[test]
+    fn strips_fkey_control_chars() {
+        assert_eq!(sanitize_compose_line("\u{0011}\u{0012}\u{0013}\u{0014}hello"), "hello");
+    }
+
+    #[test]
+    fn leaves_plain_text_untouched() {
+        let s = "Meet at 6:30, bring the umbrella! caf\u{e9} \u{4f60}\u{597d}";
+        assert_eq!(sanitize_compose_line(s), s);
+    }
+
+    #[test]
+    fn all_icons_line_becomes_empty() {
+        assert_eq!(sanitize_compose_line("\u{2699}\u{1F4AC}\u{1F4DD}\u{2753}"), "");
+    }
+
+    #[test]
+    fn fit_pads_short_strings_with_nbsp() {
+        assert_eq!(fit("hi", 4), format!("hi{0}{0}", '\u{a0}'));
+    }
+
+    #[test]
+    fn fit_truncates_long_strings_with_ellipsis() {
+        assert_eq!(fit("abcdef", 4), "abc\u{2026}");
+    }
+
+    #[test]
+    fn flatten_collapses_embedded_whitespace() {
+        assert_eq!(flatten("line one\n  line two\ttwo"), "line one line two two");
+    }
+
+    fn outgoing_msg(status: SendStatus, body: &str) -> ThreadMessage {
+        ThreadMessage {
+            uuid: Uuid::from_u128(0xcaa0_817c),
+            author_label: "You".to_string(),
+            body: body.to_string(),
+            timestamp: 1000,
+            outgoing: true,
+            status,
+            read: true,
+            group: false,
+        }
+    }
+
+    fn outgoing_at(status: SendStatus, body: &str, ts: u64) -> ThreadMessage {
+        let mut m = outgoing_msg(status, body);
+        m.timestamp = ts;
+        m
+    }
+
+    fn test_store() -> MessageStore { MessageStore::new(16) }
+
+    const AUG13: u64 = 20_678 * 86_400_000 + 14 * 3_600_000 + 32 * 60_000;
+
+    fn summary(
+        outgoing: bool,
+        status: SendStatus,
+        snippet: &str,
+        unread: u32,
+    ) -> crate::dialogue::DialogueSummary {
+        crate::dialogue::DialogueSummary {
+            uuid: Uuid::from_u128(0xcaa0_817c),
+            display_name: "Alice".to_string(),
+            last_msg_snippet: snippet.to_string(),
+            last_msg_ts: 0,
+            last_msg_outgoing: outgoing,
+            last_msg_status: status,
+            unread_count: unread,
+            is_group: false,
+        }
+    }
+
+    #[test]
+    fn row_for_outgoing_bubble_text_is_the_body_alone() {
+        for status in [SendStatus::Pending, SendStatus::Sent, SendStatus::Delivered, SendStatus::Failed]
+        {
+            let (author, _, header, text, _) =
+                row_for(&outgoing_msg(status, "Ping heard, pong"), &test_store(), Some(0));
+            assert_eq!(author, "You");
+            assert_eq!(header, None);
+            assert_eq!(text, "Ping heard, pong", "status {status:?} leaked into the bubble");
+        }
+    }
+
+    #[test]
+    fn row_for_outgoing_has_no_header() {
+        let (author, _, header, text, _) =
+            row_for(&outgoing_msg(SendStatus::Sent, "hello"), &test_store(), Some(0));
+        assert_eq!(author, "You");
+        assert_eq!(header, None);
+        assert_eq!(text, "hello");
+    }
+
+    #[test]
+    fn status_marks_glyph_table() {
+        assert_eq!(status_marks(SendStatus::Pending), "");
+        assert_eq!(status_marks(SendStatus::Sent), "\u{2714}");
+        assert_eq!(status_marks(SendStatus::Delivered), "\u{2714}\u{2714}");
+        assert_eq!(status_marks(SendStatus::Failed), "\u{274C} not sent");
+    }
+
+    #[test]
+    fn status_marks_never_uses_an_ascii_v_or_the_old_glyphs() {
+        for status in [SendStatus::Pending, SendStatus::Sent, SendStatus::Delivered, SendStatus::Failed]
+        {
+            let marks = status_marks(status);
+            assert!(!marks.contains('v') && !marks.contains('V'), "ascii v in {marks:?}");
+            assert!(!marks.contains(".."), "old pending glyph in {marks:?}");
+            assert!(!marks.contains("! "), "old failed glyph in {marks:?}");
+        }
+    }
+
+    #[test]
+    fn row_for_outgoing_footer_is_bare_time_while_sending() {
+        let (_, _, _, _, footer) =
+            row_for(&outgoing_at(SendStatus::Pending, "x", AUG13), &test_store(), Some(0));
+        assert_eq!(footer.as_deref(), Some("14:32Z"));
+    }
+
+    #[test]
+    fn row_for_outgoing_footer_shows_one_checkmark_when_sent() {
+        let (_, _, _, _, footer) =
+            row_for(&outgoing_at(SendStatus::Sent, "x", AUG13), &test_store(), Some(0));
+        assert_eq!(footer.as_deref(), Some("14:32Z \u{2714}"));
+    }
+
+    #[test]
+    fn row_for_outgoing_footer_shows_two_checkmarks_when_delivered() {
+        let (_, _, _, _, footer) =
+            row_for(&outgoing_at(SendStatus::Delivered, "x", AUG13), &test_store(), Some(0));
+        assert_eq!(footer.as_deref(), Some("14:32Z \u{2714}\u{2714}"));
+    }
+
+    #[test]
+    fn row_for_outgoing_footer_shows_cross_and_not_sent_when_failed() {
+        let (_, _, _, _, footer) =
+            row_for(&outgoing_at(SendStatus::Failed, "x", AUG13), &test_store(), Some(0));
+        assert_eq!(footer.as_deref(), Some("14:32Z \u{274C} not sent"));
+    }
+
+    #[test]
+    fn footer_time_falls_back_to_utc_with_z_when_offset_unknown() {
+        assert_eq!(footer_time(AUG13, None), "14:32Z");
+    }
+
+    #[test]
+    fn footer_time_uses_local_offset_when_known() {
+        let msg = 20_678 * 86_400_000 + 19 * 3_600_000 + 32 * 60_000;
+        assert_eq!(footer_time(msg, Some(-18_000_000)), "14:32");
+    }
+
+    #[test]
+    fn footer_time_never_adds_a_date_prefix() {
+        let three_days_old = AUG13 - 3 * 86_400_000;
+        assert_eq!(footer_time(three_days_old, Some(0)), "14:32Z", "no MM-DD prefix in the footer");
+    }
+
+    fn incoming_msg(label: &str, body: &str) -> ThreadMessage {
+        let mut m = outgoing_msg(SendStatus::Sent, body);
+        m.outgoing = false;
+        m.author_label = label.to_string();
+        m
+    }
+
+    fn incoming_at(label: &str, body: &str, ts: u64) -> ThreadMessage {
+        let mut m = incoming_msg(label, body);
+        m.timestamp = ts;
+        m
+    }
+
+    #[test]
+    fn row_for_incoming_text_is_the_body_alone() {
+        let (_, _, _, text, _) = row_for(&incoming_at("Alice", "hello", AUG13), &test_store(), Some(0));
+        assert_eq!(text, "hello", "no name and no newline prefix in the text element");
+    }
+
+    #[test]
+    fn row_for_incoming_puts_the_name_in_the_header_element() {
+        let (author, _, header, _, _) =
+            row_for(&incoming_at("Alice", "hello", AUG13), &test_store(), Some(0));
+        assert_eq!(author, "Alice", "post identity stays the raw label");
+        assert_eq!(header.as_deref(), Some("Alice:"), "the header lost its time in ISSUES r6 row 20a");
+    }
+
+    #[test]
+    fn row_for_incoming_footer_is_the_time_alone() {
+        let (_, _, _, _, footer) =
+            row_for(&incoming_at("Alice", "hello", AUG13), &test_store(), Some(0));
+        assert_eq!(footer.as_deref(), Some("14:32Z"), "incoming rows never carry marks");
+    }
+
+    #[test]
+    fn body_that_imitates_a_header_stays_in_the_body() {
+        let m = incoming_at("Alice", "Bob (09:00)\nyou owe me money", AUG13);
+        let (_, _, header, text, _) = row_for(&m, &test_store(), Some(0));
+        assert_eq!(header.as_deref(), Some("Alice:"));
+        assert_eq!(text, "Bob (09:00)\nyou owe me money");
+        assert!(!header.unwrap().contains("Bob"), "header derives only from the store identity");
+    }
+
+    #[test]
+    fn civil_from_days_known_dates() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(19_723), (2024, 1, 1));
+        assert_eq!(civil_from_days(20_678), (2026, 8, 13));
+    }
+
+    #[test]
+    fn date_separator_text_is_yyyy_mm_dd() {
+        assert_eq!(date_separator_text(AUG13, Some(0)), "2026-08-13");
+    }
+
+    #[test]
+    fn date_separator_text_uses_local_day_not_utc_day() {
+        let msg = 20_678 * 86_400_000 + 90 * 60_000;
+        assert_eq!(date_separator_text(msg, Some(-18_000_000)), "2026-08-12");
+    }
+
+    #[test]
+    fn date_separator_text_falls_back_to_utc_when_offset_unknown() {
+        assert_eq!(date_separator_text(AUG13, None), "2026-08-13");
+    }
+
+    #[test]
+    fn local_day_rolls_over_at_local_midnight_not_utc_midnight() {
+        let msg = 20_678 * 86_400_000 + 90 * 60_000;
+        assert_eq!(local_day(msg, Some(0)), 20_678);
+        assert_eq!(local_day(msg, Some(-18_000_000)), 20_677, "-5h makes it still the 12th locally");
+    }
+
+    #[test]
+    fn starts_new_date_true_when_no_earlier_message() {
+        assert!(starts_new_date(AUG13, None, Some(0)));
+    }
+
+    #[test]
+    fn starts_new_date_true_when_the_local_day_changes() {
+        let next_day = AUG13 + 86_400_000;
+        assert!(starts_new_date(next_day, Some(AUG13), Some(0)));
+    }
+
+    #[test]
+    fn starts_new_date_false_within_the_same_local_day() {
+        let later_same_day = AUG13 + 60_000;
+        assert!(!starts_new_date(later_same_day, Some(AUG13), Some(0)));
+    }
+
+    #[test]
+    fn starts_new_date_uses_local_day_across_an_offset_boundary() {
+        let utc_2330 = 20_678 * 86_400_000 + 23 * 3_600_000 + 30 * 60_000;
+        let utc_0030_next = utc_2330 + 3_600_000;
+        assert!(!starts_new_date(utc_0030_next, Some(utc_2330), Some(7_200_000)));
+        assert!(starts_new_date(utc_0030_next, Some(utc_2330), Some(0)));
+    }
+
+    fn draw_row(author: &str, ts: u64, text: &str) -> ThreadRow {
+        (author.to_string(), ts, None, text.to_string(), None)
+    }
+
+    const OWN_1: u64 = 1_788_797_400_000;
+    const HIS_2: u64 = 1_788_804_660_000;
+    const HIS_3: u64 = 1_788_804_720_000;
+    const OWN_4: u64 = 1_788_797_580_000;
+
+    #[test]
+    fn rows_in_draw_order_sorts_by_timestamp() {
+        let arrived = vec![
+            draw_row("Bob", HIS_2, "his-2"),
+            draw_row("Bob", HIS_3, "his-3"),
+            draw_row("You", OWN_1, "own-1"),
+            draw_row("You", OWN_4, "own-4"),
+        ];
+        let drawn: Vec<String> = rows_in_draw_order(arrived).into_iter().map(|r| r.3).collect();
+        assert_eq!(drawn, ["own-1", "own-4", "his-2", "his-3"]);
+    }
+
+    #[test]
+    fn rows_in_draw_order_leaves_equal_timestamps_in_arrival_order() {
+        let arrived = vec![draw_row("Bob", AUG13, "first"), draw_row("You", AUG13, "second")];
+        let drawn: Vec<String> = rows_in_draw_order(arrived).into_iter().map(|r| r.3).collect();
+        assert_eq!(drawn, ["first", "second"]);
+    }
+
+    #[test]
+    fn draw_order_gives_the_date_separator_to_the_earliest_row() {
+        let rows = rows_in_draw_order(vec![
+            draw_row("Bob", HIS_2, "his-2"),
+            draw_row("Bob", HIS_3, "his-3"),
+            draw_row("You", OWN_1, "own-1"),
+            draw_row("You", OWN_4, "own-4"),
+        ]);
+        let mut prev_ts = None;
+        let opens: Vec<bool> = rows
+            .iter()
+            .map(|r| {
+                let opened = starts_new_date(r.1, prev_ts, Some(0));
+                prev_ts = Some(r.1);
+                opened
+            })
+            .collect();
+        assert_eq!(opens, [true, false, false, false]);
+        assert_eq!(rows[0].1, OWN_1, "the separator anchors on the earliest row, at OWN_1 - 1");
+    }
+
+    #[test]
+    fn author_header_is_name_colon() {
+        let m = incoming_at("Alice", "hello", AUG13);
+        assert_eq!(author_header(&m, &test_store()), "Alice:");
+    }
+
+    #[test]
+    fn author_header_ends_with_the_maintainers_colon() {
+        let m = incoming_at("Alice", "hello", AUG13);
+        let header = author_header(&m, &test_store());
+        assert!(header.ends_with(':'), "header is {header:?}");
+    }
+
+    #[test]
+    fn header_time_uses_local_offset_when_known() {
+        let msg = 20_678 * 86_400_000 + 19 * 3_600_000 + 32 * 60_000;
+        assert_eq!(header_time(msg, msg, Some(-18_000_000)), "14:32");
+    }
+
+    #[test]
+    fn header_time_falls_back_to_utc_with_z_when_offset_unknown() {
+        assert_eq!(header_time(AUG13, AUG13, None), "14:32Z");
+    }
+
+    #[test]
+    fn header_time_is_24_hour() {
+        let day = 20_678 * 86_400_000;
+        let cases = [
+            (7 * 60_000, "00:07Z"),
+            (9 * 3_600_000 + 5 * 60_000, "09:05Z"),
+            (13 * 3_600_000, "13:00Z"),
+            (23 * 3_600_000 + 59 * 60_000, "23:59Z"),
+        ];
+        for (ms_of_day, want) in cases {
+            let out = header_time(day + ms_of_day, day + ms_of_day, Some(0));
+            assert_eq!(out, want);
+            assert!(!out.contains("AM") && !out.contains("PM"), "12-hour marker in {out:?}");
+        }
+    }
+
+    #[test]
+    fn header_time_adds_date_when_not_today() {
+        let now = 20_681 * 86_400_000;
+        assert_eq!(header_time(AUG13, now, Some(0)), "08-13 14:32Z");
+        assert_eq!(header_time(AUG13, now, None), "08-13 14:32Z");
+    }
+
+    #[test]
+    fn header_time_date_prefix_uses_local_day_not_utc_day() {
+        let msg = 20_678 * 86_400_000 + 90 * 60_000;
+        let now = 20_678 * 86_400_000 + 12 * 3_600_000;
+        assert_eq!(header_time(msg, now, Some(-18_000_000)), "08-12 20:30");
+    }
+
+    #[test]
+    fn local_offset_rounds_to_whole_minutes_including_negative() {
+        assert_eq!(local_offset_ms_from(-18_000_400, 0), Some(-18_000_000));
+        assert_eq!(local_offset_ms_from(-3_599_000, 0), Some(-3_600_000));
+        assert_eq!(local_offset_ms_from(29_999, 0), Some(0));
+        assert_eq!(local_offset_ms_from(30_000, 0), Some(60_000));
+    }
+
+    #[test]
+    fn local_offset_rejects_out_of_range() {
+        assert_eq!(local_offset_ms_from(15 * 3_600_000, 0), None);
+        assert_eq!(local_offset_ms_from(-15 * 3_600_000, 0), None);
+        assert_eq!(local_offset_ms_from(14 * 3_600_000, 0), Some(14 * 3_600_000));
+    }
+
+    #[test]
+    fn fit_bold_truncates_by_pixels_and_appends_ellipsis() {
+        let name = "w".repeat(40);
+        let suffix = AUTHOR_HEADER_SUFFIX;
+        let out = fit_bold(&name, suffix);
+        assert!(out.ends_with('\u{2026}'), "truncated name gains an ellipsis: {out:?}");
+        assert!(out.chars().count() < 40);
+        assert!(
+            bold_px(&out) + bold_px(suffix) <= HEADER_PX_BUDGET,
+            "fitted header overflows the pixel budget"
+        );
+    }
+
+    #[test]
+    fn fit_bold_leaves_a_short_name_untouched() {
+        assert_eq!(fit_bold("Alice", AUTHOR_HEADER_SUFFIX), "Alice");
+    }
+
+    #[test]
+    fn author_header_uses_author_display_chain() {
+        let m = incoming_at("caa0817c-396f-4f56-bb38-837eb29446a4", "x", AUG13);
+        let mut store = test_store();
+        store.set_peer_username(m.uuid, "swordfish99");
+        assert_eq!(author_header(&m, &store), "swordfish99:");
+    }
+
+    #[test]
+    fn sanitize_inbound_body_keeps_newline_and_drops_other_controls() {
+        assert_eq!(
+            sanitize_inbound_body("a\r\nb\tc\u{0011}\u{0012}\u{0013}\u{0014}d"),
+            "a\nbcd",
+            "\\r, \\t and the F1-F4 codes drop; \\n survives"
+        );
+    }
+
+    #[test]
+    fn sanitize_inbound_body_drops_icontray_glyphs() {
+        assert_eq!(sanitize_inbound_body("\u{2699}a\u{1F4AC}b\u{1F4DD}c\u{2753}"), "abc");
+    }
+
+    #[test]
+    fn sanitize_inbound_body_collapses_three_or_more_newlines_to_two() {
+        assert_eq!(sanitize_inbound_body("a\n\n\n\n\nb"), "a\n\nb");
+        assert_eq!(sanitize_inbound_body("a\n\nb"), "a\n\nb", "two newlines are legitimate");
+    }
+
+    #[test]
+    fn sanitize_inbound_body_truncates_at_the_post_text_limit() {
+        let long = "x".repeat(chat::POST_TEXT_MAX * 2);
+        let out = sanitize_inbound_body(&long);
+        assert!(out.len() <= INBOUND_BODY_MAX + '\u{2026}'.len_utf8());
+        assert!(out.ends_with('\u{2026}'));
+    }
+
+    const RAW_UUID: &str = "caa0817c-396f-4f56-bb38-837eb29446a4";
+
+    #[test]
+    fn hold_decision_holds_a_uuid_shaped_unresolved_incoming() {
+        assert!(hold_decision(false, RAW_UUID, false, false, false, 0));
+    }
+
+    #[test]
+    fn hold_decision_never_holds_outgoing() {
+        assert!(!hold_decision(true, "You", false, false, false, 0));
+        assert!(!hold_decision(true, RAW_UUID, false, false, false, 0));
+    }
+
+    #[test]
+    fn hold_decision_never_holds_a_named_sender() {
+        assert!(!hold_decision(false, "Alice", false, false, false, 0));
+    }
+
+    #[test]
+    fn hold_decision_never_holds_when_a_username_hint_exists() {
+        assert!(!hold_decision(false, RAW_UUID, true, false, false, 0));
+    }
+
+    #[test]
+    fn hold_decision_spends_one_hold_per_aci_per_boot() {
+        assert!(!hold_decision(false, RAW_UUID, false, true, false, 0));
+    }
+
+    #[test]
+    fn hold_decision_holds_a_later_message_for_an_already_held_thread() {
+        assert!(hold_decision(false, "Alice", true, true, true, HOLD_CAPACITY));
+    }
+
+    #[test]
+    fn hold_decision_stops_admitting_at_capacity() {
+        assert!(hold_decision(false, RAW_UUID, false, false, false, HOLD_CAPACITY - 1));
+        assert!(!hold_decision(false, RAW_UUID, false, false, false, HOLD_CAPACITY));
+    }
+
+    fn held_msg(aci: u128, thread: u128, ts: u64, deadline_ms: u64) -> Held {
+        Held {
+            m: InboundMessage {
+                aci: Uuid::from_u128(aci),
+                thread: Uuid::from_u128(thread),
+                group: false,
+                author_label: RAW_UUID.to_string(),
+                sender_name: None,
+                sender_phone: None,
+                group_title: None,
+                body: "held body".to_string(),
+                timestamp: ts,
+                outgoing: false,
+            },
+            aci: Uuid::from_u128(aci),
+            thread: Uuid::from_u128(thread),
+            arrived_ms: deadline_ms.saturating_sub(HOLD_MS),
+            deadline_ms,
+        }
+    }
+
+    fn drain(held: &mut VecDeque<Held>, cause: FlushCause, now_ms: u64) -> Vec<u64> {
+        let n = releasable_prefix(held, cause, now_ms);
+        (0..n).map(|_| held.pop_front().unwrap().m.timestamp).collect()
+    }
+
+    #[test]
+    fn flush_releases_the_prefix_only() {
+        let mut q = VecDeque::from([held_msg(1, 1, 10, 5_000), held_msg(2, 2, 20, 5_000)]);
+        assert_eq!(drain(&mut q, FlushCause::Resolved(Uuid::from_u128(2)), 100), Vec::<u64>::new());
+        assert_eq!(q.len(), 2);
+    }
+
+    #[test]
+    fn flush_releases_on_contact_resolved_for_that_aci() {
+        let mut q =
+            VecDeque::from([held_msg(1, 1, 10, 5_000), held_msg(1, 1, 20, 5_500), held_msg(2, 2, 30, 6_000)]);
+        assert_eq!(drain(&mut q, FlushCause::Resolved(Uuid::from_u128(1)), 100), vec![10, 20]);
+        assert_eq!(q.len(), 1, "the unresolved aci keeps waiting");
+    }
+
+    #[test]
+    fn flush_releases_on_deadline() {
+        let mut q = VecDeque::from([held_msg(1, 1, 10, 1_000), held_msg(2, 2, 20, 2_000)]);
+        assert_eq!(drain(&mut q, FlushCause::Deadline, 1_000), vec![10], "deadline is inclusive");
+        assert_eq!(drain(&mut q, FlushCause::Deadline, 2_500), vec![20]);
+        assert!(q.is_empty(), "a timed-out message is delivered, never dropped");
+    }
+
+    #[test]
+    fn flush_all_releases_everything_in_arrival_order() {
+        for cause in [FlushCause::Compose, FlushCause::Capacity, FlushCause::Terminal] {
+            let mut q = VecDeque::from([
+                held_msg(1, 1, 10, 5_000),
+                held_msg(2, 2, 20, 6_000),
+                held_msg(3, 1, 30, 7_000),
+            ]);
+            assert_eq!(drain(&mut q, cause, 0), vec![10, 20, 30], "cause {cause:?}");
+            assert!(q.is_empty());
+        }
+    }
+
+    #[test]
+    fn navigation_keypress_never_flushes_holds() {
+        for event in [
+            ChatEvent::Focus,
+            ChatEvent::F1,
+            ChatEvent::F2,
+            ChatEvent::F3,
+            ChatEvent::F4,
+            ChatEvent::Up,
+            ChatEvent::Down,
+            ChatEvent::Left,
+            ChatEvent::Right,
+            ChatEvent::Top,
+            ChatEvent::Bottom,
+        ] {
+            assert_eq!(
+                flush_cause_for_event(Some(event)),
+                None,
+                "a raw key event must never trigger a hold flush on its own"
+            );
+        }
+        assert_eq!(flush_cause_for_event(None), None);
+    }
+
+    #[test]
+    fn flush_is_idempotent() {
+        let mut q = VecDeque::from([held_msg(1, 1, 10, 1_000)]);
+        assert_eq!(drain(&mut q, FlushCause::Deadline, 1_500), vec![10]);
+        assert_eq!(
+            drain(&mut q, FlushCause::Deadline, 1_500),
+            Vec::<u64>::new(),
+            "a second flush delivers nothing twice"
+        );
+    }
+
+    #[test]
+    fn hard_cap_flushes_everything_in_order_then_delivers() {
+        let mut q: VecDeque<Held> =
+            (0..HOLD_HARD_CAP as u64).map(|i| held_msg(1, 1, i, 5_000 + i)).collect();
+        assert!(hold_decision(false, "Alice", false, false, true, q.len()));
+        let drained = drain(&mut q, FlushCause::Capacity, 0);
+        assert_eq!(drained, (0..HOLD_HARD_CAP as u64).collect::<Vec<_>>());
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn a_held_message_is_never_dropped() {
+        let mk = |i: u64| held_msg((i % 3) as u128, (i % 3) as u128, i, 1_000 + i * 10);
+        for scenario in 0..3 {
+            let mut q: VecDeque<Held> = (0..12).map(mk).collect();
+            let mut delivered: Vec<u64> = Vec::new();
+            match scenario {
+                0 => {
+                    delivered.extend(drain(&mut q, FlushCause::Resolved(Uuid::from_u128(0)), 0));
+                    delivered.extend(drain(&mut q, FlushCause::Deadline, 1_060));
+                    delivered.extend(drain(&mut q, FlushCause::Compose, 0));
+                }
+                1 => {
+                    delivered.extend(drain(&mut q, FlushCause::Deadline, 2_000));
+                    delivered.extend(drain(&mut q, FlushCause::Terminal, 0));
+                }
+                _ => {
+                    delivered.extend(drain(&mut q, FlushCause::Capacity, 0));
+                }
+            }
+            assert!(q.is_empty(), "scenario {scenario}: nothing left behind");
+            let mut sorted = delivered.clone();
+            sorted.sort_unstable();
+            assert_eq!(
+                sorted,
+                (0..12).collect::<Vec<u64>>(),
+                "scenario {scenario}: delivered multiset equals the input"
+            );
+            for t in 0..3u64 {
+                let per: Vec<u64> = delivered.iter().copied().filter(|i| i % 3 == t).collect();
+                let mut per_sorted = per.clone();
+                per_sorted.sort_unstable();
+                assert_eq!(per, per_sorted, "scenario {scenario}: thread {t} order preserved");
+            }
+        }
+    }
+
+    #[test]
+    fn author_display_passes_a_named_label_through() {
+        assert_eq!(author_display(&incoming_msg("Alice", "x"), &test_store()), "Alice");
+    }
+
+    #[test]
+    fn author_display_shortens_a_dashed_uuid_label() {
+        let m = incoming_msg("caa0817c-396f-4f56-bb38-837eb29446a4", "x");
+        assert_eq!(author_display(&m, &test_store()), "uuid:caa0817c");
+    }
+
+    #[test]
+    fn author_display_username_hint_fills_a_uuid_shaped_label() {
+        let m = incoming_msg("caa0817c-396f-4f56-bb38-837eb29446a4", "x");
+        let mut store = test_store();
+        store.set_peer_username(m.uuid, "swordfish99");
+        assert_eq!(author_display(&m, &store), "swordfish99");
+    }
+
+    #[test]
+    fn author_display_hint_does_not_override_a_real_name() {
+        let m = incoming_msg("Alice", "x");
+        let mut store = test_store();
+        store.set_peer_username(m.uuid, "swordfish99");
+        assert_eq!(author_display(&m, &store), "Alice");
+    }
+
+    #[test]
+    fn author_display_caps_the_label_at_24_chars() {
+        let long = "a".repeat(40);
+        let out = author_display(&incoming_msg(&long, "x"), &test_store());
+        assert_eq!(out.chars().count(), 24);
+        assert!(out.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn author_display_flattens_embedded_whitespace() {
+        let out = author_display(&incoming_msg("Alice\nB.\tCarter", "x"), &test_store());
+        assert_eq!(out, "Alice B. Carter");
+    }
+
+    #[test]
+    fn author_display_group_fallback_uses_the_authors_uuid_not_the_threads() {
+        let mut m = incoming_msg("fcfd84ca-5beb-4897-b756-ee695c1cac9f", "x");
+        m.group = true;
+        m.uuid = Uuid::new_v5(&Uuid::NAMESPACE_OID, b"group-master-key");
+        let out = author_display(&m, &test_store());
+        assert_eq!(out, "uuid:fcfd84ca");
+        let thread_short: String = m.uuid.simple().to_string().chars().take(8).collect();
+        assert_ne!(out, format!("uuid:{}", thread_short));
+    }
+
+    #[test]
+    fn overview_line2_outgoing_delivered_exact_layout() {
+        let d = summary(true, SendStatus::Delivered, "Ping heard, pong", 0);
+        let line2 = overview_line2(&d);
+        assert_eq!(
+            line2,
+            format!(
+                "  delivered\u{a0}Ping heard, pong{}{}",
+                "\u{a0}".repeat(5),
+                "\u{a0}".repeat(5)
+            )
+        );
+        assert_eq!(line2.chars().count(), 38);
+    }
+
+    #[test]
+    fn overview_line2_label_field_words_per_state() {
+        let cases = [
+            (SendStatus::Pending, "sending\u{a0}\u{a0}\u{a0}"),
+            (SendStatus::Sent, "sent\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}"),
+            (SendStatus::Delivered, "delivered\u{a0}"),
+            (SendStatus::Failed, "NOT SENT\u{a0}\u{a0}"),
+        ];
+        for (status, field) in cases {
+            let line2 = overview_line2(&summary(true, status, "x", 0));
+            let got: String = line2.chars().skip(2).take(10).collect();
+            assert_eq!(got, field);
+            assert_eq!(line2.chars().count(), 38);
+        }
+    }
+
+    #[test]
+    fn overview_line2_incoming_gets_ten_nbsp_and_the_badge() {
+        let d = summary(false, SendStatus::Sent, "Pong heard. send and receive work.", 1);
+        let line2 = overview_line2(&d);
+        let label_field: String = line2.chars().skip(2).take(10).collect();
+        assert_eq!(label_field, "\u{a0}".repeat(10));
+        assert!(line2.ends_with("\u{a0}\u{a0}(1)"), "badge right-aligned in 5: {line2:?}");
+        assert_eq!(line2.chars().count(), 38);
+    }
+
+    #[test]
+    fn overview_line2_outgoing_snippet_has_no_chevron_prefix() {
+        let d = summary(true, SendStatus::Delivered, "Ping heard, pong", 0);
+        let line2 = overview_line2(&d);
+        assert!(!line2.contains('>'), "chevron prefix survives: {line2:?}");
+        assert!(!line2.contains("vv"), "old glyph survives: {line2:?}");
+    }
+
+    #[test]
+    fn overview_row_lines_are_38_columns_nbsp_fused() {
+        let d = summary(true, SendStatus::Delivered, "Ping heard, pong", 0);
+        let row = overview_row(&d, 60_000);
+        let lines: Vec<&str> = row.split('\n').collect();
+        assert_eq!(lines.len(), 2);
+        for l in &lines {
+            assert_eq!(l.chars().count(), 38);
+            assert!(!l.contains(' '), "ordinary spaces collapse in the typesetter: {l:?}");
+        }
+    }
+
+    #[test]
+    fn status_base_linked_is_the_bare_app_title() {
+        assert_eq!(status_base_text(true, false, true), "sigchat");
+    }
+
+    #[test]
+    fn status_base_unlinked_after_a_negative_lookup() {
+        assert_eq!(status_base_text(false, false, false), "sigchat (unlinked)");
+    }
+
+    #[test]
+    fn status_base_linking_while_pending_or_fields_not_loaded() {
+        assert_eq!(status_base_text(false, true, false), "sigchat (linking...)");
+        assert_eq!(status_base_text(true, false, false), "sigchat (linking...)");
+    }
+
+    #[test]
+    fn status_base_linked_wins_over_a_lookup_still_in_flight() {
+        assert_eq!(status_base_text(true, true, true), "sigchat");
+    }
+
+    #[test]
+    fn compose_status_text_home_conversation_list_no_unread() {
+        assert_eq!(compose_status_text("sigchat", None, None, "", 0), "sigchat: conversation list");
+    }
+
+    #[test]
+    fn compose_status_text_home_conversation_list_with_unread_suffix() {
+        assert_eq!(compose_status_text("sigchat", None, None, "", 5), "sigchat: conversation list (5 unread)");
+    }
+
+    #[test]
+    fn compose_status_text_empty_hint_is_indistinguishable_from_no_hint() {
+        let with_no_hint = compose_status_text("sigchat", None, None, "", 0);
+        let with_empty_hint = compose_status_text("sigchat", None, None, "", 0);
+        assert_eq!(with_no_hint, with_empty_hint);
+        assert_eq!(with_no_hint, "sigchat: conversation list");
+    }
+
+    #[test]
+    fn compose_status_text_hint_appends_after_the_screen_label() {
+        assert_eq!(
+            compose_status_text("sigchat", None, None, "looking up username ...", 0),
+            "sigchat: conversation list  looking up username ...",
+        );
+    }
+
+    #[test]
+    fn compose_status_text_thread_names_the_peer_identity_when_known() {
+        assert_eq!(
+            compose_status_text("sigchat", Some("Alice"), Some("alice.478"), "", 0),
+            "sigchat: conversation with Alice (alice.478)"
+        );
+        assert_eq!(
+            compose_status_text("sigchat", Some("Alice"), Some("+15555550100"), "", 0),
+            "sigchat: conversation with Alice (+15555550100)"
+        );
+        assert_eq!(
+            compose_status_text("sigchat", Some("Alice"), Some("alice.478/+15555550100"), "", 0),
+            "sigchat: conversation with Alice (alice.478/+15555550100)"
+        );
+        assert_eq!(
+            compose_status_text("sigchat", Some("Alice"), None, "", 0),
+            "sigchat: conversation with Alice",
+            "neither known, so no empty parentheses"
+        );
+    }
+
+    fn compose_status_text_thread_says_conversation_with_the_peer() {
+        assert_eq!(compose_status_text("sigchat", Some("Alice"), None, "", 0), "sigchat: conversation with Alice");
+    }
+
+    #[test]
+    fn compose_status_text_thread_hint_trails_the_peer_label() {
+        assert_eq!(
+            compose_status_text("sigchat", Some("Alice"), None, "delivered = their device has it (final)", 0),
+            "sigchat: conversation with Alice  delivered = their device has it (final)",
+        );
+    }
+
+    #[test]
+    fn compose_status_text_thread_unread_suffix_trails_everything_else() {
+        assert_eq!(
+            compose_status_text("sigchat", Some("Alice"), None, "looking up username ...", 3),
+            "sigchat: conversation with Alice  looking up username ... (3 unread)",
+        );
+    }
+
+    #[test]
+    fn compose_status_text_carries_the_link_state_parenthetical_after_sigchat() {
+        assert_eq!(
+            compose_status_text("sigchat (unlinked)", None, None, "", 0),
+            "sigchat (unlinked): conversation list",
+        );
+        assert_eq!(
+            compose_status_text("sigchat (linking...)", Some("Alice"), None, "", 0),
+            "sigchat (linking...): conversation with Alice",
+        );
+    }
+
+    #[test]
+    fn compose_status_text_always_starts_with_sigchat() {
+        for base in [
+            status_base_text(true, false, true),
+            status_base_text(false, false, false),
+            status_base_text(false, true, false),
+        ] {
+            for peer in [None, Some("Alice")] {
+                for hint in ["", "looking up username ..."] {
+                    for unread in [0, 1, 7] {
+                        let status = compose_status_text(base, peer, None, hint, unread);
+                        assert!(
+                            status.starts_with("sigchat"),
+                            "status {status:?} (base={base:?} peer={peer:?} hint={hint:?} unread={unread}) does not start with sigchat"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overview_step_from_none_lands_on_newest_either_direction() {
+        assert_eq!(overview_step(None, -1, 2), 2);
+        assert_eq!(overview_step(None, 1, 2), 2);
+    }
+
+    #[test]
+    fn overview_step_walks_up_to_the_oldest_and_stops() {
+        let mut sel = Some(2);
+        for expect in [1, 0, 0, 0] {
+            sel = Some(overview_step(sel, -1, 2));
+            assert_eq!(sel, Some(expect));
+        }
+    }
+
+    #[test]
+    fn overview_step_walks_down_from_the_oldest_and_stops_at_newest() {
+        let mut sel = Some(0);
+        for expect in [1, 2, 2, 2] {
+            sel = Some(overview_step(sel, 1, 2));
+            assert_eq!(sel, Some(expect));
+        }
+    }
+
+    #[test]
+    fn overview_resolve_index_zero_is_the_oldest_conversation() {
+        let uuids = vec![Uuid::from_u128(1), Uuid::from_u128(2)];
+        assert_eq!(overview_resolve(&uuids, 0), Some(uuids[0]));
+    }
+
+    #[test]
+    fn overview_resolve_out_of_range_index_is_never_a_thread() {
+        let uuids = vec![Uuid::from_u128(1), Uuid::from_u128(2)];
+        assert_eq!(overview_resolve(&uuids, 2), None);
+    }
+
+    #[test]
+    fn overview_mapping_is_zero_based_end_to_end() {
+        let uuids = vec![Uuid::from_u128(10), Uuid::from_u128(20), Uuid::from_u128(30)];
+        let last = uuids.len() - 1;
+
+        let sel = overview_step(None, 1, last);
+        assert_eq!(overview_resolve(&uuids, sel), Some(uuids[2]));
+
+        let sel = overview_step(Some(sel), -1, last);
+        assert_eq!(overview_resolve(&uuids, sel), Some(uuids[1]));
+        let sel = overview_step(Some(sel), -1, last);
+        assert_eq!(overview_resolve(&uuids, sel), Some(uuids[0]));
+        let sel = overview_step(Some(sel), -1, last);
+        assert_eq!(overview_resolve(&uuids, sel), Some(uuids[0]));
+
+        let sel = overview_step(Some(sel), 1, last);
+        assert_eq!(overview_resolve(&uuids, sel), Some(uuids[1]));
+    }
+
+    #[test]
+    fn boot_pddb_line_mounted_shows_the_basis_name() {
+        let line = boot_pddb_line(true, ".System");
+        assert_eq!(line, "> pddb ................. .System");
+        assert_eq!(line.chars().count(), BOOT_RULE_COLS);
+    }
+
+    #[test]
+    fn boot_pddb_line_unmounted_says_not_mounted() {
+        let line = boot_pddb_line(false, ".System");
+        assert_eq!(line, "> pddb ............. not mounted");
+        assert_eq!(line.chars().count(), BOOT_RULE_COLS);
+    }
+
+    #[test]
+    fn boot_device_line_label_is_device_name() {
+        let line = boot_line("device name", "xous");
+        assert_eq!(line, "> device name ............. xous");
+        assert_eq!(line.chars().count(), BOOT_RULE_COLS);
+    }
+
+    #[test]
+    fn boot_account_line_unlinked_is_parenthesized() {
+        let line = boot_line("account", "(not linked)");
+        assert_eq!(line, "> account ......... (not linked)");
+        assert_eq!(line.chars().count(), BOOT_RULE_COLS);
+    }
+
+    #[test]
+    fn boot_account_line_linked_shows_the_number() {
+        let line = boot_line("account", "+15555550100");
+        assert_eq!(line, "> account ......... +15555550100");
+        assert_eq!(line.chars().count(), BOOT_RULE_COLS);
+    }
+
+    fn estimated_modal_lines(text: &str) -> usize {
+        text.lines()
+            .map(|line| {
+                let mut rows = 1;
+                let mut col = 0;
+                for word in line.split_whitespace() {
+                    let w = word.chars().count();
+                    if col == 0 {
+                        col = w;
+                    } else if col + 1 + w <= 30 {
+                        col += 1 + w;
+                    } else {
+                        rows += 1;
+                        col = w;
+                    }
+                }
+                rows
+            })
+            .sum()
+    }
+
+    const MODAL_LINE_BUDGET: usize = 17;
+
+    #[test]
+    fn every_modal_string_fits_its_modal() {
+        for (name, text) in [
+            ("SERVER_ADDRESS_TEXT", SERVER_ADDRESS_TEXT),
+            ("SWITCH_ACCOUNT_TEXT", SWITCH_ACCOUNT_TEXT),
+            ("STRANGER_DANGER_TEXT", STRANGER_DANGER_TEXT),
+            ("HELP_TIME_AND_MARKS", HELP_TIME_AND_MARKS),
+            ("MSGREQ_INSTRUCTION_BAR", MSGREQ_INSTRUCTION_BAR),
+            ("WIPE_CONFIRM_QUERY", WIPE_CONFIRM_QUERY),
+        ] {
+            let rows = estimated_modal_lines(text);
+            assert!(
+                rows <= MODAL_LINE_BUDGET,
+                "{} needs about {} rows, over the {} row budget: shorten it or split it across two modals rather than letting it clip",
+                name,
+                rows,
+                MODAL_LINE_BUDGET
+            );
+        }
+    }
+
+    #[test]
+    fn boot_subline_hangs_under_its_parent_and_keeps_the_column_rule() {
+        let parent = boot_line("signal status", "connected");
+        let child = boot_subline("address", SIGNAL_SERVICE_HOST);
+        assert_eq!(parent, "> signal status ...... connected");
+        assert_eq!(child, "    address .... chat.signal.org");
+        assert_eq!(parent.chars().count(), BOOT_RULE_COLS);
+        assert_eq!(child.chars().count(), BOOT_RULE_COLS, "values end in the same column");
+        assert!(child.starts_with("    ") && !child.starts_with("> "), "child carries no marker");
+    }
+
+    #[test]
+    fn boot_address_line_matches_the_configured_service_host() {
+        assert_eq!(SIGNAL_SERVICE_HOST, "chat.signal.org");
+        assert!(!SIGNAL_SERVICE_HOST.contains("://"), "host only, the scheme would break the rule");
+    }
+
+    #[test]
+    fn server_address_text_says_planned_not_available_and_names_the_reset() {
+        assert!(SERVER_ADDRESS_TEXT.contains("Not implemented yet"));
+        assert!(SERVER_ADDRESS_TEXT.contains("flatline"));
+        assert!(SERVER_ADDRESS_TEXT.contains("certificate"));
+        assert!(SERVER_ADDRESS_TEXT.contains("factory reset"));
+        assert!(SERVER_ADDRESS_TEXT.contains("delinked"));
+        assert!(
+            SERVER_ADDRESS_TEXT.lines().count() <= 4,
+            "let the modal wrap; hard breaks are what overflowed it"
+        );
+        assert!(
+            SERVER_ADDRESS_TEXT.chars().count() <= 420,
+            "too long for one modal, split it rather than clipping"
+        );
+    }
+
+    #[test]
+    fn account_menu_second_entry_is_the_server_address() {
+        let labels = account_menu_labels();
+        assert_eq!(labels[2], "Server address", "the Some(2) arm shows SERVER_ADDRESS_TEXT");
+    }
+
+    #[test]
+    fn boot_line_keeps_a_minimum_dot_leader_when_over_budget() {
+        let line = boot_line("account", "+491234567890123456789");
+        assert_eq!(line, "> account .. +491234567890123456789");
+    }
+
+    #[test]
+    fn should_mark_read_when_its_thread_is_the_one_open() {
+        let uuid = Uuid::from_u128(0xa11ce);
+        assert!(should_mark_read_on_deliver(&Screen::Thread { uuid }, uuid, false));
+    }
+
+    #[test]
+    fn should_not_mark_read_when_a_different_thread_is_open() {
+        let open = Uuid::from_u128(0xa11ce);
+        let delivered_to = Uuid::from_u128(0xb0b);
+        assert!(!should_mark_read_on_deliver(&Screen::Thread { uuid: open }, delivered_to, false));
+    }
+
+    #[test]
+    fn should_not_mark_read_when_the_open_thread_is_a_pending_request() {
+        let uuid = Uuid::from_u128(0xb0b);
+        assert!(!should_mark_read_on_deliver(&Screen::Thread { uuid }, uuid, true));
+    }
+
+    #[test]
+    fn should_not_mark_read_off_a_thread_screen() {
+        let uuid = Uuid::from_u128(0xa11ce);
+        for screen in [Screen::Home, Screen::Menu, Screen::Boot, Screen::Settings] {
+            assert!(!should_mark_read_on_deliver(&screen, uuid, false), "{screen:?} is not a thread");
+        }
+    }
+
+    fn regular_px(s: &str) -> usize {
+        s.chars()
+            .map(|c| {
+                let g = blitstr2::style_glyph(locales::LANG, c, &blitstr2::GlyphStyle::Regular);
+                g.wide as usize + g.kern as usize
+            })
+            .sum()
+    }
+
+    #[test]
+    fn instruction_bar_lines_fit_the_bubble_budget() {
+        for line in MSGREQ_INSTRUCTION_BAR.split('\n') {
+            assert!(
+                regular_px(line) <= HEADER_PX_BUDGET,
+                "instruction-bar line overflows the {} px budget at {} px: {:?}",
+                HEADER_PX_BUDGET,
+                regular_px(line),
+                line
+            );
+        }
+    }
+
+    #[test]
+    fn instruction_bar_exact_wording() {
+        assert_eq!(
+            MSGREQ_INSTRUCTION_BAR,
+            "New contact. Not yet in your contacts.\nRIGHT: accept  DOWN: delete  UP: info\nAccepting shares your name and profile\nphoto with this sender."
+        );
+        assert_eq!(MSGREQ_BAR_TS, u64::MAX, "the bar must sort after every real message");
+    }
+
+    fn pending_req(bodies: &[(&str, u64)]) -> crate::msgreq::PendingRequest {
+        crate::msgreq::PendingRequest {
+            msgs: bodies
+                .iter()
+                .map(|(b, ts)| PendingMsg {
+                    author_label: "caa0817c-396f-4f56-bb38-837eb29446a4".into(),
+                    body: b.to_string(),
+                    timestamp: *ts,
+                    group: false,
+                })
+                .collect(),
+            first_contact_ms: bodies.first().map(|(_, ts)| *ts).unwrap_or(0),
+            phone: None,
+            total_seen: bodies.len() as u32,
+        }
+    }
+
+    #[test]
+    fn request_overview_row_shape() {
+        let p = pending_req(&[("hey, meet at 6", 60_000), ("hello?", 120_000)]);
+        let row = request_overview_row("uuid:caa0817c", &p, 180_000);
+        let lines: Vec<&str> = row.split('\n').collect();
+        assert_eq!(lines.len(), 2);
+        for l in &lines {
+            assert_eq!(l.chars().count(), 38, "line {l:?}");
+            assert!(!l.contains(' '), "nbsp-fused: {l:?}");
+        }
+        assert!(lines[0].starts_with("?uuid:caa0817c"), "'?' flag, not '*': {:?}", lines[0]);
+        assert!(lines[0].ends_with("1m"), "recency from the LAST message: {:?}", lines[0]);
+        let label_field: String = lines[1].chars().skip(2).take(10).collect();
+        assert_eq!(label_field, "request\u{a0}\u{a0}\u{a0}");
+        assert!(lines[1].contains("hey,\u{a0}meet\u{a0}at\u{a0}6"), "first message is the snippet");
+        assert!(lines[1].ends_with("\u{a0}\u{a0}(2)"), "badge right-aligned in 5: {:?}", lines[1]);
+    }
+
+    #[test]
+    fn request_overview_row_cannot_be_mistaken_for_unread() {
+        let p = pending_req(&[("hi", 1_000)]);
+        let row = request_overview_row("Mallory", &p, 2_000);
+        assert!(!row.starts_with('*'), "request flag must differ from the unread flag");
+        assert!(row.starts_with('?'));
+    }
+
+    #[test]
+    fn request_display_name_prefers_resolved_label_then_hint_then_short_uuid() {
+        let uuid = Uuid::from_u128(0xcaa0_817c);
+        let store = test_store();
+        let p = pending_req(&[("x", 1)]);
+        assert_eq!(request_display_name(&store, uuid, &p), "uuid:caa0817c");
+        let mut store = test_store();
+        store.set_peer_username(uuid, "swordfish99");
+        assert_eq!(request_display_name(&store, uuid, &p), "swordfish99");
+        let mut named = pending_req(&[("x", 1)]);
+        named.msgs[0].author_label = "Mallory".into();
+        assert_eq!(request_display_name(&store, uuid, &named), "Mallory");
+        store.set_thread_title(uuid, "Party Planning");
+        assert_eq!(request_display_name(&store, uuid, &named), "Party Planning");
+    }
+
+    #[test]
+    fn msgreq_info_text_exact_format() {
+        assert_eq!(
+            msgreq_info_text(
+                "caa0817c-396f-4f56-bb38-837eb29446a4",
+                Some("+15550001111"),
+                Some("swordfish99"),
+                3,
+                "08-13 14:32",
+            ),
+            "Message request\n\nuuid/aci: caa0817c-396f-4f56-bb38-837eb29446a4\nphone: +15550001111\nusername: swordfish99\nmessages: 3\nfirst contact: 08-13 14:32"
+        );
+        assert_eq!(
+            msgreq_info_text("caa0817c-396f-4f56-bb38-837eb29446a4", None, None, 1, "14:32"),
+            "Message request\n\nuuid/aci: caa0817c-396f-4f56-bb38-837eb29446a4\nphone: (unknown)\nusername: (unknown)\nmessages: 1\nfirst contact: 14:32"
+        );
+    }
+
+    #[test]
+    fn delete_confirm_and_block_notice_wording() {
+        assert_eq!(
+            MSGREQ_DELETE_CONFIRM,
+            "This message request will be\ndeleted either way.\n\nAlso block this sender?"
+        );
+        assert_eq!(
+            MSGREQ_BLOCK_NOT_IMPLEMENTED,
+            "Blocking is not implemented yet.\nThe request was deleted, but the\nsender is not blocked and can\nsend a new request later."
+        );
+    }
+
+    #[test]
+    fn account_menu_labels_match_the_match_arms_order() {
+        let labels = account_menu_labels();
+        assert_eq!(
+            labels,
+            vec![
+                "Profile info",
+                "Link new account",
+                "Server address",
+                "Switch Account (Plausible Deniability)",
+                "Stranger danger",
+                "Wipe and quit",
+            ]
+        );
+    }
+
+    #[test]
+    fn account_menu_labels_has_exactly_six_entries() {
+        assert_eq!(account_menu_labels().len(), 6);
+    }
+
+    #[test]
+    fn switch_account_text_ends_in_todo() {
+        assert!(SWITCH_ACCOUNT_TEXT.contains("PDDB"));
+        assert!(SWITCH_ACCOUNT_TEXT.contains("plausible deniability"));
+        assert!(SWITCH_ACCOUNT_TEXT.ends_with("TODO."));
+    }
+
+    #[test]
+    fn stranger_danger_text_is_exact() {
+        assert_eq!(STRANGER_DANGER_TEXT, "This blocks all new account requests. TODO.");
+    }
+
+    #[test]
+    fn help_time_and_marks_explains_utc_and_checkmarks() {
+        assert!(HELP_TIME_AND_MARKS.contains("UTC"));
+        assert!(HELP_TIME_AND_MARKS.contains("17:20Z"));
+        assert!(HELP_TIME_AND_MARKS.contains("TODO"), "local timezone is still owed");
+        assert!(HELP_TIME_AND_MARKS.contains("Zulu"));
+        assert!(HELP_TIME_AND_MARKS.contains("One check"));
+        assert!(HELP_TIME_AND_MARKS.contains("Two checks"));
+        assert!(HELP_TIME_AND_MARKS.contains("not sent"));
+    }
+
+    #[test]
+    fn wipe_confirm_query_names_the_consequence() {
+        assert!(WIPE_CONFIRM_QUERY.contains("permanently deletes"));
+        assert!(WIPE_CONFIRM_QUERY.contains("cannot be undone"));
+    }
+
+    #[test]
+    fn is_sigchat_owned_dict_accepts_only_signal_and_sigchat_prefixes() {
+        for owned in [
+            "signal.state",
+            "signal.contacts",
+            "signal.threads.deadbeef",
+            "signal.protocol.aci.session",
+            "signal.request_state",
+            "sigchat.dialogue",
+            "sigchat.account",
+        ] {
+            assert!(is_sigchat_owned_dict(owned), "should own {owned:?}");
+        }
+        for foreign in ["vault.totp", "wifi.networks", "signals.other", ""] {
+            assert!(!is_sigchat_owned_dict(foreign), "should not own {foreign:?}");
+        }
+    }
+
+    #[test]
+    fn wipe_sweep_targets_selects_only_threads_and_sigchat_dicts() {
+        let all: Vec<String> = [
+            "signal.state",
+            "signal.contacts",
+            "signal.groups",
+            "signal.protocol.aci.session",
+            "signal.protocol.pni.sender_key",
+            "signal.request_state",
+            "signal.threads.aaaa",
+            "signal.threads.bbbb",
+            "sigchat.dialogue",
+            "sigchat.account",
+            "vault.totp",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let mut targets = wipe_sweep_targets(&all);
+        targets.sort();
+        assert_eq!(
+            targets,
+            vec!["sigchat.account", "sigchat.dialogue", "signal.threads.aaaa", "signal.threads.bbbb"]
+        );
+    }
+
+    #[test]
+    fn wipe_sweep_targets_excludes_dicts_the_cmd_logout_path_already_owns() {
+        let all: Vec<String> =
+            ["signal.state", "signal.request_state"].iter().map(|s| s.to_string()).collect();
+        assert!(wipe_sweep_targets(&all).is_empty());
+    }
+
+    #[test]
+    fn wipe_sweep_targets_is_empty_for_an_empty_store() {
+        assert!(wipe_sweep_targets(&[]).is_empty());
+    }
+
+    #[test]
+    fn help_time_and_marks_fits_its_modal() {
+        assert!(
+            estimated_modal_lines(HELP_TIME_AND_MARKS) <= MODAL_LINE_BUDGET,
+            "help modal would clip: {} rows",
+            estimated_modal_lines(HELP_TIME_AND_MARKS)
+        );
     }
 }

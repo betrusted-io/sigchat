@@ -12,18 +12,20 @@ use std::io::{Error, ErrorKind};
 use tls::Tls;
 use url::{Host, Url};
 
-/// PDDB Dict for sigchat keys
-const SIGCHAT_ACCOUNT: &str = "sigchat.account";
-const SIGCHAT_DIALOGUE: &str = "sigchat.dialogue";
+pub const SIGCHAT_ACCOUNT: &str = "sigchat.account";
+pub const SIGCHAT_DIALOGUE: &str = "sigchat.dialogue";
 
-const WIFI_TIMEOUT: u32 = 10; // seconds
+const WIFI_TIMEOUT: u32 = 10;
+
+fn no_first_yes_no_labels() -> [&'static str; 2] {
+    [t!("sigchat.no", locales::LANG), t!("sigchat.yes", locales::LANG)]
+}
 
 #[cfg(not(target_os = "xous"))]
 pub const HOSTED_MODE: bool = true;
 #[cfg(target_os = "xous")]
 pub const HOSTED_MODE: bool = false;
 
-//#[derive(Debug)]
 pub struct SigChat<'a> {
     chat: &'a Chat,
     manager: Option<Manager>,
@@ -47,16 +49,6 @@ impl<'a> SigChat<'a> {
         }
     }
 
-    /// Connect to the Signal servers
-    ///
-    /// The process first waits for an active WiFi connection, and then
-    /// initiates a Signal Account Manager with the Signal Account struct stored
-    /// in the pddb (or kicks off the Account setup process otherwise). The
-    /// Account Manager orchestrates the interaction with the Signal host server.
-    ///
-    /// # Returns
-    /// true on a successful connection to a Signal Account/Server
-    ///
     pub fn connect(&mut self) -> Result<bool, Error> {
         log::info!("Attempting connect to Signal server");
         if self.wifi() {
@@ -91,19 +83,6 @@ impl<'a> SigChat<'a> {
         }
     }
 
-    /// Setup a Signal Account via Registration or Linking,
-    /// or abort setup and read existing chat Dialogues in pddb
-    ///
-    /// The user can choose to:
-    /// 1. Link to an existing Signal Account
-    /// 2. Register a new Signal Account
-    /// 3. Abort account setup to read existing Signal Dialogues stored in the pddb
-    /// The online options involve nominating the Signal host server,
-    /// and probing the host for trusted tlls Certificate Authorities.
-    ///
-    /// # Returns
-    /// Account struct stored in pddb
-    ///
     fn account_setup(&mut self) -> Result<Account, Error> {
         log::info!("Attempting to setup a Signal Account");
         let service_environment = ServiceEnvironment::Staging;
@@ -162,12 +141,6 @@ impl<'a> SigChat<'a> {
         }
     }
 
-    /// Prompt for a host name from the user
-    ///
-    /// # Returns
-    ///
-    /// the host provided by the user
-    ///
     fn host_modal(&self) -> Host {
         let mut host = None;
         while host.is_none() {
@@ -200,14 +173,6 @@ impl<'a> SigChat<'a> {
         host.unwrap()
     }
 
-    /// Probe host for tls Certificate Authority chain of trust
-    ///
-    /// # Arguments
-    /// * `host` - the dns name or ip address of a Signal server
-    ///
-    /// # Returns
-    /// true if at least 1 Certificate Authority is trusted
-    ///
     fn probe_host(&self, url: &Url) -> bool {
         self.chat
             .set_status_text(t!("sigchat.status.probing", locales::LANG));
@@ -225,20 +190,6 @@ impl<'a> SigChat<'a> {
         }
     }
 
-    /// Link this device to an existing Signal Account
-    ///
-    /// Signal allows to link additional devices to your primary device (e.g. Signal-Android).
-    /// Note that currently Signal allows up to three linked devices per primary.
-    ///
-    /// The user must provide a name for the current device before the Link process
-    /// commences - culminating by presenting a qr-code to be scanned by the primary device.
-    ///
-    /// # Arguments
-    /// * `config` - Signal configuration - host server and Live/Staging environment
-    ///
-    /// # Returns
-    /// Account struct stored in pddb
-    ///
     pub fn account_link(&mut self, config: &Config) -> Result<Account, Error> {
         log::info!("Attempting to Link to an existing Signal Account");
         self.chat
@@ -260,6 +211,10 @@ impl<'a> SigChat<'a> {
                         self.chat.set_busy_state(false);
                         Ok(Account::read(SIGCHAT_ACCOUNT)?)
                     }
+                    _ => {
+                        self.chat.set_busy_state(false);
+                        Err(Error::new(ErrorKind::Other, "link did not complete"))
+                    }
                 }
             }
             Err(e) => {
@@ -278,15 +233,6 @@ impl<'a> SigChat<'a> {
         }
     }
 
-    /// Prompt a name from the user
-    ///
-    /// # Arguments
-    /// * `default_name` - A name suggested to the user
-    /// * `prompt` - A prompt to explain what is being requested
-    ///
-    /// # Returns
-    /// the name provided by the user
-    ///
     fn name_modal(&self, default_name: &str, prompt: &str) -> String {
         match self
             .modals
@@ -299,16 +245,6 @@ impl<'a> SigChat<'a> {
         }
     }
 
-    /// Register a new Signal Account with this as the primary device.
-    ///
-    /// A Signal Account requires a phone number to receive SMS or incoming calls for registration & validation.
-    /// The phone number must include the country calling code, i.e. the number must start with a "+" sign.
-    /// Warning: this will disable the authentication of your phone as a primary device.
-    ///
-    /// # Arguments
-    ///
-    /// * `config` - Signal configuration - host server and Live/Staging environment
-    ///
     pub fn account_register(&mut self, config: &Config) -> Result<Account, Error> {
         log::info!("Attempting to Register a new Signal Account");
         self.modals
@@ -332,11 +268,6 @@ impl<'a> SigChat<'a> {
         Err(Error::new(ErrorKind::Other, "not implmented"))
     }
 
-    /// Attempts to obtain a phone number from the user.
-    ///
-    /// A Signal Account requires a phone number to receive SMS or incoming calls for registration & validation.
-    /// The phone number must include the country calling code, i.e. the number must start with a "+" sign.
-    ///
     #[allow(dead_code)]
     fn number_modal(&mut self) -> Result<String, Error> {
         let mut builder = self
@@ -344,19 +275,143 @@ impl<'a> SigChat<'a> {
             .alert_builder(t!("sigchat.number.title", locales::LANG));
         let builder = builder.field(Some(t!("sigchat.number", locales::LANG).to_string()), None);
         match builder.build() {
-            Ok(payloads) => match payloads.content()[0].content.as_str() {
-                Ok(number) => {
-                    log::info!("registration phone number = {:?}", number);
-                    Ok(number.to_string())
-                }
-                Err(e) => Err(Error::new(ErrorKind::InvalidData, e)),
-            },
+            Ok(payloads) => {
+                let number = payloads.content()[0].content.to_string();
+                log::info!("registration phone number = {:?}", number);
+                Ok(number)
+            }
             Err(_) => Err(Error::from(ErrorKind::ConnectionRefused)),
         }
     }
 
     pub fn redraw(&self) {
         self.chat.redraw();
+    }
+
+    pub fn set_status_text(&self, msg: &str) {
+        self.chat.set_status_text(msg);
+    }
+
+    pub fn set_status_idle_text(&self, msg: &str) {
+        self.chat.set_status_idle_text(msg);
+    }
+
+    pub fn set_busy_state(&self, run: bool) {
+        self.chat.set_busy_state(run);
+    }
+
+    pub fn post_add(&self, author: &str, timestamp: u64, text: &str) {
+        self.chat
+            .post_add(author, timestamp, text, None)
+            .unwrap_or_else(|e| log::warn!("post_add failed: {e:?}"));
+    }
+
+    pub fn post_add_with_header(&self, author: &str, timestamp: u64, text: &str, header: Option<&str>) {
+        self.chat
+            .post_add_with_header(author, timestamp, text, header, None)
+            .unwrap_or_else(|e| log::warn!("post_add_with_header failed: {e:?}"));
+    }
+
+    pub fn post_add_full(
+        &self,
+        author: &str,
+        timestamp: u64,
+        text: &str,
+        header: Option<&str>,
+        footer: Option<&str>,
+        center: bool,
+    ) {
+        self.chat
+            .post_add_full(author, timestamp, text, header, footer, center, None)
+            .unwrap_or_else(|e| log::warn!("post_add_full failed: {e:?}"));
+    }
+
+    pub fn notify(&self, msg: &str) {
+        self.modals.show_notification(msg, None).unwrap_or_else(|e| log::warn!("notify failed: {e:?}"));
+    }
+
+    pub fn notify_qr(&self, msg: &str, qr: &str) {
+        self.modals.show_notification(msg, Some(qr)).unwrap_or_else(|e| log::warn!("notify_qr failed: {e:?}"));
+    }
+
+    pub fn confirm_yes_no(&self, query: &str) -> Option<bool> {
+        if let Err(e) =
+            self.modals.add_list(vec![t!("sigchat.yes", locales::LANG), t!("sigchat.no", locales::LANG)])
+        {
+            log::warn!("confirm_yes_no add_list failed: {e:?}");
+            return None;
+        }
+        match self.modals.get_radiobutton(query) {
+            Ok(response) => Some(response.as_str() == t!("sigchat.yes", locales::LANG)),
+            Err(e) => {
+                log::warn!("confirm_yes_no get_radiobutton failed: {e:?}");
+                None
+            }
+        }
+    }
+
+    pub fn confirm_no_first(&self, query: &str) -> Option<bool> {
+        let labels = no_first_yes_no_labels();
+        if let Err(e) = self.modals.add_list(labels.to_vec()) {
+            log::warn!("confirm_no_first add_list failed: {e:?}");
+            return None;
+        }
+        match self.modals.get_radiobutton(query) {
+            Ok(response) => Some(response.as_str() == t!("sigchat.yes", locales::LANG)),
+            Err(e) => {
+                log::warn!("confirm_no_first get_radiobutton failed: {e:?}");
+                None
+            }
+        }
+    }
+
+    pub fn quit(&self) {
+        let cid = self.chat.cid();
+        if let Err(e) =
+            xous::send_message(cid, xous::Message::new_scalar(chat::ChatOp::Quit as usize, 0, 0, 0, 0))
+        {
+            log::warn!("SigChat::quit send failed: {:?}", e);
+        }
+    }
+
+    pub fn radio(&self, title: &str, items: &[String]) -> Option<usize> {
+        for item in items {
+            if let Err(e) = self.modals.add_list_item(item) {
+                log::warn!("radio add_list_item failed: {e:?}");
+                return None;
+            }
+        }
+        if let Err(e) = self.modals.get_radiobutton(title) {
+            log::warn!("radio get_radiobutton failed: {e:?}");
+            return None;
+        }
+        self.modals.get_radio_index().ok()
+    }
+
+    pub fn device_name_modal(&self) -> String {
+        self.name_modal(DEFAULT_DEVICE_NAME, t!("sigchat.account.link.name", locales::LANG))
+    }
+
+    pub fn set_post_style(&self, style: chat::GlyphStyle, bubbles: bool) {
+        self.chat
+            .set_post_style(style, bubbles)
+            .unwrap_or_else(|e| log::warn!("set_post_style failed: {e:?}"));
+    }
+
+    pub fn author_right_align(&self, author: &str) {
+        self.chat
+            .author_flags_set(author, chat::EnumSet::only(chat::AuthorFlag::Right))
+            .unwrap_or_else(|e| log::warn!("set_author_flags failed: {e:?}"));
+    }
+
+    pub fn text_modal(&self, prompt: &str, default: Option<&str>) -> Option<String> {
+        match self.modals.alert_builder(prompt).field(default.map(|d| d.to_string()), None).build() {
+            Ok(text) => Some(text.content()[0].content.to_string()),
+            Err(e) => {
+                log::warn!("text_modal failed: {e:?}");
+                None
+            }
+        }
     }
 
     pub fn dialogue_set(&self, room_alias: Option<&str>) {
@@ -369,14 +424,6 @@ impl<'a> SigChat<'a> {
         self.chat.help();
     }
 
-    /// Returns true if wifi is connected
-    ///
-    /// If wifi is not connected then a modal offers to "Connect to wifi?"
-    /// and tries for 10 seconds before representing.
-    ///
-    /// # Returns
-    /// true when wifi is connected
-    ///
     pub fn wifi(&self) -> bool {
         if HOSTED_MODE {
             return true;
@@ -412,8 +459,6 @@ impl<'a> SigChat<'a> {
         false
     }
 
-    /// Returns true if "Connect to WiFi?" yes option is chosen
-    ///
     fn wifi_try_modal(&self) -> bool {
         self.modals.add_list_item("yes").expect("failed radio yes");
         self.modals.add_list_item("no").expect("failed radio no");
@@ -426,8 +471,18 @@ impl<'a> SigChat<'a> {
         }
     }
 
-    /// Returns true if "Yes" option is chosen
-    ///
+    pub fn link_error(&self) {
+        self.chat.set_busy_state(false);
+        self.modals
+            .show_notification(t!("sigchat.account.link.fail", locales::LANG), None)
+            .expect("notification failed");
+        if self.yes_no_modal(t!("sigchat.account.delete.confirm", locales::LANG)) {
+            Account::delete(SIGCHAT_ACCOUNT).unwrap_or_else(|e| {
+                log::warn!("failed to delete unregistered account from pddb: {e}")
+            });
+        }
+    }
+
     fn yes_no_modal(&self, query: &str) -> bool {
         self.modals
             .add_list(vec![t!("sigchat.yes", locales::LANG), t!("sigchat.no", locales::LANG)])
@@ -445,5 +500,22 @@ impl<'a> SigChat<'a> {
                 false
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_first_yes_no_labels_lists_no_before_yes() {
+        assert_eq!(no_first_yes_no_labels(), ["No", "Yes"]);
+    }
+
+    #[test]
+    fn no_first_yes_no_labels_are_not_the_yes_first_order() {
+        let no_first = no_first_yes_no_labels();
+        let yes_first = [t!("sigchat.yes", locales::LANG), t!("sigchat.no", locales::LANG)];
+        assert_ne!(no_first[0], yes_first[0]);
     }
 }

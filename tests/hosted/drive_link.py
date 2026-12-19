@@ -34,7 +34,6 @@ X11.XFlush.argtypes = [ctypes.c_void_p]
 X11.XSendEvent.restype = c_int
 X11.XSendEvent.argtypes = [ctypes.c_void_p, c_ulong, c_int, c_ulong, ctypes.c_void_p]
 
-
 class XEvent(ctypes.Union):
     class XKeyEvent(ctypes.Structure):
         _fields_ = [
@@ -45,7 +44,6 @@ class XEvent(ctypes.Union):
             ("state", c_uint), ("keycode", c_uint), ("same_screen", c_int),
         ]
     _fields_ = [("key", XKeyEvent), ("pad", ctypes.c_char * 192)]
-
 
 def press(dpy, win, root, kc, wait, label):
     ev = XEvent()
@@ -65,7 +63,6 @@ def press(dpy, win, root, kc, wait, label):
     print(f"  [{label}] kc={kc}, wait {wait}s")
     sys.stdout.flush()
     time.sleep(wait)
-
 
 def main():
     if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--press-enter"):
@@ -87,7 +84,6 @@ def main():
         press(dpy, win, root, kc_return, 0.2, "Enter (retry-accept)")
         return
 
-    # Step 1: launcher main menu → Apps → xas (Signal).
     print("=== launcher → Apps → xas ===")
     press(dpy, win, root, kc_home, 1.5, "Home → main menu")
     press(dpy, win, root, kc_down, 0.3, "Down → Apps")
@@ -95,20 +91,11 @@ def main():
     press(dpy, win, root, kc_down, 0.3, "Down → xas (only app bundled)")
     press(dpy, win, root, kc_home, 2.0, "Home → launch xas")
 
-    # Step 2: xas Menu → Link selected. This triggers start_link_flow,
-    # which opens the device-name TextEntry modal. The previous
-    # version of this script also sent an Enter to accept the modal
-    # default — racy: the modal hadn't always rendered yet when the
-    # Enter arrived, so the keypress fell on the still-active
-    # Screen::Menu and the modal stayed up indefinitely. The test
-    # wrapper now drives that Enter under a retry loop anchored on
-    # `worker: Cmd::LinkDevice received`, so we hand off here.
     print("=== xas Menu → Link ===")
     press(dpy, win, root, kc_return, 1.0, "Enter → Link selected")
 
     print("done — driver returns; wrapper accepts device-name modal "
           "via retry-Enter loop")
-
 
 if __name__ == "__main__":
     main()

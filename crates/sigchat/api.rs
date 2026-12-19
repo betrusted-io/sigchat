@@ -4,24 +4,21 @@ pub(crate) const DEFAULT_DEVICE_NAME: &str = "xous";
 
 #[derive(Debug, num_derive::FromPrimitive, num_derive::ToPrimitive)]
 pub enum SigchatOp {
-    /// chat ui event
     Event = 0,
-    /// menu item click
     Menu,
-    /// chat ui user post
     Post,
-    /// The worker-event forwarder thread woke us; drain the
-    /// pending-events deque.
     WorkerEvent,
-    /// chat ui keystroke
     Rawkeys,
-    /// exit the application
     Quit,
+    HoldExpired,
 }
 
 #[derive(Debug, num_derive::FromPrimitive, num_derive::ToPrimitive)]
 pub enum MenuOp {
     Noop,
+    Threads,
+    Link,
+    Help,
 }
 
 #[allow(dead_code)]

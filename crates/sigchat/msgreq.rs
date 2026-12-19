@@ -1,0 +1,502 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use presage_store_pddb::KvBackend;
+use uuid::Uuid;
+
+use crate::dialogue::{SendStatus, ThreadMessage};
+
+pub const DICT_REQUEST_STATE: &str = "signal.request_state";
+
+pub const PENDING_BUFFER_CAP: usize = crate::INBOX_CAPACITY;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestState {
+    Pending,
+    Accepted,
+    Rejected,
+}
+
+impl RequestState {
+    fn to_byte(self) -> &'static [u8] {
+        match self {
+            RequestState::Pending => b"P",
+            RequestState::Accepted => b"A",
+            RequestState::Rejected => b"R",
+        }
+    }
+
+    fn from_bytes(v: &[u8]) -> Option<Self> {
+        match v {
+            b"P" => Some(RequestState::Pending),
+            b"A" => Some(RequestState::Accepted),
+            b"R" => Some(RequestState::Rejected),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateOutcome {
+    Deliver,
+    DeliverNewlyAccepted,
+    GatePending,
+}
+
+pub fn gate_decision(state: Option<RequestState>, self_initiated: bool) -> GateOutcome {
+    match state {
+        Some(RequestState::Accepted) => GateOutcome::Deliver,
+        Some(RequestState::Pending) => GateOutcome::GatePending,
+        Some(RequestState::Rejected) | None => {
+            if self_initiated {
+                GateOutcome::DeliverNewlyAccepted
+            } else {
+                GateOutcome::GatePending
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingMsg {
+    pub author_label: String,
+    pub body: String,
+    pub timestamp: u64,
+    pub group: bool,
+}
+
+impl PendingMsg {
+    pub fn to_thread_message(&self, uuid: Uuid) -> ThreadMessage {
+        ThreadMessage {
+            uuid,
+            author_label: self.author_label.clone(),
+            body: self.body.clone(),
+            timestamp: self.timestamp,
+            outgoing: false,
+            status: SendStatus::Sent,
+            read: false,
+            group: self.group,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingRequest {
+    pub msgs: Vec<PendingMsg>,
+    pub first_contact_ms: u64,
+    pub phone: Option<String>,
+    pub total_seen: u32,
+}
+
+impl PendingRequest {
+    pub fn last_ts(&self) -> u64 {
+        self.msgs.last().map(|m| m.timestamp).unwrap_or(self.first_contact_ms)
+    }
+
+    pub fn is_group(&self) -> bool { self.msgs.iter().any(|m| m.group) }
+}
+
+pub struct RequestStore {
+    backend: Arc<dyn KvBackend>,
+    states: HashMap<Uuid, RequestState>,
+    pending: HashMap<Uuid, PendingRequest>,
+    loaded: bool,
+}
+
+impl RequestStore {
+    pub fn new(backend: Arc<dyn KvBackend>) -> Self {
+        Self { backend, states: HashMap::new(), pending: HashMap::new(), loaded: false }
+    }
+
+    fn ensure_loaded(&mut self) {
+        if self.loaded {
+            return;
+        }
+        let keys = match self.backend.list_keys(DICT_REQUEST_STATE) {
+            Ok(keys) => keys,
+            Err(e) => {
+                log::warn!("sigchat/msgreq: request_state list failed ({}); retrying later", e);
+                return;
+            }
+        };
+        for k in keys {
+            let uuid = match Uuid::parse_str(&k) {
+                Ok(u) => u,
+                Err(_) => {
+                    log::warn!("sigchat/msgreq: request_state key {:?} is not a uuid; ignored", k);
+                    continue;
+                }
+            };
+            match self.backend.get(DICT_REQUEST_STATE, &k) {
+                Ok(Some(v)) => match RequestState::from_bytes(&v) {
+                    Some(s) => {
+                        self.states.insert(uuid, s);
+                    }
+                    None => log::warn!(
+                        "sigchat/msgreq: request_state value for {} unrecognized; treated as absent",
+                        presage_store_pddb::log_id(&k)
+                    ),
+                },
+                Ok(None) => {}
+                Err(e) => {
+                    log::warn!("sigchat/msgreq: request_state read failed ({}); retrying later", e);
+                    return;
+                }
+            }
+        }
+        self.loaded = true;
+    }
+
+    fn persist(&mut self, uuid: Uuid, state: RequestState) {
+        self.states.insert(uuid, state);
+        let key = uuid.simple().to_string();
+        if let Err(e) = self.backend.put(DICT_REQUEST_STATE, &key, state.to_byte()) {
+            log::warn!(
+                "sigchat/msgreq: request_state persist failed for {} ({}); state is RAM-only this session",
+                presage_store_pddb::log_id(&key),
+                e
+            );
+        }
+    }
+
+    pub fn state(&mut self, uuid: Uuid) -> Option<RequestState> {
+        self.ensure_loaded();
+        self.states.get(&uuid).copied()
+    }
+
+    pub fn is_pending(&self, uuid: Uuid) -> bool {
+        matches!(self.states.get(&uuid), Some(RequestState::Pending))
+    }
+
+    pub fn note_exempt(&mut self, uuid: Uuid, cause: &str) -> bool {
+        self.ensure_loaded();
+        match self.states.get(&uuid) {
+            Some(RequestState::Accepted) | Some(RequestState::Pending) => false,
+            Some(RequestState::Rejected) | None => {
+                self.persist(uuid, RequestState::Accepted);
+                log::info!(
+                    "sigchat/msgreq: uuid={} state=accepted cause={}",
+                    presage_store_pddb::log_id(&uuid.to_string()),
+                    cause
+                );
+                true
+            }
+        }
+    }
+
+    pub fn buffer_pending(&mut self, uuid: Uuid, mut msg: PendingMsg, phone: Option<String>) {
+        self.ensure_loaded();
+        if crate::dialogue::looks_like_raw_uuid(&msg.author_label) {
+            if let Some(known) = self.pending.get(&uuid).and_then(|p| {
+                p.msgs
+                    .iter()
+                    .rev()
+                    .find(|m| !crate::dialogue::looks_like_raw_uuid(&m.author_label))
+                    .map(|m| m.author_label.clone())
+            }) {
+                msg.author_label = known;
+            }
+        }
+        if self.states.get(&uuid) != Some(&RequestState::Pending) {
+            self.persist(uuid, RequestState::Pending);
+        }
+        let entry = self.pending.entry(uuid).or_insert_with(|| PendingRequest {
+            msgs: Vec::new(),
+            first_contact_ms: msg.timestamp,
+            phone: None,
+            total_seen: 0,
+        });
+        if entry.phone.is_none() {
+            entry.phone = phone;
+        }
+        entry.total_seen = entry.total_seen.saturating_add(1);
+        if entry.msgs.len() >= PENDING_BUFFER_CAP {
+            entry.msgs.remove(0);
+        }
+        entry.msgs.push(msg);
+    }
+
+    pub fn accept(&mut self, uuid: Uuid) -> Vec<PendingMsg> {
+        self.ensure_loaded();
+        self.persist(uuid, RequestState::Accepted);
+        self.pending.remove(&uuid).map(|p| p.msgs).unwrap_or_default()
+    }
+
+    pub fn reject(&mut self, uuid: Uuid) {
+        self.ensure_loaded();
+        self.persist(uuid, RequestState::Rejected);
+        self.pending.remove(&uuid);
+    }
+
+    pub fn resolve_author_labels(&mut self, uuid: Uuid, name: &str) -> bool {
+        let Some(p) = self.pending.get_mut(&uuid) else { return false };
+        let mut touched = false;
+        for m in p.msgs.iter_mut() {
+            if crate::dialogue::looks_like_raw_uuid(&m.author_label) {
+                m.author_label = name.to_string();
+                touched = true;
+            }
+        }
+        touched
+    }
+
+    pub fn pending(&self, uuid: Uuid) -> Option<&PendingRequest> { self.pending.get(&uuid) }
+
+    pub fn pending_threads(&self) -> impl Iterator<Item = (Uuid, &PendingRequest)> {
+        self.pending.iter().map(|(u, p)| (*u, p))
+    }
+
+    pub fn wipe(&mut self) {
+        self.states.clear();
+        self.pending.clear();
+        if let Err(e) = self.backend.delete_dict(DICT_REQUEST_STATE) {
+            log::warn!("sigchat/msgreq: request_state wipe failed ({})", e);
+        }
+        self.loaded = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use presage_store_pddb::MockBackend;
+
+    fn uuid_a() -> Uuid { Uuid::from_u128(0x0123_4567_89ab_cdef_0011_2233_4455_6677) }
+    fn uuid_b() -> Uuid { Uuid::from_u128(0xf0f0_f0f0_f0f0_f0f0_f0f0_f0f0_f0f0_f0f0) }
+
+    fn msg(body: &str, ts: u64) -> PendingMsg {
+        PendingMsg { author_label: "Mallory".into(), body: body.into(), timestamp: ts, group: false }
+    }
+
+    fn store_over(backend: &Arc<MockBackend>) -> RequestStore {
+        RequestStore::new(backend.clone())
+    }
+
+    fn fresh() -> RequestStore { store_over(&Arc::new(MockBackend::new())) }
+
+    #[test]
+    fn resolve_author_labels_renames_uuid_shaped_labels_only() {
+        let mut r = fresh();
+        let raw = uuid_a().to_string();
+        let mut m1 = msg("first", 100);
+        m1.author_label = raw.clone();
+        let m2 = msg("second", 200);
+        r.buffer_pending(uuid_a(), m1, None);
+        r.buffer_pending(uuid_a(), m2, None);
+        assert!(r.resolve_author_labels(uuid_a(), "Alice"), "a uuid label was renamed");
+        let labels: Vec<_> =
+            r.pending(uuid_a()).unwrap().msgs.iter().map(|m| m.author_label.clone()).collect();
+        assert_eq!(labels, vec!["Alice", "Mallory"], "a real name is never overwritten");
+    }
+
+    #[test]
+    fn a_later_buffered_message_adopts_the_resolved_name() {
+        let mut r = fresh();
+        let raw = uuid_a().to_string();
+        let mut m1 = msg("first", 100);
+        m1.author_label = raw.clone();
+        r.buffer_pending(uuid_a(), m1, None);
+        r.resolve_author_labels(uuid_a(), "Alice");
+        let mut m2 = msg("second", 200);
+        m2.author_label = raw;
+        r.buffer_pending(uuid_a(), m2, None);
+        let labels: Vec<_> =
+            r.pending(uuid_a()).unwrap().msgs.iter().map(|m| m.author_label.clone()).collect();
+        assert_eq!(labels, vec!["Alice", "Alice"]);
+    }
+
+    #[test]
+    fn resolve_author_labels_reports_no_change_when_nothing_matches() {
+        let mut r = fresh();
+        r.buffer_pending(uuid_a(), msg("hi", 100), None);
+        assert!(!r.resolve_author_labels(uuid_a(), "Alice"), "no uuid-shaped label to rename");
+        assert!(!r.resolve_author_labels(uuid_b(), "Bob"), "unknown thread");
+    }
+
+    #[test]
+    fn a_renamed_request_carries_the_name_into_the_store_on_accept() {
+        let mut r = fresh();
+        let mut m = msg("hi", 100);
+        m.author_label = uuid_a().to_string();
+        r.buffer_pending(uuid_a(), m, None);
+        r.resolve_author_labels(uuid_a(), "Alice");
+        let drained = r.accept(uuid_a());
+        assert_eq!(drained[0].author_label, "Alice");
+    }
+
+    #[test]
+    fn gate_accepted_delivers() {
+        assert_eq!(gate_decision(Some(RequestState::Accepted), false), GateOutcome::Deliver);
+        assert_eq!(gate_decision(Some(RequestState::Accepted), true), GateOutcome::Deliver);
+    }
+
+    #[test]
+    fn gate_first_contact_goes_pending() {
+        assert_eq!(gate_decision(None, false), GateOutcome::GatePending);
+    }
+
+    #[test]
+    fn gate_self_initiated_exemption_skips_the_gate() {
+        assert_eq!(gate_decision(None, true), GateOutcome::DeliverNewlyAccepted);
+    }
+
+    #[test]
+    fn gate_pending_stays_pending_and_buffers() {
+        assert_eq!(gate_decision(Some(RequestState::Pending), false), GateOutcome::GatePending);
+        assert_eq!(gate_decision(Some(RequestState::Pending), true), GateOutcome::GatePending);
+    }
+
+    #[test]
+    fn gate_rejected_sender_returning_is_a_fresh_request() {
+        assert_eq!(gate_decision(Some(RequestState::Rejected), false), GateOutcome::GatePending);
+    }
+
+    #[test]
+    fn gate_rejected_thread_the_user_then_initiates_is_accepted() {
+        assert_eq!(gate_decision(Some(RequestState::Rejected), true), GateOutcome::DeliverNewlyAccepted);
+    }
+
+    #[test]
+    fn buffer_pending_records_pending_and_buffers_the_message() {
+        let mut s = fresh();
+        s.buffer_pending(uuid_a(), msg("hi", 100), None);
+        assert_eq!(s.state(uuid_a()), Some(RequestState::Pending));
+        assert!(s.is_pending(uuid_a()));
+        let p = s.pending(uuid_a()).unwrap();
+        assert_eq!(p.msgs.len(), 1);
+        assert_eq!(p.first_contact_ms, 100);
+        assert_eq!(p.total_seen, 1);
+        assert_eq!(p.last_ts(), 100);
+    }
+
+    #[test]
+    fn accept_persists_and_drains_in_arrival_order() {
+        let mut s = fresh();
+        s.buffer_pending(uuid_a(), msg("one", 100), None);
+        s.buffer_pending(uuid_a(), msg("two", 200), None);
+        let drained = s.accept(uuid_a());
+        assert_eq!(drained.iter().map(|m| m.timestamp).collect::<Vec<_>>(), vec![100, 200]);
+        assert_eq!(s.state(uuid_a()), Some(RequestState::Accepted));
+        assert!(!s.is_pending(uuid_a()));
+        assert!(s.pending(uuid_a()).is_none(), "buffer drained");
+        assert!(s.accept(uuid_a()).is_empty(), "second accept drains nothing");
+        assert_eq!(gate_decision(s.state(uuid_a()), false), GateOutcome::Deliver);
+    }
+
+    #[test]
+    fn reject_persists_drops_the_buffer_and_the_next_message_starts_fresh() {
+        let mut s = fresh();
+        s.buffer_pending(uuid_a(), msg("spam", 100), None);
+        s.reject(uuid_a());
+        assert_eq!(s.state(uuid_a()), Some(RequestState::Rejected));
+        assert!(s.pending(uuid_a()).is_none(), "buffer dropped, overview row gone");
+        assert_eq!(gate_decision(s.state(uuid_a()), false), GateOutcome::GatePending);
+        s.buffer_pending(uuid_a(), msg("hello again", 300), None);
+        assert_eq!(s.state(uuid_a()), Some(RequestState::Pending));
+        assert_eq!(s.pending(uuid_a()).unwrap().first_contact_ms, 300);
+    }
+
+    #[test]
+    fn buffer_caps_and_total_seen_stays_honest() {
+        let mut s = fresh();
+        for i in 0..(PENDING_BUFFER_CAP as u64 + 2) {
+            s.buffer_pending(uuid_a(), msg(&format!("m{}", i), 100 + i), None);
+        }
+        let p = s.pending(uuid_a()).unwrap();
+        assert_eq!(p.msgs.len(), PENDING_BUFFER_CAP);
+        assert_eq!(p.msgs[0].body, "m2", "oldest evicted first");
+        assert_eq!(p.total_seen, PENDING_BUFFER_CAP as u32 + 2);
+        assert_eq!(p.first_contact_ms, 100, "first-contact time survives eviction");
+    }
+
+    #[test]
+    fn first_phone_seen_is_kept() {
+        let mut s = fresh();
+        s.buffer_pending(uuid_a(), msg("a", 1), None);
+        s.buffer_pending(uuid_a(), msg("b", 2), Some("+15550001111".into()));
+        s.buffer_pending(uuid_a(), msg("c", 3), Some("+15559999999".into()));
+        assert_eq!(s.pending(uuid_a()).unwrap().phone.as_deref(), Some("+15550001111"));
+    }
+
+    #[test]
+    fn note_exempt_accepts_fresh_and_rejected_but_never_pending() {
+        let mut s = fresh();
+        assert!(s.note_exempt(uuid_a(), "test"), "no state: accepted");
+        assert_eq!(s.state(uuid_a()), Some(RequestState::Accepted));
+        assert!(!s.note_exempt(uuid_a(), "test"), "already accepted: no-op");
+        s.reject(uuid_b());
+        assert!(s.note_exempt(uuid_b(), "test"), "rejected + user initiates: accepted");
+        let mut s2 = fresh();
+        s2.buffer_pending(uuid_a(), msg("hi", 1), None);
+        assert!(!s2.note_exempt(uuid_a(), "test"), "a surfaced request is never auto-accepted");
+        assert_eq!(s2.state(uuid_a()), Some(RequestState::Pending));
+    }
+
+    #[test]
+    fn group_flag_surfaces_on_the_request() {
+        let mut s = fresh();
+        let mut m = msg("party?", 1);
+        m.group = true;
+        s.buffer_pending(uuid_a(), m, None);
+        assert!(s.pending(uuid_a()).unwrap().is_group());
+        s.buffer_pending(uuid_b(), msg("dm", 2), None);
+        assert!(!s.pending(uuid_b()).unwrap().is_group());
+    }
+
+    #[test]
+    fn states_round_trip_across_reinstantiation() {
+        let backend = Arc::new(MockBackend::new());
+        let mut a = store_over(&backend);
+        a.buffer_pending(uuid_a(), msg("hi", 100), None);
+        a.accept(uuid_a());
+        a.buffer_pending(uuid_b(), msg("spam", 200), None);
+        let mut b = store_over(&backend);
+        assert_eq!(b.state(uuid_a()), Some(RequestState::Accepted));
+        assert_eq!(b.state(uuid_b()), Some(RequestState::Pending));
+        assert!(b.pending(uuid_b()).is_none(), "preview buffer is RAM-only (decision 8)");
+        assert_eq!(gate_decision(b.state(uuid_a()), false), GateOutcome::Deliver);
+        assert_eq!(gate_decision(b.state(uuid_b()), false), GateOutcome::GatePending);
+    }
+
+    #[test]
+    fn rejected_round_trips_too() {
+        let backend = Arc::new(MockBackend::new());
+        let mut a = store_over(&backend);
+        a.buffer_pending(uuid_a(), msg("x", 1), None);
+        a.reject(uuid_a());
+        let mut b = store_over(&backend);
+        assert_eq!(b.state(uuid_a()), Some(RequestState::Rejected));
+    }
+
+    #[test]
+    fn dict_key_is_the_simple_uuid_form() {
+        let backend = Arc::new(MockBackend::new());
+        let mut s = store_over(&backend);
+        s.note_exempt(uuid_a(), "test");
+        let keys = backend.list_keys(DICT_REQUEST_STATE).unwrap();
+        assert_eq!(keys, vec![uuid_a().simple().to_string()]);
+        assert_eq!(backend.get(DICT_REQUEST_STATE, &keys[0]).unwrap().unwrap(), b"A".to_vec());
+    }
+
+    #[test]
+    fn unrecognized_state_byte_reads_as_absent() {
+        let backend = Arc::new(MockBackend::new());
+        backend.put(DICT_REQUEST_STATE, &uuid_a().simple().to_string(), b"X").unwrap();
+        let mut s = store_over(&backend);
+        assert_eq!(s.state(uuid_a()), None, "junk value never blocks or accepts anyone");
+    }
+
+    #[test]
+    fn wipe_clears_ram_and_dict() {
+        let backend = Arc::new(MockBackend::new());
+        let mut a = store_over(&backend);
+        a.buffer_pending(uuid_a(), msg("hi", 1), None);
+        a.accept(uuid_b());
+        a.wipe();
+        assert_eq!(a.state(uuid_a()), None);
+        assert!(a.pending(uuid_a()).is_none());
+        let mut b = store_over(&backend);
+        assert_eq!(b.state(uuid_a()), None);
+        assert_eq!(b.state(uuid_b()), None);
+    }
+}

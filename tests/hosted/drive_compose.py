@@ -7,23 +7,7 @@ running test scripts.
 
 Usage:
   drive_compose.py <window-id>          # press Enter once
-                                        # (dismiss QR modal, or open
-                                        # the Thread for the focused
-                                        # contact row, or commit a
-                                        # transient modal)
   drive_compose.py <window-id> <body>   # type body, press Enter (send)
-                                        # — assumes Screen::Thread is
-                                        # already open. Caller must
-                                        # have pressed Enter on
-                                        # Screen::Home first if this
-                                        # is the first compose.
-                                        # Subsequent composes on the
-                                        # same Thread stay on Thread
-                                        # after send (gam_app:1200
-                                        # only backs out when the
-                                        # compose buffer is empty), so
-                                        # repeated invocations don't
-                                        # need a re-open.
 """
 
 import ctypes
@@ -45,7 +29,6 @@ X11.XFlush.argtypes = [ctypes.c_void_p]
 X11.XSendEvent.restype = c_int
 X11.XSendEvent.argtypes = [ctypes.c_void_p, c_ulong, c_int, c_ulong, ctypes.c_void_p]
 
-
 class XEvent(ctypes.Union):
     class XKeyEvent(ctypes.Structure):
         _fields_ = [
@@ -56,7 +39,6 @@ class XEvent(ctypes.Union):
             ("state", c_uint), ("keycode", c_uint), ("same_screen", c_int),
         ]
     _fields_ = [("key", XKeyEvent), ("pad", ctypes.c_char * 192)]
-
 
 def press(dpy, win, root, kc, wait):
     ev = XEvent()
@@ -75,10 +57,8 @@ def press(dpy, win, root, kc, wait):
     X11.XFlush(dpy)
     time.sleep(wait)
 
-
 def keycode(dpy, keysym):
     return X11.XKeysymToKeycode(dpy, ctypes.c_ulong(keysym))
-
 
 def main():
     if len(sys.argv) not in (2, 3):
@@ -96,25 +76,14 @@ def main():
     kc_return = keycode(dpy, 0xFF0D)
 
     if body is None:
-        # Single Enter — dismiss QR modal, or open Thread for the
-        # currently-focused contact row.
         press(dpy, win, root, kc_return, 0.5)
         return
 
-    # Type the body into the open Thread's compose buffer. Map each
-    # ASCII char to its keysym (printable ASCII keysyms equal their
-    # ASCII codes per X11.h).
     for ch in body:
         kc = keycode(dpy, ord(ch))
         press(dpy, win, root, kc, 0.08)
 
-    # Enter to send. Thread Enter with a non-empty buffer triggers
-    # Cmd::SendMessage; with an empty buffer it backs out to Home.
-    # That's why we never lead with an Enter here — leading-Enter
-    # on an already-open Thread would empty-back-out before the
-    # body lands.
     press(dpy, win, root, kc_return, 1.0)
-
 
 if __name__ == "__main__":
     main()

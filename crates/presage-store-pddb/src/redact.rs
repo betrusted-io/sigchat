@@ -1,32 +1,12 @@
-//! Log-redaction helpers for account identifiers.
-//!
-//! Per-receive/send log lines used to emit full ACI UUIDs, e164
-//! phone numbers, and contact labels — one boot's UART capture
-//! reconstructed the contact graph. Call [`log_id`] at the emit
-//! site: default builds get the redacted form from [`redact_id`];
-//! the default-off `verbose-pii` feature restores full identifiers
-//! for ops triage.
-
-/// Redact an identifier to its last four characters (`..abcd`).
-///
-/// Four trailing characters are enough to correlate lines within
-/// one capture (retries, receipt matching) without reconstructing
-/// the contact graph from a UART log. Strings of four characters
-/// or fewer pass through unchanged — at that length there is no
-/// identifier left to protect (e.g. the `"all"` prekey-bundle key).
 pub fn redact_id(s: &str) -> String {
     const KEEP: usize = 4;
     let n = s.chars().count();
     if n <= KEEP { s.to_string() } else { format!("..{}", s.chars().skip(n - KEEP).collect::<String>()) }
 }
 
-/// An identifier as it should appear in a log line: full under
-/// `verbose-pii`, redacted otherwise.
 #[cfg(feature = "verbose-pii")]
 pub fn log_id(s: &str) -> String { s.to_string() }
 
-/// An identifier as it should appear in a log line: full under
-/// `verbose-pii`, redacted otherwise.
 #[cfg(not(feature = "verbose-pii"))]
 pub fn log_id(s: &str) -> String { redact_id(s) }
 

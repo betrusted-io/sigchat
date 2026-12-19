@@ -35,10 +35,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# ---------------------------------------------------------------- config
-
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_XOUS_CORE = REPO_ROOT / "xous-core"
+DEFAULT_XOUS_CORE = REPO_ROOT.parent / "xous-core"
 DEFAULT_XAS_BIN = REPO_ROOT / "target/release/xas"
 
 BOOT_TIMEOUT = int(os.environ.get("BOOT_TIMEOUT", 180))
@@ -48,7 +46,6 @@ SEND_PROMPT_TIMEOUT = int(os.environ.get("XAS_SEND_PROMPT_TIMEOUT", 300))
 WIPE_PDDB = os.environ.get("WIPE_PDDB", "1") == "1"
 KEEP_LOGS = os.environ.get("KEEP_LOGS", "0") == "1"
 
-# Kernel log patterns we anchor on.
 RE_BOOT = re.compile(r"starting main loop")
 RE_LINK_DEVICE_RECEIVED = re.compile(r"worker: Cmd::LinkDevice received")
 RE_LINK_URL = re.compile(r"sgnl://linkdevice\?[^\s\"]+")
@@ -59,10 +56,7 @@ RE_HANDLE_SEND = re.compile(r"worker/send: handle_send entered")
 RE_SEND_COMPLETE = re.compile(r"worker/send: SendComplete")
 RE_PIPELINE_MS = re.compile(r"pipeline_ms=(\d+)")
 
-# Close-code patterns (for the summary census).
 RE_CLOSE = re.compile(r"websocket closed code=(\d+)")
-
-# ---------------------------------------------------------------- state
 
 @dataclass
 class Config:
@@ -88,8 +82,6 @@ class State:
     summary: list[StepResult] = field(default_factory=list)
     kernel_proc: subprocess.Popen | None = None
     win_id: int | None = None
-
-# ---------------------------------------------------------------- helpers
 
 def die(code: int, msg: str) -> "_NoReturn":
     print(f"FAIL: {msg}", file=sys.stderr)
@@ -130,11 +122,6 @@ def append_log(path: Path, content: str) -> None:
 
 def now_ms() -> int:
     return int(time.time() * 1000)
-
-# ---------------------------------------------------------------- X11
-
-# XSendEvent path — same shape as tests/hosted/drive_link.py. xdotool
-# is unreliable under SSH X11 forwarding; ctypes works.
 
 class _XKeyEvent(ctypes.Structure):
     _fields_ = [
@@ -178,7 +165,6 @@ def _x11() -> tuple[ctypes.CDLL, int]:
         _DPY = d
     return _X11, _DPY
 
-# KeySym constants.
 _KS_HOME = 0xFF50
 _KS_DOWN = 0xFF54
 _KS_RETURN = 0xFF0D
@@ -219,8 +205,6 @@ def find_precursor_window(timeout_s: int = 30) -> int | None:
                 return ids[0]
         time.sleep(0.5)
     return None
-
-# ---------------------------------------------------------------- log polling
 
 def wait_for_pattern(
     log: Path,
@@ -270,8 +254,6 @@ def grep_n(log: Path, pattern: re.Pattern, start_line: int = 0) -> list[str]:
     lines = log.read_text(errors="replace").splitlines()[start_line:]
     return [line for line in lines if pattern.search(line)]
 
-# ---------------------------------------------------------------- signal-cli
-
 def signal_cli(account: str, *args: str, log: Path | None = None) -> subprocess.CompletedProcess:
     """signal-cli subprocess wrapper. Logs to $log if given. Account
     is passed via -a; never echo to stdout to avoid leaking numbers."""
@@ -291,11 +273,7 @@ def remove_all_linked_devices(account: str, log: Path) -> int:
     the number of devices removed."""
     cp = signal_cli(account, "listDevices", log=log)
     if cp.returncode != 0:
-        # Caller treats this as setup failure.
         return -1
-    # Parse "Device N:" / "Device N (this device):" lines. Skip the
-    # one tagged "(this device)" — that's signal-cli's own primary
-    # slot; removing it would unregister the account.
     removed = 0
     for m in re.finditer(r"^- Device (\d+)(.*)$", cp.stdout, re.M):
         dev_id, tail = int(m.group(1)), m.group(2)
@@ -323,13 +301,8 @@ def clear_peer_session_db(peer_account: str, target_account: str, log: Path) -> 
     re-run CDSI and populate a fresh identity."""
     cp = signal_cli(peer_account, "removeContact", "--forget", target_account, log=log)
     if cp.returncode != 0:
-        # Non-fatal: an "unknown contact" error here is fine (means
-        # nothing to clear). Anything else, just warn — the test
-        # still has a chance of passing if no stale state existed.
         print(f"  warning: removeContact --forget returned {cp.returncode}",
               file=sys.stderr)
-
-# ---------------------------------------------------------------- kernel
 
 def start_kernel(cfg: Config, env_overrides: dict[str, str] | None = None) -> subprocess.Popen:
     """Launch `cargo xtask run xas:...` writing combined stdout+stderr
@@ -357,7 +330,6 @@ def kill_kernel(proc: subprocess.Popen | None) -> None:
         os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
         pass
-    # Belt + suspenders: pkill anything the cargo invocation forked.
     for pat in ("xous-core/target/release/xous-kernel",
                 "target/debug/xtask run"):
         subprocess.run(["pkill", "-f", pat], capture_output=True)
@@ -366,46 +338,32 @@ def kill_kernel(proc: subprocess.Popen | None) -> None:
     except subprocess.TimeoutExpired:
         pass
 
-# ---------------------------------------------------------------- nav driver
-
-# Driver scripts shell out as subprocesses — each invocation opens a
-# fresh X11 connection. Long-running scripts reusing one connection
-# wedge after the first burst of keystrokes (observed today). The
-# drive_link.py / drive_compose.py pair handles all keystroke I/O.
-
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _DRIVE_LINK = _SCRIPT_DIR / "drive_link.py"
 _DRIVE_COMPOSE = _SCRIPT_DIR / "drive_compose.py"
-
 
 def drive_launcher_to_link(win: int) -> None:
     """Shell out to drive_link.py — its keystroke sequence lands xas
     at the QR modal."""
     subprocess.run([sys.executable, str(_DRIVE_LINK), str(win)], check=True)
 
-
 def drive_press_enter(win: int) -> None:
     """Single Enter — dismiss QR modal, or open Thread for the focused
     contact row."""
     subprocess.run([sys.executable, str(_DRIVE_COMPOSE), str(win)], check=True)
 
-
 def drive_compose_send(win: int, body: str) -> None:
     """Open Thread (if not already there), type body, Enter to send."""
     subprocess.run([sys.executable, str(_DRIVE_COMPOSE), str(win), body], check=True)
 
-# ---------------------------------------------------------------- phases
-
 def _dbg(msg: str) -> None:
     print(f"  [dbg] {msg}", flush=True)
-
 
 def phase1_link(state: State) -> int:
     """Returns 0 on PASS, exit-code on FAIL."""
     cfg = state.cfg
     print("\n==> Phase 1: boot + auto-link", flush=True)
 
-    # Fresh PDDB.
     pddb = cfg.xous_core / "tools/pddb-images/hosted.bin"
     backup = cfg.xous_core / "tools/pddb-images/hosted_backup.bin"
     if WIPE_PDDB:
@@ -418,7 +376,6 @@ def phase1_link(state: State) -> int:
     state.kernel_proc = start_kernel(cfg)
     _dbg(f"kernel PID={state.kernel_proc.pid}")
 
-    # Wait for boot.
     boot_match = wait_for_pattern(cfg.kernel_log, RE_BOOT, BOOT_TIMEOUT)
     if not boot_match:
         _dbg("boot pattern not matched")
@@ -434,19 +391,10 @@ def phase1_link(state: State) -> int:
         return 3
     state.win_id = win
 
-    # Drive launcher to link.
     _dbg(f"driving keystrokes to win={win}")
     drive_launcher_to_link(win)
     _dbg("nav done")
 
-    # The drive_link script stops after pressing Enter to select
-    # "Link" on the xas Menu — that opens the device-name TextEntry
-    # modal. We retry-Enter until the worker logs the
-    # `Cmd::LinkDevice received` marker, which only fires once the
-    # modal's default text was accepted and gam_app forwarded it.
-    # Anchoring on the marker avoids the race where Enter arrives
-    # while modals is still rendering and falls on a stale Menu
-    # screen (re-selects Link → stacks a second modal).
     _dbg("retry-Enter loop until Cmd::LinkDevice received")
     accept_deadline = time.time() + LINK_TIMEOUT
     last_retry = 0.0
@@ -467,7 +415,6 @@ def phase1_link(state: State) -> int:
         return 3
     _dbg("device-name modal accepted; polling for URL emission")
 
-    # Wait for link URL emission.
     url_match = wait_for_pattern(cfg.kernel_log, RE_LINK_URL, LINK_TIMEOUT)
     if not url_match:
         state.summary.append(StepResult("Phase 1 (link)", "FAIL", "no URL"))
@@ -475,34 +422,23 @@ def phase1_link(state: State) -> int:
     qr_emit_ms = url_match[0]
     link_url = url_match[1].replace("&amp;", "&")
 
-    # Approve via signal-cli addDevice on the US primary.
     cp = signal_cli(cfg.xas_number, "addDevice", "--uri", link_url, log=cfg.signal_cli_log)
     if cp.returncode != 0:
         state.summary.append(StepResult("Phase 1 (link)", "FAIL", "addDevice rejected"))
         return 3
 
-    # Wait for worker-side success first. Then dismiss the QR modal
-    # so gam_app drains Event::LinkComplete.
     worker_done = wait_for_pattern(cfg.kernel_log, RE_LINK_DONE_WORKER, LINK_TIMEOUT)
     if not worker_done:
         state.summary.append(StepResult("Phase 1 (link)", "FAIL", "no link_secondary_device returned"))
         return 3
-    # Dismiss the QR modal so gam_app drains Event::LinkComplete.
     drive_press_enter(win)
 
-    # Wait for gam_app's LinkComplete.
     done = wait_for_pattern(cfg.kernel_log, RE_LINK_COMPLETE, LINK_TIMEOUT)
     if not done:
         state.summary.append(StepResult("Phase 1 (link)", "FAIL", "no LinkComplete"))
         return 3
     link_done_ms = done[0]
 
-    # gam_app.rs:1069 — Screen::Linked dismisses on Enter and only then
-    # transitions to Screen::Home. The receive worker is already
-    # running (Cmd::StartReceive fires inside the LinkComplete handler
-    # regardless of UI state), but Home is what xas displays when an
-    # Event::Message lands. Dismiss the info screen so subsequent
-    # rounds run from a clean UI state.
     drive_press_enter(win)
     time.sleep(0.8)
 
@@ -537,7 +473,6 @@ def round1_recv_then_reply(state: State, start_line: int) -> int:
     cfg = state.cfg
     print("\n==> Round 1: peer→xas, xas reply ×2")
     for i in (1, 2):
-        # peer → xas
         inbound_before = count_pattern(cfg.kernel_log, RE_INBOUND, start_line)
         marker = f"round1-msg{i}-{time.time_ns()}"
         t_send = now_ms()
@@ -555,11 +490,8 @@ def round1_recv_then_reply(state: State, start_line: int) -> int:
         print(f"  msg{i} recv:  peer→xas {recv_lat}ms")
         state.summary.append(StepResult(f"Round 1 msg {i} recv", "PASS", f"{recv_lat}ms"))
 
-        # xas reply — autonomous compose via XSendEvent.
         send_before = count_pattern(cfg.kernel_log, RE_SEND_COMPLETE, start_line)
         body = f"r1r{i}-{int(time.time())}"
-        # Open Thread only on the first reply; subsequent replies
-        # stay on the Thread view from the prior compose.
         open_first = (i == 1)
         t_handle = drive_xas_send_and_wait(state.win_id, body, start_line,
                                            cfg.kernel_log, open_first)
@@ -587,7 +519,6 @@ def round2_send_then_recv(state: State, start_line: int) -> int:
     cfg = state.cfg
     print("\n==> Round 2: xas→peer, peer reply ×2")
     for i in (1, 2):
-        # xas send — already on Thread from Round 1; just type.
         send_before = count_pattern(cfg.kernel_log, RE_SEND_COMPLETE, start_line)
         body = f"r2s{i}-{int(time.time())}"
         t_handle = drive_xas_send_and_wait(state.win_id, body, start_line,
@@ -611,7 +542,6 @@ def round2_send_then_recv(state: State, start_line: int) -> int:
         state.summary.append(StepResult(f"Round 2 msg {i} send", "PASS",
                                         f"xas→peer={send_lat}ms pipeline_ms={pipeline_ms}"))
 
-        # peer reply → xas
         inbound_before = count_pattern(cfg.kernel_log, RE_INBOUND, start_line)
         marker = f"round2-reply{i}-{time.time_ns()}"
         t_send = now_ms()
@@ -632,7 +562,6 @@ def round2_send_then_recv(state: State, start_line: int) -> int:
 
 def render_summary(state: State) -> None:
     cfg = state.cfg
-    # Close-code census across the whole run.
     closes: dict[str, int] = {}
     for m in RE_CLOSE.finditer(cfg.kernel_log.read_text(errors="replace")
                                if cfg.kernel_log.exists() else ""):
@@ -651,8 +580,6 @@ def render_summary(state: State) -> None:
     cfg.summary_path.write_text(
         "\n".join(f"{r.name}\t{r.status}\t{r.detail}" for r in state.summary) + "\n"
     )
-
-# ---------------------------------------------------------------- main
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
@@ -694,20 +621,6 @@ def setup(args) -> State:
 
 def cleanup_factory(state: State):
     def _cleanup():
-        # Server-side device cleanup first (while the network state is
-        # still whatever it was at the end of the test). Each test
-        # iteration links a fresh xas secondary; without an explicit
-        # post-run removeDevice the secondary stays on the Signal
-        # server until the *next* run's pre-launch sweep — which is
-        # fine when runs are back-to-back, but accumulates if a run
-        # crashes hard and there's a long gap before the next launch.
-        # Calling it here makes "no stale devices on Signal" the
-        # invariant at exit, not just at entry.
-        #
-        # Wrapped in try/except so an atexit-time signal-cli failure
-        # (network down, daemon unreachable) doesn't mask the rest of
-        # cleanup. Worst case: a stale device persists until the next
-        # run's pre-launch sweep — same outcome as before this change.
         try:
             removed = remove_all_linked_devices(
                 state.cfg.xas_number, state.cfg.signal_cli_log
@@ -720,7 +633,6 @@ def cleanup_factory(state: State):
                   file=sys.stderr)
 
         kill_kernel(state.kernel_proc)
-        # Aggressive: anything cargo xtask spawned.
         for pat in ("test_xas_round_trip", "xous-core/target/release/xous-kernel",
                     "target/debug/xtask run"):
             subprocess.run(["pkill", "-KILL", "-f", pat], capture_output=True)
@@ -750,14 +662,10 @@ def kill_stale_xas_processes() -> None:
             subprocess.run(["xdotool", "windowkill", w], capture_output=True)
     time.sleep(0.5)
 
-
 def main() -> int:
     args = parse_args()
     state = setup(args)
     cfg = state.cfg
-    # Push DISPLAY into the process env so xdotool subprocess and the
-    # X11 ctypes path resolve the right server (our ambient bash may
-    # not have DISPLAY set when invoked from claude / a script).
     os.environ["DISPLAY"] = cfg.display
     kill_stale_xas_processes()
     atexit.register(cleanup_factory(state))
@@ -768,16 +676,12 @@ def main() -> int:
     print(f"    DISPLAY={cfg.display}")
     print(f"    LOG_DIR={cfg.log_dir}")
 
-    # Maintainer ask: at launch, remove any leftover linked devices
-    # on the xas primary so device IDs don't pile up across runs.
     print("\n==> removing leftover linked devices on xas primary")
     removed = remove_all_linked_devices(cfg.xas_number, cfg.signal_cli_log)
     if removed < 0:
         die(1, "could not list devices on xas primary")
     print(f"    removed {removed} stale device(s)")
 
-    # Drain pending receive on both accounts so leftover traffic
-    # doesn't false-match a fresh marker.
     signal_cli(cfg.xas_number, "receive", "--timeout", "2", log=cfg.signal_cli_log)
     signal_cli(cfg.peer_number, "receive", "--timeout", "2", log=cfg.signal_cli_log)
 
@@ -786,8 +690,6 @@ def main() -> int:
         render_summary(state)
         return rc
 
-    # Fresh xas keys → clear the peer's session db so the next send
-    # encrypts with a fresh PreKey bundle (matches the new xas state).
     print("  clearing peer session for xas account")
     clear_peer_session_db(cfg.peer_number, cfg.xas_number, cfg.signal_cli_log)
 

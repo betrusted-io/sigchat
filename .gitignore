@@ -3,6 +3,9 @@ Cargo.lock.bak
 *.swp
 .DS_Store
 
+# Local scratch: notes, logs, build junk. Never committed.
+ignore/
+
 # Test harness env file holds real Signal account numbers; sample
 # is checked in as `tests/hosted/test_env.example`.
 tests/hosted/test_env

@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Tail the UART log captured by a long-running screen session on the Pi.
-#
-# Prerequisites:
-#   - PI_HOST set
-#   - A screen session named 'uart' already running on the Pi against
-#     the UART tty (e.g., /dev/ttyAMA0) writing to $PI_UART_LOG.
-#     Set this up once on the Pi:
-#       mkdir -p ~/uart-logs
-#       screen -dmS uart -L -Logfile ~/uart-logs/precursor-uart.log /dev/ttyAMA0 115200
-#
-# Env vars (defaults shown):
-#   PI_HOST=         (required)
-#   PI_UART_LOG=~/uart-logs/precursor-uart.log
-#   FOLLOW=1         (1 = tail -f, 0 = print last 200 lines and exit)
 set -euo pipefail
 
 PI_UART_LOG="${PI_UART_LOG:-~/uart-logs/precursor-uart.log}"
@@ -24,7 +10,6 @@ if [[ -z "${PI_HOST:-}" ]]; then
     exit 1
 fi
 
-# Confirm screen session is alive.
 if ! ssh "$PI_HOST" 'screen -ls | grep -q "\.uart"'; then
     echo "WARNING: no screen session named 'uart' on $PI_HOST." >&2
     echo "  Start one with:" >&2

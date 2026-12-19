@@ -23,7 +23,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 INNER = HERE / "test_xas_round_trip.py"
 
-
 def resolve_signal_ips() -> list[str]:
     out: set[str] = set()
     for host in ("chat.signal.org", "storage.signal.org", "cdsi.signal.org"):
@@ -33,7 +32,6 @@ def resolve_signal_ips() -> list[str]:
         except socket.gaierror:
             continue
     return sorted(out)
-
 
 def detect_outbound_iface() -> str | None:
     """`ip route get 1.1.1.1` returns a line whose `dev` token is the
@@ -47,7 +45,6 @@ def detect_outbound_iface() -> str | None:
     if "dev" in toks:
         return toks[toks.index("dev") + 1]
     return None
-
 
 def main() -> int:
     if not INNER.exists():
@@ -77,9 +74,6 @@ def main() -> int:
         return 64
     print(f"    iface={iface}")
 
-    # Drop privileges to $USER after capture starts; that lets us
-    # SIGINT later without sudo. Same pattern as the morning's
-    # tcpdump runs.
     user = os.environ.get("USER", "")
     tcpdump_args = [
         "sudo", "-n", "tcpdump", "-Z", user, "-i", iface, "-U",
@@ -101,14 +95,11 @@ def main() -> int:
         return 64
     print(f"    tcpdump up: PID {tcpdump_proc.pid}")
 
-    # Force the inner script to keep its logs (we archive both pcap +
-    # inner logs together for forensics).
     env = os.environ.copy()
     env["KEEP_LOGS"] = "1"
 
     inner_rc = subprocess.run([sys.executable, str(INNER)], env=env).returncode
 
-    # Stop tcpdump. -Z drop means kill-as-$USER is fine.
     subprocess.run(["pkill", "-INT", "-x", "tcpdump"], capture_output=True)
     time.sleep(1)
 
@@ -136,7 +127,6 @@ def main() -> int:
         print(f"    (census failed: {e})")
 
     return inner_rc
-
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -1,37 +1,3 @@
-//! `KyberPreKeyStore` impl. Three methods.
-//!
-//! Per-id binary records in `signal.protocol.{aci,pni}.kyber_prekey`.
-//! Each record on disk is a JSON envelope `{record: <bytes>,
-//! is_last_resort: bool}` so that `mark_kyber_pre_key_used` and the
-//! `KyberPreKeyStoreExt` trait know whether to delete or retain —
-//! same flag the sqlite store carries as a column
-//! (presage-store-sqlite/src/protocol.rs:407-470 in whisperfish/presage).
-//!
-//! `mark_kyber_pre_key_used` consults a separate `kyber_meta` dict
-//! for last-resort base-key dedup. Key = `"{kyber_id}.{ec_id}"`,
-//! value = `base_key.serialize()` bytes. Inserting the same triple
-//! twice is the "reused base key" error case (replay-protection
-//! against a peer that tries to re-establish a session with the same
-//! base key against the same last-resort prekey).
-//!
-//! # Security
-//!
-//! A [`KyberPreKeyRecord`] holds an ML-KEM-1024 secret key. These are
-//! the post-quantum half of Signal's PQXDH X3DH variant. Compromise
-//! of a prekey's private bytes lets the holder decrypt the PQXDH
-//! ciphertext for one X3DH session.
-//!
-//! One-time keys are deleted on first use (`mark_kyber_pre_key_used`,
-//! `is_last_resort == false` branch) — they should never persist
-//! past a successful session establishment. Last-resort keys are
-//! long-lived and rotate only when presage's replenish pass runs; the
-//! dedup table (`kyber_meta`) prevents replay against a stale
-//! last-resort key.
-//!
-//! The JSON envelope (`KyberStored`) is `serde_json`-encoded. The
-//! inner `record: Vec<u8>` is libsignal's binary record bytes; the
-//! `is_last_resort` bit is plaintext metadata.
-
 use async_trait::async_trait;
 use presage::libsignal_service::protocol::{
     CiphertextMessageType, GenericSignedPreKey, KyberPreKeyId, KyberPreKeyRecord, KyberPreKeyStore,
@@ -45,18 +11,6 @@ use super::{
 };
 use crate::list_keys_as_u32s;
 
-/// Wire envelope for a stored Kyber pre-key. JSON-encoded. The
-/// `record` bytes are libsignal's binary
-/// `KyberPreKeyRecord::serialize` output; we don't reframe.
-///
-/// # Security
-///
-/// `record` contains an ML-KEM-1024 secret key. The `Vec<u8>` does
-/// not zero on drop; the JSON envelope must stay inside the PDDB
-/// trust boundary. **MUST NOT be logged.** The `Debug` derive on
-/// this type is never invoked because the struct is only constructed
-/// at the storage boundary; if added, it would print the private
-/// bytes as a decimal-int array.
 #[derive(Serialize, Deserialize)]
 pub(super) struct KyberStored {
     pub(super) record: Vec<u8>,
@@ -100,7 +54,7 @@ impl KyberPreKeyStore for PddbProtocolStore {
         kyber_prekey_id: KyberPreKeyId,
         record: &KyberPreKeyRecord,
     ) -> Result<(), SignalProtocolError> {
-        store_envelope(self, kyber_prekey_id, record, /* is_last_resort */ false)
+        store_envelope(self, kyber_prekey_id, record, false)
     }
 
     async fn mark_kyber_pre_key_used(
@@ -113,9 +67,6 @@ impl KyberPreKeyStore for PddbProtocolStore {
             load_envelope(self, kyber_prekey_id)?.ok_or(SignalProtocolError::InvalidKyberPreKeyId)?;
 
         if envelope.is_last_resort {
-            // Last-resort: dedup against (kyber_id, ec_id, base_key).
-            // Reusing the same triple is a protocol violation —
-            // `InvalidMessage(PreKey, "reused base key")` matches sqlite.
             let dict = dict_kyber_meta(self.identity);
             let key = format!("{}.{}", u32::from(kyber_prekey_id), u32::from(ec_prekey_id));
             let new_base_bytes = base_key.serialize();
@@ -130,7 +81,6 @@ impl KyberPreKeyStore for PddbProtocolStore {
             }
             self.store.backend.put(&dict, &key, &new_base_bytes).map_err(protocol_backend_err)?;
         } else {
-            // One-time: delete the prekey outright.
             let dict = dict_kyber_prekey(self.identity);
             let key = u32::from(kyber_prekey_id).to_string();
             self.store.backend.delete(&dict, &key).map_err(protocol_backend_err)?;
