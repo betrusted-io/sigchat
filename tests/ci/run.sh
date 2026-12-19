@@ -35,7 +35,7 @@ step() {
     fi
 }
 
-sources() { git ls-files -- '*.rs' '*.toml' '*.sh' '*.py' '*.robot' '*.resc' '*.yml'; }
+sources() { git ls-files -- '*.rs' '*.toml' '*.md' '*.sh' '*.py' '*.robot' '*.resc' '*.yml'; }
 
 whitespace() { ! sources | xargs grep -nE '[[:space:]]+$'; }
 

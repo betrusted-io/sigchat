@@ -500,6 +500,9 @@ GitHub workflows are meant to call it so that they cannot drift.
 environment variables. It needs a sibling ../xous-core checkout. Each
 step prints one PASS or FAIL line and writes its output to
 $SIGCHAT_CI_LOG/<step>.log; the exit status is non-zero on any FAIL.
+The whitespace step of t0 checks every tracked *.rs, *.toml, *.md,
+*.sh, *.py, *.robot, *.resc and *.yml file, so it covers at least what
+the trailing-whitespace job of ci.yml used to grep on its own.
 cargo runs with --locked, so a stale Cargo.lock fails t0. t3 needs the
 toolchain the xous toolkit is unpacked in. Not covered yet: the hosted
 link test, the Renode robots, hosted send and receive, hardware beyond
