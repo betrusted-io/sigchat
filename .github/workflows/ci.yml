@@ -166,7 +166,6 @@ jobs:
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked
 
-      # xous-core path crates carry SPDX license fields — see deny.toml.
       - name: cargo deny check
         working-directory: sigchat
         run: tests/ci/run.sh deny
