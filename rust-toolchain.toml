@@ -1,15 +1,3 @@
 [toolchain]
-# `stable` is the channel a fresh clone builds with; the rv32 target is
-# not a rustup component. `cargo xtask install-toolkit` (run from the
-# xous-core checkout) unpacks the betrusted-io/rust sysroot for
-# riscv32imac-unknown-xous-elf into the ACTIVE toolchain, and that
-# toolkit exists only for the rustc versions betrusted-io/rust has
-# released. Pin the version that matches the toolkit with
-# `rustup override set <ver> --path <this repo>` (and the same for
-# xous-core); a directory override outranks this file. BUILDING.md has
-# the recipe. Listing the target here would make rustup try to add it as
-# a component on every cargo invocation, sync the channel, and warn.
-#
-# edition = "2024" needs rustc 1.85 or newer.
 channel = "stable"
 components = ["rustfmt", "clippy"]

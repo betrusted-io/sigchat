@@ -1,10 +1,3 @@
-# CI for xous-app-signal, mirroring betrusted-io/xous-core's gates
-# (build + rustfmt + whitespace) adapted to this repo's layout.
-#
-# Every job that runs cargo needs the BUILDING.md sibling layout:
-# this repo and xous-core/ side by side, because the crate manifests
-# path-dep into ../../../xous-core/... (relative to crates/*/) at
-# manifest-load time.
 name: ci
 
 on:
@@ -25,11 +18,6 @@ jobs:
           path: xous-app-signal
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
-        # The apps.rs bootstrap is BUILDING.md §2.1: the file is
-        # xtask-generated and gitignored, but standalone cargo builds
-        # link gam::APP_NAME_XAS and need it on disk before any xtask
-        # has run. (The rustfmt job skips this — cargo metadata loads
-        # manifests only and never compiles gam.)
         run: |
           git clone --depth 1 -b xas-v0.2 https://github.com/tunnell/xous-core.git
           cat > xous-core/services/gam/src/apps.rs <<'EOF'
@@ -45,8 +33,6 @@ jobs:
           EOF
 
       - name: Install system build deps
-        # protobuf-compiler: the spqr (SparsePostQuantumRatchet) build
-        # script validates its protobufs with protoc at compile time.
         run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libssl-dev protobuf-compiler
 
       - uses: Swatinem/rust-cache@v2
@@ -74,11 +60,6 @@ jobs:
           path: xous-app-signal
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
-        # The apps.rs bootstrap is BUILDING.md §2.1: the file is
-        # xtask-generated and gitignored, but standalone cargo builds
-        # link gam::APP_NAME_XAS and need it on disk before any xtask
-        # has run. (The rustfmt job skips this — cargo metadata loads
-        # manifests only and never compiles gam.)
         run: |
           git clone --depth 1 -b xas-v0.2 https://github.com/tunnell/xous-core.git
           cat > xous-core/services/gam/src/apps.rs <<'EOF'
@@ -94,8 +75,6 @@ jobs:
           EOF
 
       - name: Install system build deps
-        # protobuf-compiler: the spqr (SparsePostQuantumRatchet) build
-        # script validates its protobufs with protoc at compile time.
         run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libssl-dev protobuf-compiler
 
       - uses: Swatinem/rust-cache@v2
@@ -110,16 +89,10 @@ jobs:
 
       - name: Cross-build for riscv32imac-unknown-xous-elf
         working-directory: xous-app-signal
-        # Debug profile: catches target compile + link errors (incl.
-        # the __getrandom_v03_custom extern) without paying the
-        # fat-LTO release cost on a 2-core runner. Release-profile
-        # verification stays part of the hardware-bundle flow
-        # (tests/precursor/build-and-bundle.sh).
         run: cargo build --target riscv32imac-unknown-xous-elf -p xous-app-signal --features pddb-real,precursor
 
   rustfmt:
     runs-on: ubuntu-latest
-    # Hard gate since the repo-wide `cargo +nightly fmt` commit (#48).
     steps:
       - name: Check out xas
         uses: actions/checkout@v4
@@ -127,11 +100,6 @@ jobs:
           path: xous-app-signal
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
-        # `cargo fmt -p` runs `cargo metadata`, which loads the full
-        # workspace manifest, including the ../xous-core path-deps
-        # and the getrandom [patch]. Without the sibling the
-        # job fails before rustfmt ever runs (masked while this was a
-        # soft gate).
         run: |
           git clone --depth 1 -b xas-v0.2 https://github.com/tunnell/xous-core.git
 
@@ -145,10 +113,6 @@ jobs:
           rustup component add rustfmt --toolchain nightly
 
       - name: cargo +nightly fmt --check (first-party crates only)
-        # Scoped with -p to the five first-party crates. The former
-        # vendored trees are gone (replaced by rev-pinned fork git
-        # deps — docs/FORKS.md); the explicit -p list stays so the
-        # gate's scope is self-documenting and stable.
         working-directory: xous-app-signal
         run: >
           cargo +nightly fmt --check
@@ -180,15 +144,12 @@ jobs:
           path: xous-app-signal
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
-        # cargo-deny resolves the full dependency graph, which includes
-        # the ../xous-core path-deps and the getrandom [patch].
         run: |
           git clone --depth 1 -b xas-v0.2 https://github.com/tunnell/xous-core.git
 
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked
 
-      # Green subset only. `licenses` is intentionally omitted until the
       # xous-core path crates carry SPDX license fields — see deny.toml.
       - name: cargo deny check
         working-directory: xous-app-signal

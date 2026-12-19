@@ -1,25 +1,3 @@
-# Derived from the pre-merge sigchat root manifest (git show
-# c244250:Cargo.toml) with three structural changes for the merged
-# workspace:
-#
-# - path deps retargeted from ../xous-core to ../../../xous-core, the
-#   sibling checkout every other member crate references (see
-#   crates/xous-app-signal/Cargo.toml);
-# - the member-level [patch] sections and the rkyv 0.4.3 / ring /
-#   rustls / ureq pins dropped: patches live in the workspace root
-#   manifest, and rkyv/xous-ipc versions now follow what the
-#   xous-core checkout at c4c3fd625 uses (rkyv 0.8.8, xous-ipc
-#   0.10.10);
-# - explicit [lib] and [[bin]] paths, because the sources sit at the
-#   crate root (moved verbatim from the old repo's src/), not under
-#   src/.
-#
-# Deps not used by any current source file (codec, trng, com,
-# ime-plugin-*, content-plugin-api, percent-encoding, serde, ureq,
-# sct, rustls-webpki, ring) were not carried over; graphics-server,
-# ux-api, blitstr2 and utralib are declared only to fan out the
-# hosted/precursor features, mirroring crates/xous-app-signal.
-
 [package]
 name = "sigchat"
 version = "0.1.0"
@@ -35,10 +13,6 @@ name = "sigchat"
 path = "main.rs"
 
 [features]
-# Build profiles for the two Xous environments, cascading to each
-# feature-gated xous-core service; same pattern and dep list as
-# crates/xous-app-signal, plus tls (which xous-app-signal does not
-# depend on).
 hosted = [
     "blitstr2/hosted",
     "ux-api/hosted",
@@ -64,12 +38,8 @@ precursor = [
     "utralib/precursor-pvt",
 ]
 
-# Same backend switch as crates/xous-app-signal: swaps the worker's
-# PddbStore from the in-memory mock to the real PDDB-backed store.
 pddb-real = ["presage-store-pddb/pddb-backend"]
 
-# Passthrough for the worker feature that logs the full sgnl://
-# provisioning URL: the URL is the link credential, so test units only.
 link-uri-uart = ["xous-signal-worker/link-uri-uart"]
 
 [dependencies]
@@ -102,34 +72,15 @@ rustls = { version = "0.22" }
 tungstenite = "0.21.0"
 url = "2"
 
-# Worker plumbing hand-copied into main.rs from xas (Migration
-# Stubs); these mirror the deps crates/xous-app-signal declares for
-# the same code.
 xous-signal-worker = { path = "../xous-signal-worker" }
 presage-store-pddb = { path = "../presage-store-pddb" }
-# Same canonical-URL declaration as crates/xous-signal-worker; the
-# workspace [patch] redirects it to the tunnell fork.
 presage = { git = "https://github.com/whisperfish/presage", rev = "600c4ed" }
 async-channel = { workspace = true }
 uuid = { version = "1", default-features = false, features = ["std", "v5"] }
 
-# getrandom 0.3 custom backend. The cfg `getrandom_backend="custom"`
-# set in `.cargo/config.toml` for rv32-xous makes getrandom expect
-# an extern `__getrandom_v03_custom` function provided by the user
-# binary; without it the rv32 release build won't link. We import
-# the crate here just for `getrandom::Error` (the extern's return
-# type), gated to the rv32-xous target.
 [target.'cfg(target_os = "xous")'.dependencies]
 getrandom = { version = "0.3", default-features = false }
 
-# Trng client lives in `services/trng`
-# (path-dep'd; the crate exposes `Trng::new(&XousNames)` and
-# `Trng::fill_buf(&mut [u32])` which we call from
-# `__getrandom_v03_custom`). xous-api-names provides the
-# `XousNames` constructor. The two flatipc deps come transitively
-# from trng — its IPC buffers are flatipc-derived. xous-api-susres
-# is also transitive via trng's Cargo.toml; carrying it explicitly
-# keeps the path-dep declaration self-contained.
 trng = { path = "../../../xous-core/services/trng" }
 xous-api-susres = { path = "../../../xous-core/api/xous-api-susres" }
 flatipc = { path = "../../../xous-core/libs/flatipc" }

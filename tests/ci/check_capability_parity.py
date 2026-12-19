@@ -35,19 +35,16 @@ ACCOUNT_PATH = "src/websocket/account.rs"
 
 CARGO_TOML = Path(__file__).resolve().parents[2] / "Cargo.toml"
 
-# fork-drift.md §5 step 1
 SERVER_ENUM_RE = re.compile(
     r'^\s*[A-Z_0-9]+\("([^"]+)",\s*AccountCapabilityMode\.(\w+),'
     r"\s*AccountCapabilityVisibility\.(\w+),\s*(true|false),\s*(true|false)\)",
     re.M,
 )
 
-
 def die(msg):
     print(f"PARITY-CHECK BROKEN: {msg}", file=sys.stderr)
     print("This is a check failure, NOT a parity pass.", file=sys.stderr)
     sys.exit(2)
-
 
 def fetch(url):
     try:
@@ -58,7 +55,6 @@ def fetch(url):
     if not body.strip():
         die(f"empty body from {url}")
     return body
-
 
 def pinned_fork_rev():
     text = CARGO_TOML.read_text()
@@ -71,7 +67,6 @@ def pinned_fork_rev():
         die(f"could not parse libsignal-service [patch] rev from {CARGO_TOML}")
     return m.group(1)
 
-
 def parse_server(java):
     caps = {}
     for name, _mode, _vis, prevent, require in SERVER_ENUM_RE.findall(java):
@@ -82,11 +77,9 @@ def parse_server(java):
             "(server-side refactor? regex needs updating)")
     return caps
 
-
 def camel(snake):
     head, *rest = snake.split("_")
     return head + "".join(w.capitalize() for w in rest)
-
 
 def parse_struct(rust, struct_name, src_label):
     """Return {wire_name: default_bool} for a serde camelCase struct of bools."""
@@ -96,8 +89,6 @@ def parse_struct(rust, struct_name, src_label):
         die(f"struct {struct_name} not found in {src_label}")
     fields = {}  # rust field name -> wire name
     body = sm.group(1)
-    # serde attrs may carry more than the rename, e.g.
-    # #[serde(default, rename = "profiles_v2")]
     for m in re.finditer(
             r'(?:#\[serde\([^)]*rename\s*=\s*"([^"]+)"[^)]*\)\]\s*)?'
             r"pub\s+(\w+)\s*:\s*bool",
@@ -119,7 +110,6 @@ def parse_struct(rust, struct_name, src_label):
         out[wire] = defaults[field] == "true"
     return out
 
-
 def main():
     rev = pinned_fork_rev()
     print(f"fork rev (Cargo.toml pin): {rev}")
@@ -136,7 +126,6 @@ def main():
 
     failures, warnings = [], []
 
-    # FAIL class: exactly what produced the 2026-07 link 409.
     for name, flags in server.items():
         if flags["preventDowngrade"] or flags["requireForNewDevices"]:
             why = [k for k, v in flags.items() if v]
@@ -147,12 +136,6 @@ def main():
                 failures.append(
                     f"server cap '{name}' ({', '.join(why)}) defaults FALSE in LinkCapabilities")
 
-    # WARN class: name-set drift. Full-set comparison is against
-    # DeviceCapabilities only — LinkCapabilities is intentionally the
-    # link-flow subset (fork-drift.md §5 says "either struct", but that
-    # would warn on today's known-good state; the FAIL rule above already
-    # covers the caps that matter for linking). A LinkCapabilities field
-    # unknown to the server is still worth a warning.
     for name in sorted(set(server) - set(device)):
         warnings.append(f"server cap '{name}' absent from DeviceCapabilities "
                         "(new capability landed server-side)")
@@ -175,7 +158,6 @@ def main():
     print(f"\ncapability parity OK: {len(server)}/{len(server)} caps match; "
           "all preventDowngrade/requireForNewDevices caps default true in "
           "LinkCapabilities")
-
 
 if __name__ == "__main__":
     main()

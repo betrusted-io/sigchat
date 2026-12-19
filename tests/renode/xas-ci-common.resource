@@ -14,22 +14,14 @@ Robots must define ${UART_TIMEOUT} (default Wait For Line On Uart
 timeout, VIRTUAL-time seconds) and call `Create Xas Ci Machine <name>`
 with their short name (used for the per-robot scratch/log file names).
 
-
 *** Settings ***
 Library                   OperatingSystem
 
-
 *** Variables ***
-# xous-core checkout that holds the bundled loader.bin/xous.img (and the
-# emulation/ tree). run-renode-tests.sh exports XOUS_CORE_DIR; the default
-# is the sibling xous-core checkout (BUILDING.md), matching
-# xas-ci.resc's own $ORIGIN-relative default.
 ${XOUS_CORE_DIR}          %{XOUS_CORE_DIR=${CURDIR}/../../../xous-core}
 ${IMAGE_DIR}              ${XOUS_CORE_DIR}/target/riscv32imac-unknown-xous-elf/release
 ${WORKDIR}                ${CURDIR}/../../target/xas-ci
-# MX66UM1G45G NOR flash: 128 MiB
 ${FLASH_SIZE}             ${134217728}
-
 
 *** Keywords ***
 Prepare Fresh Flash
