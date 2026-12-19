@@ -36,7 +36,7 @@ jobs:
       - name: Check out sigchat
         uses: actions/checkout@v4
         with:
-          path: xous-app-signal
+          path: sigchat
 
       - name: Clone the xous-core sibling (tunnell/xous-core@sigchat-integration)
         run: |
@@ -56,7 +56,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            xous-app-signal
+            sigchat
             xous-core
 
       - name: Install RISC-V toolkit
@@ -67,7 +67,7 @@ jobs:
         run: rm -rf xous-core/target/*
 
       - name: Build the canonical sigchat ELF (rv32, release)
-        working-directory: xous-app-signal
+        working-directory: sigchat
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUSTC_VER }}
         run: |
@@ -78,7 +78,7 @@ jobs:
         working-directory: xous-core
         run: |
           cargo xtask app-image-xip \
-            "sigchat:$GITHUB_WORKSPACE/xous-app-signal/target/riscv32imac-unknown-xous-elf/release/sigchat" \
+            "sigchat:$GITHUB_WORKSPACE/sigchat/target/riscv32imac-unknown-xous-elf/release/sigchat" \
             --kernel-feature big-heap \
             --git-describe v0.9.21-0-g0000000 \
             --git-rev g0000000
@@ -105,7 +105,7 @@ jobs:
       - name: Check out sigchat
         uses: actions/checkout@v4
         with:
-          path: xous-app-signal
+          path: sigchat
 
       - name: Clone the xous-core sibling (tunnell/xous-core@sigchat-integration)
         run: |
@@ -132,7 +132,7 @@ jobs:
 
       - name: Run the smoke robot
         timeout-minutes: 75
-        working-directory: xous-app-signal
+        working-directory: sigchat
         env:
           RENODE_CI_MODE: "YES"
           SKIP_BUNDLE: "1"
@@ -160,6 +160,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
           path: |
-            xous-app-signal/tests/renode/renode-results/
-            xous-app-signal/target/sigchat-ci/*.log
+            sigchat/tests/renode/renode-results/
+            sigchat/target/sigchat-ci/*.log
             renode-run.log

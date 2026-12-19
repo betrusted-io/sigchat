@@ -15,7 +15,7 @@ jobs:
       - name: Check out sigchat
         uses: actions/checkout@v4
         with:
-          path: xous-app-signal
+          path: sigchat
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
         run: |
@@ -37,18 +37,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: xous-app-signal
+          workspaces: sigchat
 
       - name: Hosted unit tests
-        working-directory: xous-app-signal
+        working-directory: sigchat
         run: cargo test --features hosted -p sigchat
 
       - name: xous-net-bridge suite
-        working-directory: xous-app-signal
+        working-directory: sigchat
         run: cargo test -p xous-net-bridge
 
       - name: presage-store-pddb suite (baseline 44/44)
-        working-directory: xous-app-signal
+        working-directory: sigchat
         run: cargo test -p presage-store-pddb
 
   rv32-build:
@@ -57,7 +57,7 @@ jobs:
       - name: Check out sigchat
         uses: actions/checkout@v4
         with:
-          path: xous-app-signal
+          path: sigchat
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
         run: |
@@ -80,7 +80,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            xous-app-signal
+            sigchat
             xous-core
 
       - name: Install the Xous rv32 sysroot (cargo xtask install-toolkit)
@@ -88,7 +88,7 @@ jobs:
         run: cargo xtask install-toolkit
 
       - name: Cross-build for riscv32imac-unknown-xous-elf
-        working-directory: xous-app-signal
+        working-directory: sigchat
         run: cargo build --target riscv32imac-unknown-xous-elf -p sigchat --features pddb-real,precursor
 
   rustfmt:
@@ -97,7 +97,7 @@ jobs:
       - name: Check out sigchat
         uses: actions/checkout@v4
         with:
-          path: xous-app-signal
+          path: sigchat
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
         run: |
@@ -105,7 +105,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: xous-app-signal
+          workspaces: sigchat
 
       - name: Install nightly rustfmt
         run: |
@@ -113,7 +113,7 @@ jobs:
           rustup component add rustfmt --toolchain nightly
 
       - name: cargo +nightly fmt --check (first-party crates only)
-        working-directory: xous-app-signal
+        working-directory: sigchat
         run: >
           cargo +nightly fmt --check
           -p xous-signal-worker -p xous-net-bridge
@@ -141,7 +141,7 @@ jobs:
       - name: Check out sigchat
         uses: actions/checkout@v4
         with:
-          path: xous-app-signal
+          path: sigchat
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
         run: |
@@ -152,5 +152,5 @@ jobs:
 
       # xous-core path crates carry SPDX license fields — see deny.toml.
       - name: cargo deny check
-        working-directory: xous-app-signal
+        working-directory: sigchat
         run: cargo deny check advisories bans sources
