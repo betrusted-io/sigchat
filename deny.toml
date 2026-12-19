@@ -19,6 +19,10 @@ ignore = [
   { id = "RUSTSEC-2026-0207", reason = "libcrux-sha3 0.0.8 is required as =0.0.8 by libcrux-ml-kem 0.0.8, which libsignal v0.91.0 (pinned by the libsignal-service fork) requires, and the fix is in 0.0.10; its users here are ML-KEM, which the advisory excludes, and the portable one-shot shake256 of hpke-rs, not the incremental squeeze API." },
   { id = "RUSTSEC-2026-0208", reason = "libcrux-sha3 0.0.8 is required as =0.0.8 by libcrux-ml-kem 0.0.8, which libsignal v0.91.0 (pinned by the libsignal-service fork) requires, and the fix is in 0.0.10; the panic is in the AVX2 x4 SHAKE-256 used outside ML-KEM, which nothing here calls and which is not built for the riscv32 device." },
   { id = "RUSTSEC-2026-0212", reason = "libcrux-secrets 0.0.5 is required as =0.0.5 by libcrux-ml-kem 0.0.8 and libcrux-traits 0.0.6, which libsignal v0.91.0 (pinned by the libsignal-service fork) pulls in, and the fix is in 0.0.6; the bug is in aarch64 inline assembly, which is not built for the riscv32 device." },
+  { id = "RUSTSEC-2026-0346", reason = "rustls 0.22.2 is pinned =0.22.2 by xous-net-bridge and the fix is only in 0.23.46; the session store in xous-net-bridge never formats session values, and the ClientSessionMemoryCache it wraps omits them from Debug." },
+  { id = "RUSTSEC-2026-0349", reason = "rustls 0.22.2 is pinned =0.22.2 by xous-net-bridge and the fix is only in 0.23.46; its ring provider offers only X25519, P-256 and P-384, so there is no post-quantum group to downgrade from." },
+  { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.102.1 comes only through rustls 0.22.2, which xous-net-bridge pins to =0.22.2, and the fix is in 0.103.16; on the device the only trust anchor is Signal's own root (xous-signal-worker src/lib.rs), so no path through emSign intermediates can verify." },
+  { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.44 is unmaintained with no fixed release; presage-store-pddb implements libsignal-service fork traits that take chrono::DateTime, and xous-core's llio depends on it too." },
 ]
 
 [licenses]
