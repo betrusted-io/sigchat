@@ -196,11 +196,11 @@ not in-tree copies — see [docs/FORKS.md](docs/FORKS.md).
 
 This project is dual-licensed under the terms of the AGPL 3.0 license, as
 a derivative work; and under the terms of the Apache 2.0 license.
-`SPDX-License-Identifier: AGPL-3.0 OR Apache-2.0`
+`SPDX-License-Identifier: AGPL-3.0-only OR Apache-2.0`
 
 You can choose between one of them if you use this work.
-* [AGPLv3.0](https://www.gnu.org/licenses/license-list.html#AGPLv3.0)
-* [Apachev2.0](https://www.apache.org/licenses/GPL-compatibility.html)
+* [AGPL-3.0](LICENSE-AGPL)
+* [Apache-2.0](LICENSE-APACHE)
 
 We have a **desire** to license sigchat under Apache-2.0 so that elements may
 be readily incorporated into other future
