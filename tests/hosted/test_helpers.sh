@@ -3,15 +3,15 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     exit 64
 fi
 
-xas_repo_root() {
+sigchat_repo_root() {
     local here
     here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     cd "$here/../.." && pwd
 }
 
-xas_load_env() {
+sigchat_load_env() {
     local root env
-    root="$(xas_repo_root)"
+    root="$(sigchat_repo_root)"
     env="$root/tests/hosted/test_env"
     if [[ -f "$env" ]]; then
         # shellcheck source=/dev/null
@@ -21,7 +21,7 @@ xas_load_env() {
     return 1
 }
 
-xas_require_env() {
+sigchat_require_env() {
     local missing=()
     local v
     for v in "$@"; do
@@ -38,7 +38,7 @@ xas_require_env() {
     return 0
 }
 
-xas_require_cmd() {
+sigchat_require_cmd() {
     local cmd="$1"
     if ! command -v "$cmd" &>/dev/null; then
         echo "Required command not found: $cmd" >&2
@@ -47,10 +47,10 @@ xas_require_cmd() {
     return 0
 }
 
-xas_verify_linked_device() {
+sigchat_verify_linked_device() {
     local account="$1"; shift
     if (( $# == 0 )); then
-        echo "xas_verify_linked_device: caller must list at least one expected device" >&2
+        echo "sigchat_verify_linked_device: caller must list at least one expected device" >&2
         return 64
     fi
     local devices rc
@@ -74,7 +74,7 @@ xas_verify_linked_device() {
     return 2
 }
 
-xas_clear_signal_cli_sessions() {
+sigchat_clear_signal_cli_sessions() {
     local sender="$1"
     local target="$2"
     local signal_cli_root="${SIGNAL_CLI_ROOT:-$HOME/.local/share/signal-cli}"

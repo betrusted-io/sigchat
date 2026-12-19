@@ -36,7 +36,20 @@ image_features_for() {
 }
 
 usage() {
-    sed -n '2,69p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    cat <<'EOF'
+usage: run-renode-tests.sh [--all | ROBOT...]
+
+Builds sigchat, bundles xous.img in xous-core and runs the Renode robots.
+With no argument it runs sigchat-smoke. --all runs every robot.
+
+environment:
+  XOUS_CORE_DIR       xous-core checkout (default: ../xous-core)
+  RENODE              renode-test binary (default: renode-test)
+  ROBOT_TIMEOUT_SECS  wall clock cap per robot (default: 900)
+  SIGCHAT_FEATURES    override the feature map (single robot only)
+  SKIP_BUNDLE=1       boot the existing xous.img without rebuilding
+  GIT_DESCRIBE, GIT_REV  version strings passed to the image build
+EOF
 }
 
 all_mode=0
@@ -85,7 +98,7 @@ fi
 
 elf="$repo_root/target/riscv32imac-unknown-xous-elf/release/sigchat"
 image_dir="$xous_core_dir/target/riscv32imac-unknown-xous-elf/release"
-stamp="$xous_core_dir/target/xas-ci-bundle.stamp"
+stamp="$xous_core_dir/target/sigchat-ci-bundle.stamp"
 
 ensure_image() {
     local features="$1" image_features="${2:-}"

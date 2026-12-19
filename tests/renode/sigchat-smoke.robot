@@ -4,7 +4,7 @@ Suite Teardown                Teardown
 Test Teardown                 Test Teardown
 Test Timeout                  10 minutes
 Resource                      ${RENODEKEYWORDS}
-Resource                      xas-ci-common.resource
+Resource                      sigchat-ci-common.resource
 
 *** Variables ***
 ${UART_TIMEOUT}               240
@@ -12,7 +12,7 @@ ${CREATE_SNAPSHOT_ON_FAIL}    False
 
 *** Test Cases ***
 Should Boot And Run Sigchat
-    Create Xas Ci Machine     sigchat-smoke
+    Create Sigchat Ci Machine     sigchat-smoke
     Wait For Line On Uart     sigchat: starting
     Wait For Line On Uart     sigchat: worker started
     Wait For Line On Uart     Requesting login password

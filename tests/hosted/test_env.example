@@ -7,9 +7,9 @@
 # recipient in the send test and the sender in the receive test.
 TEST_PEER_NUMBER="+15550100"
 
-# The Signal account that xas is linked to as a secondary (the
+# The Signal account that sigchat is linked to as a secondary (the
 # "device under test"). signal-cli sends here in the receive test;
-# xas sends from here in the send test.
+# sigchat sends from here in the send test.
 TEST_SIGCHAT_NUMBER="+15550101"
 
 # Optional: override signal-cli's data dir (defaults to

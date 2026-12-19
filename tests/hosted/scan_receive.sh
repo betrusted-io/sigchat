@@ -19,23 +19,23 @@ if [[ ! -f "$KERNEL_LOG" ]]; then
     exit 2
 fi
 
-if ! xas_load_env; then
+if ! sigchat_load_env; then
     echo "tests/hosted/test_env not found." >&2
     echo "Copy test_env.example -> test_env and configure." >&2
     exit 2
 fi
 
-xas_require_env TEST_PEER_NUMBER TEST_SIGCHAT_NUMBER || exit 2
-xas_require_cmd signal-cli || exit 2
+sigchat_require_env TEST_PEER_NUMBER TEST_SIGCHAT_NUMBER || exit 2
+sigchat_require_cmd signal-cli || exit 2
 
 echo "=== Topology check ==="
-if ! xas_verify_linked_device "$TEST_PEER_NUMBER" "signal-cli"; then
+if ! sigchat_verify_linked_device "$TEST_PEER_NUMBER" "signal-cli"; then
     echo "Topology check failed." >&2
     exit 2
 fi
 echo ""
 
-echo "=== Waiting for xas receive loop to be up ==="
+echo "=== Waiting for sigchat receive loop to be up ==="
 WAIT=0
 while (( WAIT < 60 )); do
     if grep -q "manager_task — receive_messages OK" "$KERNEL_LOG" 2>/dev/null; then
@@ -47,7 +47,7 @@ while (( WAIT < 60 )); do
 done
 if ! grep -q "manager_task — receive_messages OK" "$KERNEL_LOG" 2>/dev/null; then
     echo "ERROR: worker never reached receive_messages OK." >&2
-    echo "  Did you link xas yet? Hosted mode currently doesn't" >&2
+    echo "  Did you link sigchat yet? Hosted mode currently doesn't" >&2
     echo "  persist link state across boots — re-link via the GAM" >&2
     echo "  menu in this same kernel before running this script." >&2
     exit 2
@@ -58,7 +58,7 @@ TS=$(date +%s)
 MARKER="${MESSAGE_TEXT} [recv-${TS}]"
 
 echo "=== Clearing signal-cli session for $TEST_SIGCHAT_NUMBER ==="
-xas_clear_signal_cli_sessions "$TEST_PEER_NUMBER" "$TEST_SIGCHAT_NUMBER" || true
+sigchat_clear_signal_cli_sessions "$TEST_PEER_NUMBER" "$TEST_SIGCHAT_NUMBER" || true
 echo ""
 
 LOG_OFFSET=$(wc -c < "$KERNEL_LOG")

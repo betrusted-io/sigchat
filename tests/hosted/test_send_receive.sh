@@ -7,8 +7,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=test_helpers.sh
 source "$SCRIPT_DIR/test_helpers.sh"
 
-XOUS_CORE_DIR="${XOUS_CORE_DIR:-$(xas_repo_root)/../xous-core}"
-SIGCHAT_BIN_PATH="${SIGCHAT_BIN_PATH:-$(xas_repo_root)/target/release/sigchat}"
+XOUS_CORE_DIR="${XOUS_CORE_DIR:-$(sigchat_repo_root)/../xous-core}"
+SIGCHAT_BIN_PATH="${SIGCHAT_BIN_PATH:-$(sigchat_repo_root)/target/release/sigchat}"
 export DISPLAY="${DISPLAY:-localhost:10.0}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-180}"
 LINK_TIMEOUT="${LINK_TIMEOUT:-90}"
@@ -17,7 +17,7 @@ RECEIVE_COUNT="${RECEIVE_COUNT:-5}"
 IDLE_DURATION="${IDLE_DURATION:-420}"
 PDDB_TRUNCATE_TIMEOUT="${PDDB_TRUNCATE_TIMEOUT:-180}"
 
-LOG_DIR="$(mktemp -d -t xas-send-receive.XXXXXX)"
+LOG_DIR="$(mktemp -d -t sigchat-send-receive.XXXXXX)"
 KERNEL_LOG="$LOG_DIR/xous-kernel.log"
 PCAP="$LOG_DIR/signal.pcap"
 SIGNAL_CLI_LOG="$LOG_DIR/signal-cli.log"
@@ -47,15 +47,15 @@ echo "    SIGCHAT_BIN_PATH=$SIGCHAT_BIN_PATH"
 echo "    DISPLAY=$DISPLAY"
 echo "    LOG_DIR=$LOG_DIR"
 
-if ! xas_load_env; then
+if ! sigchat_load_env; then
     echo "ERROR: tests/hosted/test_env not found (copy from test_env.example)" >&2
     exit 1
 fi
-xas_require_env TEST_PEER_NUMBER TEST_SIGCHAT_NUMBER || exit 1
-xas_require_cmd signal-cli || exit 1
-xas_require_cmd xdotool || exit 1
-xas_require_cmd python3 || exit 1
-xas_require_cmd tcpdump || exit 1
+sigchat_require_env TEST_PEER_NUMBER TEST_SIGCHAT_NUMBER || exit 1
+sigchat_require_cmd signal-cli || exit 1
+sigchat_require_cmd xdotool || exit 1
+sigchat_require_cmd python3 || exit 1
+sigchat_require_cmd tcpdump || exit 1
 
 if [ ! -x "$SIGCHAT_BIN_PATH" ]; then
     echo "ERROR: sigchat binary not found at $SIGCHAT_BIN_PATH" >&2

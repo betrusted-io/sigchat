@@ -10,7 +10,7 @@ export DISPLAY="${DISPLAY:-localhost:10.0}"
 LINK_TIMEOUT="${LINK_TIMEOUT:-90}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-180}"
 
-LOG_DIR="$(mktemp -d -t xas-hosted-test.XXXXXX)"
+LOG_DIR="$(mktemp -d -t sigchat-hosted-test.XXXXXX)"
 KERNEL_LOG="$LOG_DIR/xous-kernel.log"
 DRIVE_LOG="$LOG_DIR/drive.log"
 
