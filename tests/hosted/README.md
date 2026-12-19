@@ -28,11 +28,11 @@ testing approaches.
 
 | File | Purpose |
 |---|---|
-| `test_link_qr.sh` | Headless smoke test: boots hosted, drives launcher to xas link screen, gates on the provisioning URL appearing in the kernel log. The cheapest end-to-end check. |
-| `test_send_receive.sh` | Full send/receive integration test against `signal-cli`. Six phases: PDDB-truncate guard (refs #14), boot + automated link via `signal-cli addDevice`, receive 5 messages, idle for one server-side reauth cycle, post-idle receive proof. Per-phase exit codes (0 PASS, 2 #14 regression, 3 link, 4 recv, 5 idle, 6 post-idle). Needs `signal-cli` registered on **both** `TEST_PEER_NUMBER` and `TEST_XAS_NUMBER` so it can play sender AND primary-that-approves-the-link. Phase 4 (send-from-xas) deferred — needs a compose keystroke driver. |
-| `test_signal_cli_echo.sh` | Phase 0: signal-cli bidirectional echo. Catches bad account state BEFORE xas testing. NL→US + US→NL, each timed; PASS if <10 s per direction. Exit codes 0 (both), 1 (only NL→US), 2 (only US→NL), 3 (neither). Halt the rest of the pipeline if this fails. |
-| `test_xas_round_trip.py` | xas-side round-trip after Phase 0 PASS. At launch, removes any pre-existing linked devices from the xas primary (clean state per run). Phase 1 auto-link via `signal-cli addDevice`, auto-dismisses the QR modal via `XSendEvent` so `gam_app` drains `Event::LinkComplete`. Round 1: peer→xas + xas reply ×2. Round 2: xas→peer + peer reply ×2. Each step timed; summary at exit. xas-side sends prompt the maintainer to type into the thread; timing anchors on `worker/send: handle_send entered`. |
-| `test_xas_round_trip_pcap.py` | Wraps `test_xas_round_trip.py` + concurrent `tcpdump` capture filtered to `.signal.org` IPs on :443. Pcap archived alongside the inner test's logs. Reports TCP-level census (SYN/FIN/RST count) at exit. |
+| `test_link_qr.sh` | Headless smoke test: boots hosted, drives sigchat to its link screen, gates on the provisioning URL appearing in the kernel log. The cheapest end-to-end check. |
+| `test_send_receive.sh` | Full send/receive integration test against `signal-cli`. Six phases: PDDB-truncate guard (refs #14), boot + automated link via `signal-cli addDevice`, receive 5 messages, idle for one server-side reauth cycle, post-idle receive proof. Per-phase exit codes (0 PASS, 2 #14 regression, 3 link, 4 recv, 5 idle, 6 post-idle). Needs `signal-cli` registered on **both** `TEST_PEER_NUMBER` and `TEST_SIGCHAT_NUMBER` so it can play sender AND primary-that-approves-the-link. Phase 4 (send-from-sigchat) deferred — needs a compose keystroke driver. |
+| `test_signal_cli_echo.sh` | Phase 0: signal-cli bidirectional echo. Catches bad account state BEFORE sigchat testing. NL→US + US→NL, each timed; PASS if <10 s per direction. Exit codes 0 (both), 1 (only NL→US), 2 (only US→NL), 3 (neither). Halt the rest of the pipeline if this fails. |
+| `test_sigchat_round_trip.py` | sigchat-side round-trip after Phase 0 PASS. At launch, removes any pre-existing linked devices from the sigchat primary (clean state per run). Phase 1 auto-link via `signal-cli addDevice`, auto-dismisses the QR modal via `XSendEvent` so `gam_app` drains `Event::LinkComplete`. Round 1: peer→sigchat + sigchat reply ×2. Round 2: sigchat→peer + peer reply ×2. Each step timed; summary at exit. sigchat-side sends prompt the maintainer to type into the thread; timing anchors on `worker/send: handle_send entered`. |
+| `test_sigchat_round_trip_pcap.py` | Wraps `test_sigchat_round_trip.py` + concurrent `tcpdump` capture filtered to `.signal.org` IPs on :443. Pcap archived alongside the inner test's logs. Reports TCP-level census (SYN/FIN/RST count) at exit. |
 | `drive_link.py` | Helper used by `test_link_qr.sh` to script keystrokes into the minifb window. |
 | `scan_receive.sh` | Boots hosted with a longer hold so you can scan the QR from your phone and verify a receive end-to-end. |
 | `test_helpers.sh` | Shared bash helpers (sourced by the other scripts). |
@@ -48,7 +48,7 @@ INSPECT_HOLD=900 bash tests/hosted/test_link_qr.sh
 `INSPECT_HOLD` keeps the kernel alive for that many seconds
 after the QR code appears, so you can scan it from your phone
 and observe the rest of the link flow interactively. Skip it
-(or set to a small value) if you only want to validate that xas
+(or set to a small value) if you only want to validate that sigchat
 reaches the QR-display stage.
 
 The script writes its kernel log to a temp directory whose path
@@ -58,36 +58,32 @@ against a known-good run.
 ## Running ad-hoc hosted with signal-cli as peer
 
 For send/receive testing you'll want a non-headless session.
-Build xas first:
+Build sigchat first:
 
 ```sh
 cd /path/to/sigchat
-cargo build --release -p xous-app-signal --features pddb-real,hosted
+cargo build --release -p sigchat --features pddb-real,hosted
 ```
 
 Then from the **xous-core** directory, which is a sibling of this repo:
 
 ```sh
 cd /path/to/xous-core
-cargo xtask run xas:../sigchat/target/release/xas
+cargo xtask run sigchat:../sigchat/target/release/sigchat
 ```
 
-`sigchat:../sigchat/target/release/sigchat` is the other cratespec this
-workspace produces: the same client rendered through xous-core's shared
-`libs/chat` UI. None of the scripts here drive it yet.
-
-Once the minifb window appears: launcher → Apps → xas → Link
-device. Scan the QR from your phone. Then send a message from
-your other Signal account to your linked phone — it should
-appear in xas's home screen within seconds. Send a reply to
-verify the outbound path.
+Once the minifb window appears: main menu → Switch to App →
+sigchat, then F1 → Link new account. Scan the QR from your phone.
+Then send a message from your other Signal account to your linked
+phone; it should appear in sigchat's chat list within seconds.
+Send a reply to verify the outbound path.
 
 `signal-cli` makes a useful test peer because you can script
 sends/receives from a separate terminal:
 
 ```sh
 # In a side terminal — assumes signal-cli is registered to a
-# different Signal account than the one xas links to
+# different Signal account than the one sigchat links to
 signal-cli -u +SECONDARY_NUMBER send -m "hello from side terminal" +PRIMARY_NUMBER
 signal-cli -u +SECONDARY_NUMBER receive
 ```

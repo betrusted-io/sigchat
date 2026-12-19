@@ -310,9 +310,9 @@ fn local_handshake_shared_vs_per_call() {
 
 #[test]
 fn remote_handshake_shared_vs_per_call_signal() {
-    if std::env::var_os("XAS_BENCH_NET").is_none() {
+    if std::env::var_os("SIGCHAT_BENCH_NET").is_none() {
         eprintln!(
-            "skipping remote handshake bench (set XAS_BENCH_NET=1 to enable; \
+            "skipping remote handshake bench (set SIGCHAT_BENCH_NET=1 to enable; \
              touches chat.signal.org:443)"
         );
         return;
@@ -331,9 +331,9 @@ fn remote_handshake_shared_vs_per_call_signal() {
 
 #[test]
 fn remote_handshake_shared_vs_per_call_control() {
-    if std::env::var_os("XAS_BENCH_NET").is_none() {
+    if std::env::var_os("SIGCHAT_BENCH_NET").is_none() {
         eprintln!(
-            "skipping control handshake bench (set XAS_BENCH_NET=1 to enable; \
+            "skipping control handshake bench (set SIGCHAT_BENCH_NET=1 to enable; \
              touches cloudflare.com:443)"
         );
         return;

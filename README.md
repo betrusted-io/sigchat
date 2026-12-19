@@ -144,7 +144,26 @@ It needs the kernel fork below, checked out as a sibling directory
 Already upstream: the net-service error-encoding fix
 ([betrusted-io/xous-core#877](https://github.com/betrusted-io/xous-core/pull/877),
 merged 2026-06-02 as `2005a801c`) and its std-side twin
-([rust-lang/rust#156414](https://github.com/rust-lang/rust/pull/156414)).
+([rust-lang/rust#156414](https://github.com/rust-lang/rust/pull/156414),
+merged; the kernel-side mirror covers the gap until it reaches a
+stable toolchain). The keepalive-tolerance PR
+([whisperfish/libsignal-service-rs#431](https://github.com/whisperfish/libsignal-service-rs/pull/431))
+was closed unmerged by its author in 2026-07; its fix is a
+deliberate fork delta now, not a pending patch.
+
+What sigchat deliberately carries that upstream doesn't have — pins
+and compare URLs in [docs/FORKS.md](docs/FORKS.md):
+
+- **Kernel fork** (`tunnell/xous-core`, branch `sigchat-integration` =
+  upstream `dev` + a small cherry-pick set): the `apps/manifest.json` sigchat registration, the DNS
+  CNAME-chain fix, the quiet-socket reaper fixes (filed once as
+  [#880](https://github.com/betrusted-io/xous-core/pull/880),
+  closed pending the upstream Renode-CI net refactor), and a few
+  hosted-test conveniences.
+- **Crate forks**: keepalive tolerance + a sync transport layer
+  (`libsignal-service-rs`); tokio removal + a PNI-cipher fix
+  (`presage`); the lizard module port from signalapp's tree
+  (`curve25519-dalek`).
 
 ---
 
@@ -158,7 +177,8 @@ sigchat/
 │   ├── xous-net-bridge/        sync TLS + WS pump + channel bridge
 │   ├── xous-pddb-ipc/          hand-rolled PDDB IPC client
 │   ├── xous-signal-worker/     presage::Manager on worker thread + Cmd/Event channels
-│   └── xous-app-signal/        binary `xas`: the client with its own GAM UI
+
+│   ├── sigchat/                binary entry point (binary name: `sigchat`)
 ├── docs/                       ARCHITECTURE.md (reader's-eye-view), FORKS.md (dependency fork pins)
 └── tests/                      hosted-mode + Renode + precursor (hardware) test harnesses
 ```
@@ -197,7 +217,7 @@ Contributions are welcome via pull request against `main`. See
 messages should read, and [`tests/README.md`](tests/README.md) for
 the checks a release has to pass.
 
-AI-assisted contributions are welcome if you disclose them and
-everything is in your own words (PR text, commit messages, issues).
-See [CONTRIBUTING.md](CONTRIBUTING.md). Human users of this client need to
-be able to audit it.
+Code written with an agent is welcome; generated text is not, except
+in a collapsed block of the pull request description. See
+[CONTRIBUTING.md](CONTRIBUTING.md). People need to be able to audit
+this client.

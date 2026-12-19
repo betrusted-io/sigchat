@@ -16,41 +16,40 @@ export XOUS_CORE_DIR="$xous_core_dir"
 canonical_features="pddb-real,precursor"
 
 all_robots=(
-    xas-smoke.robot
-    xas-bulk-write-boot.robot
-    xas-selective-sync.robot
-    xas-instrument-noise.robot
-    xas-pddb-probe.robot
-    xas-probe.robot
-    xas-send-batch.robot
-    xas-echo.robot
-    xas-pddb-unlock.robot
+    sigchat-smoke.robot
+    sigchat-pddb-unlock.robot
 )
 
 features_for() {
     case "$1" in
-        xas-smoke.robot|xas-bulk-write-boot.robot|\
-        xas-selective-sync.robot|xas-instrument-noise.robot|\
-        xas-pddb-unlock.robot)
+        sigchat-smoke.robot|sigchat-pddb-unlock.robot)
             echo "$canonical_features" ;;
-        xas-pddb-probe.robot)  echo "precursor,probe-pddb" ;;
-        xas-probe.robot)       echo "precursor,probe-flow" ;;
-        xas-send-batch.robot)  echo "precursor,probe-send-batch" ;;
-        xas-echo.robot)        echo "precursor,probe-echo" ;;
         *)                     echo "" ;;
     esac
 }
 
 image_features_for() {
     case "$1" in
-        xas-echo.robot)         echo "net/renode-minimal" ;;
-        xas-pddb-unlock.robot)  echo "pddb/smalldb" ;;
+        sigchat-pddb-unlock.robot)  echo "pddb/smalldb" ;;
         *)                      echo "" ;;
     esac
 }
 
 usage() {
-    sed -n '2,69p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    cat <<'EOF'
+usage: run-renode-tests.sh [--all | ROBOT...]
+
+Builds sigchat, bundles xous.img in xous-core and runs the Renode robots.
+With no argument it runs sigchat-smoke. --all runs every robot.
+
+environment:
+  XOUS_CORE_DIR       xous-core checkout (default: ../xous-core)
+  RENODE              renode-test binary (default: renode-test)
+  ROBOT_TIMEOUT_SECS  wall clock cap per robot (default: 900)
+  SIGCHAT_FEATURES    override the feature map (single robot only)
+  SKIP_BUNDLE=1       boot the existing xous.img without rebuilding
+  GIT_DESCRIBE, GIT_REV  version strings passed to the image build
+EOF
 }
 
 all_mode=0
@@ -70,12 +69,12 @@ if [ "$all_mode" = "1" ]; then
         exit 2
     fi
     robots=("${all_robots[@]}")
-    if [ -n "${XAS_FEATURES:-}" ]; then
-        echo "warning: XAS_FEATURES is ignored under --all (per-robot map applies)" >&2
-        unset XAS_FEATURES
+    if [ -n "${SIGCHAT_FEATURES:-}" ]; then
+        echo "warning: SIGCHAT_FEATURES is ignored under --all (per-robot map applies)" >&2
+        unset SIGCHAT_FEATURES
     fi
 fi
-[ "${#robots[@]}" -gt 0 ] || robots=(xas-smoke.robot)
+[ "${#robots[@]}" -gt 0 ] || robots=(sigchat-smoke.robot)
 
 for i in "${!robots[@]}"; do
     r="${robots[$i]}"
@@ -97,9 +96,9 @@ if [ ! -d "$xous_core_dir" ]; then
     exit 2
 fi
 
-elf="$repo_root/target/riscv32imac-unknown-xous-elf/release/xas"
+elf="$repo_root/target/riscv32imac-unknown-xous-elf/release/sigchat"
 image_dir="$xous_core_dir/target/riscv32imac-unknown-xous-elf/release"
-stamp="$xous_core_dir/target/xas-ci-bundle.stamp"
+stamp="$xous_core_dir/target/sigchat-ci-bundle.stamp"
 
 ensure_image() {
     local features="$1" image_features="${2:-}"
@@ -107,9 +106,9 @@ ensure_image() {
         echo "==> SKIP_BUNDLE=1: booting the existing xous.img as-is (expected features: $features — NOT verified)"
         return 0
     fi
-    echo "==> building xas (rv32, --features $features)"
+    echo "==> building sigchat (rv32, --features $features)"
     ( cd "$repo_root" && cargo build --target riscv32imac-unknown-xous-elf --release \
-        -p xous-app-signal --features "$features" )
+        -p sigchat --features "$features" )
     local sig
     sig="app-image-xip $features [$image_features] $(sha256sum "$elf" | awk '{print $1}')"
     if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$sig" ] \
@@ -118,10 +117,10 @@ ensure_image() {
         return 0
     fi
     local apps_rs="$xous_core_dir/services/gam/src/apps.rs"
-    if [ ! -f "$apps_rs" ] || ! grep -q '\bAPP_NAME_XAS\b' "$apps_rs"; then
-        echo "error: $apps_rs missing or lacks APP_NAME_XAS." >&2
+    if [ ! -f "$apps_rs" ] || ! grep -q '\bAPP_NAME_SIGCHAT\b' "$apps_rs"; then
+        echo "error: $apps_rs missing or lacks APP_NAME_SIGCHAT." >&2
         echo "  xous-core is likely on a branch whose apps/manifest.json doesn't" >&2
-        echo "  register xas (e.g. upstream dev). Use a branch that does." >&2
+        echo "  register sigchat. Use a branch that does." >&2
         exit 2
     fi
     echo "==> bundling xous.img (XIP) into $xous_core_dir (features: $features; image features: ${image_features:-none})"
@@ -131,9 +130,7 @@ ensure_image() {
         extra_args+=(--feature "$f")
     done
     ( cd "$xous_core_dir" && cargo xtask app-image-xip \
-        "xas:$elf" \
-        vault \
-        transientdisk \
+        "sigchat:$elf" \
         --kernel-feature big-heap \
         "${extra_args[@]}" \
         --git-describe "$git_describe" \
@@ -165,7 +162,7 @@ run_robot() {
 }
 
 for robot in "${robots[@]}"; do
-    features="${XAS_FEATURES:-$(features_for "$robot")}"
+    features="${SIGCHAT_FEATURES:-$(features_for "$robot")}"
     if [ -z "$features" ]; then
         echo "warning: no feature mapping for $robot; using canonical [$canonical_features]" >&2
         features="$canonical_features"

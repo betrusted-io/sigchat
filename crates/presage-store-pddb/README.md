@@ -42,9 +42,9 @@ Two reasons:
 
 ## Who depends on this crate
 
-- `xous-app-signal` — owns the `PddbStore` and hands clones to
+- `sigchat`: owns the `PddbStore` and hands clones to
   the worker.
-- `xous-signal-worker` — uses it as the type parameter for
+- `xous-signal-worker`: uses it as the type parameter for
   `Manager<PddbStore, _>`.
 
 ## Size note

@@ -4,9 +4,9 @@ use core::fmt::Write as _;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(target_os = "xous")]
-use num_traits::ToPrimitive;
+use log_server::api;
 #[cfg(target_os = "xous")]
-use xous_api_log::api;
+use num_traits::ToPrimitive;
 
 const MUFFLED: &[&str] = &["presage", "libsignal", "libsignal_service", "libsignal_protocol", "zkgroup"];
 
@@ -122,7 +122,7 @@ mod tests {
     fn does_not_muffle_our_own_crates() {
         assert!(!muffled("presage_store_pddb"));
         assert!(!muffled("presage_store_pddb::backend_pddb"));
-        assert!(!muffled("xas::gam_app"));
+        assert!(!muffled("sigchat::msgreq"));
         assert!(!muffled("xous_signal_worker"));
         assert!(!muffled("xous_net_bridge::ws_pump"));
     }
