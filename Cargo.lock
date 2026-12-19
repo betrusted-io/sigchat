@@ -868,25 +868,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "env_filter"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32e90c2accc4b07a8456ea0debdc2e7587bdd890680d71173a15d4ae604f6eef"
-dependencies = [
- "log",
-]
-
-[[package]]
-name = "env_logger"
-version = "0.11.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0621c04f2196ac3f488dd583365b9c09be011a4ab8b9f37248ffcc8f6198b56a"
-dependencies = [
- "env_filter",
- "log",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4914,38 +4895,6 @@ dependencies = [
  "xous-api-names",
  "xous-ipc 0.10.10",
  "xous-semver",
-]
-
-[[package]]
-name = "xous-app-signal"
-version = "0.4.0"
-dependencies = [
- "async-channel",
- "blitstr2",
- "com",
- "com_rs",
- "env_logger",
- "flatipc 0.1.0",
- "flatipc-derive 0.1.2",
- "gam",
- "getrandom 0.3.4",
- "graphics-server",
- "llio",
- "locales",
- "log",
- "modals",
- "num-derive 0.4.2",
- "num-traits",
- "presage-store-pddb",
- "trng",
- "utralib",
- "uuid",
- "ux-api",
- "xous",
- "xous-api-log",
- "xous-api-names",
- "xous-api-susres 0.9.68",
- "xous-signal-worker",
 ]
 
 [[package]]

@@ -7,7 +7,7 @@ usage: tests/ci/run.sh <tier>...
 
   t0            cargo metadata, rustfmt, trailing whitespace, shell syntax
   t1            hosted check and the unit tests of every crate
-  t3            rv32 release build of both binaries
+  t3            rv32 release build of the sigchat binary
   hw-preflight  read-only check of the Pi rig (needs PI_HOST)
 
 environment:
@@ -55,7 +55,7 @@ for tier in "$@"; do
     t0)
         step t0-metadata cargo metadata --locked --format-version 1
         step t0-rustfmt env RUSTUP_TOOLCHAIN="$fmt_toolchain" cargo fmt --check \
-            -p xous-app-signal -p xous-signal-worker -p xous-net-bridge \
+            -p xous-signal-worker -p xous-net-bridge \
             -p xous-pddb-ipc -p presage-store-pddb
         step t0-whitespace whitespace
         step t0-shell-syntax shell_syntax
@@ -65,11 +65,9 @@ for tier in "$@"; do
         step t1-test cargo test --locked --workspace --features hosted
         ;;
     t3)
-        for bin in xous-app-signal sigchat; do
-            step "t3-rv32-$bin" cargo build --locked --release \
-                --target riscv32imac-unknown-xous-elf \
-                -p "$bin" --features pddb-real,precursor
-        done
+        step t3-rv32-sigchat cargo build --locked --release \
+            --target riscv32imac-unknown-xous-elf \
+            -p sigchat --features pddb-real,precursor
         ;;
     hw-preflight)
         tests/precursor/preflight.sh || fail=1

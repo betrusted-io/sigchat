@@ -116,7 +116,7 @@ jobs:
         working-directory: xous-app-signal
         run: >
           cargo +nightly fmt --check
-          -p xous-app-signal -p xous-signal-worker -p xous-net-bridge
+          -p xous-signal-worker -p xous-net-bridge
           -p xous-pddb-ipc -p presage-store-pddb
 
   trailing-whitespace:

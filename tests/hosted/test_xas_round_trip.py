@@ -308,7 +308,6 @@ def start_kernel(cfg: Config, env_overrides: dict[str, str] | None = None) -> su
     """Launch `cargo xtask run sigchat:...` writing combined stdout+stderr
     to cfg.kernel_log. Returns the Popen so the caller can wait/kill."""
     env = os.environ.copy()
-    env["XAS_BYPASS_PREFLIGHT"] = "1"
     env["DISPLAY"] = cfg.display
     if env_overrides:
         env.update(env_overrides)

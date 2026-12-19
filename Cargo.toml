@@ -6,7 +6,6 @@ members = [
     "crates/xous-net-bridge",
     "crates/xous-pddb-ipc",
     "crates/xous-signal-worker",
-    "crates/xous-app-signal",
 ]
 
 [workspace.package]

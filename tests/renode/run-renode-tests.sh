@@ -17,10 +17,6 @@ canonical_features="pddb-real,precursor"
 
 all_robots=(
     sigchat-smoke.robot
-    xas-pddb-probe.robot
-    xas-probe.robot
-    xas-send-batch.robot
-    xas-echo.robot
     sigchat-pddb-unlock.robot
 )
 
@@ -28,28 +24,14 @@ features_for() {
     case "$1" in
         sigchat-smoke.robot|sigchat-pddb-unlock.robot)
             echo "$canonical_features" ;;
-        xas-pddb-probe.robot)  echo "precursor,probe-pddb" ;;
-        xas-probe.robot)       echo "precursor,probe-flow" ;;
-        xas-send-batch.robot)  echo "precursor,probe-send-batch" ;;
-        xas-echo.robot)        echo "precursor,probe-echo" ;;
         *)                     echo "" ;;
     esac
 }
 
 image_features_for() {
     case "$1" in
-        xas-echo.robot)         echo "net/renode-minimal" ;;
         sigchat-pddb-unlock.robot)  echo "pddb/smalldb" ;;
         *)                      echo "" ;;
-    esac
-}
-
-app_for() {
-    case "$1" in
-        xas-pddb-probe.robot|xas-probe.robot|\
-        xas-send-batch.robot|xas-echo.robot)
-            echo "xas" ;;
-        *)  echo "sigchat" ;;
     esac
 }
 
@@ -101,37 +83,31 @@ if [ ! -d "$xous_core_dir" ]; then
     exit 2
 fi
 
+elf="$repo_root/target/riscv32imac-unknown-xous-elf/release/sigchat"
 image_dir="$xous_core_dir/target/riscv32imac-unknown-xous-elf/release"
 stamp="$xous_core_dir/target/xas-ci-bundle.stamp"
 
 ensure_image() {
-    local features="$1" image_features="${2:-}" app="${3:-sigchat}"
-    local package="$app" apps=()
-    if [ "$app" = xas ]; then
-        package=xous-app-signal
-        apps=(vault transientdisk)
-    fi
-    local elf="$repo_root/target/riscv32imac-unknown-xous-elf/release/$app"
-    local app_const="APP_NAME_${app^^}"
+    local features="$1" image_features="${2:-}"
     if [ "${SKIP_BUNDLE:-0}" = "1" ]; then
         echo "==> SKIP_BUNDLE=1: booting the existing xous.img as-is (expected features: $features — NOT verified)"
         return 0
     fi
-    echo "==> building $app (rv32, --features $features)"
+    echo "==> building sigchat (rv32, --features $features)"
     ( cd "$repo_root" && cargo build --target riscv32imac-unknown-xous-elf --release \
-        -p "$package" --features "$features" )
+        -p sigchat --features "$features" )
     local sig
-    sig="app-image-xip $app $features [$image_features] $(sha256sum "$elf" | awk '{print $1}')"
+    sig="app-image-xip $features [$image_features] $(sha256sum "$elf" | awk '{print $1}')"
     if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$sig" ] \
         && [ -f "$image_dir/xous.img" ] && [ -f "$image_dir/loader.bin" ]; then
         echo "==> image already bundled for [$features]; skipping re-bundle"
         return 0
     fi
     local apps_rs="$xous_core_dir/services/gam/src/apps.rs"
-    if [ ! -f "$apps_rs" ] || ! grep -q "\b$app_const\b" "$apps_rs"; then
-        echo "error: $apps_rs missing or lacks $app_const." >&2
+    if [ ! -f "$apps_rs" ] || ! grep -q '\bAPP_NAME_SIGCHAT\b' "$apps_rs"; then
+        echo "error: $apps_rs missing or lacks APP_NAME_SIGCHAT." >&2
         echo "  xous-core is likely on a branch whose apps/manifest.json doesn't" >&2
-        echo "  register $app. Use a branch that does." >&2
+        echo "  register sigchat. Use a branch that does." >&2
         exit 2
     fi
     echo "==> bundling xous.img (XIP) into $xous_core_dir (features: $features; image features: ${image_features:-none})"
@@ -141,8 +117,7 @@ ensure_image() {
         extra_args+=(--feature "$f")
     done
     ( cd "$xous_core_dir" && cargo xtask app-image-xip \
-        "$app:$elf" \
-        "${apps[@]}" \
+        "sigchat:$elf" \
         --kernel-feature big-heap \
         "${extra_args[@]}" \
         --git-describe "$git_describe" \
@@ -179,7 +154,7 @@ for robot in "${robots[@]}"; do
         echo "warning: no feature mapping for $robot; using canonical [$canonical_features]" >&2
         features="$canonical_features"
     fi
-    ensure_image "$features" "$(image_features_for "$robot")" "$(app_for "$robot")"
+    ensure_image "$features" "$(image_features_for "$robot")"
     run_robot "$robot"
 done
 
