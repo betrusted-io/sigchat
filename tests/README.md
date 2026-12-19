@@ -13,7 +13,7 @@ tests/
 ```
 
 Plus the in-repo unit-test suite (`cargo test --features hosted
--p xous-app-signal --bins`) — those live alongside the code
+-p sigchat`): those live alongside the code
 they exercise, not under `tests/`.
 
 ---
@@ -22,7 +22,7 @@ they exercise, not under `tests/`.
 
 | Approach | Cost / cycle | What it covers | What it misses |
 |---|---|---|---|
-| **Unit tests** (`cargo test --features hosted -p xous-app-signal --bins`) | seconds | Pure data modules (dialogue summarization, read-state aggregation, name fallback ordering) | Anything touching IPC, network, GAM, PDDB |
+| **Unit tests** (`cargo test --features hosted -p sigchat`) | seconds | Pure data modules (dialogue summarization, read-state aggregation, name fallback ordering) | Anything touching IPC, network, GAM, PDDB |
 | **Hosted** ([`tests/hosted/`](hosted/)) | seconds-to-minutes | Full Xous kernel + services + xas, real Wi-Fi via host kernel, real Signal-server round-trips, GAM rendered to a window | rv32 net stack bugs, WF200 SPI bugs, FPGA gateware bugs, real-PDDB-encryption interactions |
 | **Renode** ([`tests/renode/`](renode/)) | minutes (slow emulator) | rv32 instruction-level fidelity, real loader, real kernel, almost-real net stack | WF200 SPI (no peripheral model), real Signal-server (no internet from inside the emulator without proxy work), wall-clock timing bugs |
 | **Precursor** ([`tests/precursor/`](precursor/)) | ~30 min/cycle (build + flash) | Everything: rv32 net stack, WF200 SPI, FPGA gateware, real PDDB, real timing, real RF | Slow iteration; no breakpoints (UART only) |
@@ -42,7 +42,7 @@ contributor's toolchain.
 through Xous IPC, the network stack, GAM, or PDDB is out of
 scope.
 
-**Run:** `cargo test --features hosted -p xous-app-signal --bins`
+**Run:** `cargo test --features hosted -p sigchat`
 
 ### Hosted
 

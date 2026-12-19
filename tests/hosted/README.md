@@ -28,7 +28,7 @@ testing approaches.
 
 | File | Purpose |
 |---|---|
-| `test_link_qr.sh` | Headless smoke test: boots hosted, drives launcher to xas link screen, gates on the provisioning URL appearing in the kernel log. The cheapest end-to-end check. |
+| `test_link_qr.sh` | Headless smoke test: boots hosted, drives sigchat to its link screen, gates on the provisioning URL appearing in the kernel log. The cheapest end-to-end check. |
 | `test_send_receive.sh` | Full send/receive integration test against `signal-cli`. Six phases: PDDB-truncate guard (refs #14), boot + automated link via `signal-cli addDevice`, receive 5 messages, idle for one server-side reauth cycle, post-idle receive proof. Per-phase exit codes (0 PASS, 2 #14 regression, 3 link, 4 recv, 5 idle, 6 post-idle). Needs `signal-cli` registered on **both** `TEST_PEER_NUMBER` and `TEST_XAS_NUMBER` so it can play sender AND primary-that-approves-the-link. Phase 4 (send-from-xas) deferred — needs a compose keystroke driver. |
 | `test_signal_cli_echo.sh` | Phase 0: signal-cli bidirectional echo. Catches bad account state BEFORE xas testing. NL→US + US→NL, each timed; PASS if <10 s per direction. Exit codes 0 (both), 1 (only NL→US), 2 (only US→NL), 3 (neither). Halt the rest of the pipeline if this fails. |
 | `test_xas_round_trip.py` | xas-side round-trip after Phase 0 PASS. At launch, removes any pre-existing linked devices from the xas primary (clean state per run). Phase 1 auto-link via `signal-cli addDevice`, auto-dismisses the QR modal via `XSendEvent` so `gam_app` drains `Event::LinkComplete`. Round 1: peer→xas + xas reply ×2. Round 2: xas→peer + peer reply ×2. Each step timed; summary at exit. xas-side sends prompt the maintainer to type into the thread; timing anchors on `worker/send: handle_send entered`. |
@@ -58,29 +58,25 @@ against a known-good run.
 ## Running ad-hoc hosted with signal-cli as peer
 
 For send/receive testing you'll want a non-headless session.
-Build xas first:
+Build sigchat first:
 
 ```sh
 cd /path/to/sigchat
-cargo build --release -p xous-app-signal --features pddb-real,hosted
+cargo build --release -p sigchat --features pddb-real,hosted
 ```
 
 Then from the **xous-core** directory, which is a sibling of this repo:
 
 ```sh
 cd /path/to/xous-core
-cargo xtask run xas:../sigchat/target/release/xas
+cargo xtask run sigchat:../sigchat/target/release/sigchat
 ```
 
-`sigchat:../sigchat/target/release/sigchat` is the other cratespec this
-workspace produces: the same client rendered through xous-core's shared
-`libs/chat` UI. None of the scripts here drive it yet.
-
-Once the minifb window appears: launcher → Apps → xas → Link
-device. Scan the QR from your phone. Then send a message from
-your other Signal account to your linked phone — it should
-appear in xas's home screen within seconds. Send a reply to
-verify the outbound path.
+Once the minifb window appears: main menu → Switch to App →
+sigchat, then F1 → Link new account. Scan the QR from your phone.
+Then send a message from your other Signal account to your linked
+phone; it should appear in sigchat's chat list within seconds.
+Send a reply to verify the outbound path.
 
 `signal-cli` makes a useful test peer because you can script
 sends/receives from a separate terminal:

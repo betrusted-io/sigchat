@@ -16,7 +16,7 @@ prevention" section before running any flash command.**
 ```
 tests/precursor/
 ├── README.md            ← this file
-├── build-and-bundle.sh  ← rebuild xas + bundle a kernel image
+├── build-and-bundle.sh  ← rebuild sigchat + bundle a kernel image
 ├── flash-via-pi.sh      ← scp the image to a Pi and run usb_update.py
 ├── flash-direct.sh      ← flash directly from your build host (no Pi)
 ├── read_gitrev.py       ← read the ACTIVE SoC gateware version over
@@ -30,7 +30,7 @@ directory or the Pi's `~/xous-flash/` folder.
 
 For the faster testing approaches, see [`../hosted/`](../hosted/)
 (Xous emulator on Linux — seconds per cycle) and the unit test
-suite (`cargo test --features hosted -p xous-app-signal --bins` —
+suite (`cargo test --features hosted -p sigchat`,
 seconds, no hardware). For everything-from-scratch toolchain
 setup, see [`../../BUILDING.md`](../../BUILDING.md).
 
@@ -195,7 +195,7 @@ step requires a 25-minute flash:
 2. **Run the cheaper tests first** to fail fast on regressions
    that don't need a flash cycle:
    ```sh
-   cargo test --features hosted -p xous-app-signal --bins   # seconds
+   cargo test --features hosted -p sigchat   # seconds
    bash tests/hosted/test_link_qr.sh                        # ~minutes
    ```
 

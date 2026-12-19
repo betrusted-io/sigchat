@@ -34,7 +34,7 @@ branch, this workflow does nothing on a cron until it lands on main.
 ## .github/workflows/ci.yml
 
 ```text
-CI for xous-app-signal, mirroring betrusted-io/xous-core's gates
+CI for sigchat, mirroring betrusted-io/xous-core's gates
 (build + rustfmt + whitespace) adapted to this repo's layout.
 
 Every job that runs cargo needs the BUILDING.md sibling layout:
@@ -46,22 +46,18 @@ manifest-load time.
 ## .github/workflows/renode-ci.yml
 
 ```text
-Renode CI for xas: boots the CANONICAL image (xas ELF features
+Renode CI for sigchat: boots the CANONICAL image (sigchat ELF features
 pddb-real,precursor) under the CI-grade tests/renode/xas-ci.resc machine
-(headless SoC + EC pair, per-run 0xFF flash scratch file) and runs the four
-canonical-image robots. Mirrors the proven two-job pattern of
+(headless SoC + EC pair, per-run 0xFF flash scratch file) and runs the
+smoke robot. Mirrors the proven two-job pattern of
 tunnell/xous-core's .github/workflows/pddb-renode-ci.yml: toolchain
 resolution against the latest betrusted-io/rust release, artifact handoff
 from a build job to an emulation job, and a PINNED portable Renode.
 
-v1 scope: only the four robots that share the canonical feature set
-(xas-smoke, xas-bulk-write-boot, xas-selective-sync, xas-instrument-noise).
-The three probe robots (xas-pddb-probe, xas-probe, xas-send-batch) each
-need their own per-feature ELF variant and image bundle (see the feature
-map in tests/renode/run-renode-tests.sh), so they stay local-only via
-run-renode-tests.sh for now. Documented follow-up: build the probe
-variants as additional artifacts (or a build matrix) and run those legs
-with their own SKIP_BUNDLE image downloads.
+v1 scope: only sigchat-smoke, the robot that boots the canonical image.
+sigchat-pddb-unlock needs its own image bundle (image feature
+pddb/smalldb, see the map in tests/renode/run-renode-tests.sh), so it
+stays local-only via run-renode-tests.sh for now.
 ```
 
 ## tests/hosted/drive_compose.py
@@ -76,7 +72,17 @@ transient modal)
 ## tests/hosted/drive_link.py
 
 ```text
-Step 1: launcher main menu → Apps → xas (Signal).
+Key sequence, for sigchat: Home opens the system menu, Down and Enter
+pick "Switch to App...", and one Down passes shellchat (item 0 of the
+app list) to sigchat, Enter launches it. F1 opens the "Account and
+settings" radio list (account_menu_labels in crates/sigchat/main.rs),
+whose second entry is "Link new account". A radio list records the
+choice on Enter and submits from its own [ Okay ] row below the six
+entries: Down, Enter, five Downs, Enter. That opens the device-name
+TextEntry modal, which the calling script accepts under a retry loop
+anchored on `worker: Cmd::LinkDevice received`, because a blind Enter
+races the modal's render. This sequence was ported from the September
+2026 rename branch and has not been run since.
 ```
 
 ## tests/hosted/scan_receive.sh
@@ -85,18 +91,18 @@ Step 1: launcher main menu → Apps → xas (Signal).
 tests/hosted/scan_receive.sh
 
 Hosted-mode receive test. signal-cli sends a uniquely-marked
-message; xas's worker should pull it off the WS, decrypt, and
-emit `Event::Message` (logged as "xas/gam_app: inbound message
-from <uuid>").
+message; sigchat's worker should pull it off the WS, decrypt, and
+emit `Event::Message` (logged as "sigchat/gam_app: inbound message,
+peer <id>").
 
 *** PRECONDITION (hosted mode has no link persistence yet) ***
 
-This script does NOT link xas, it assumes xas was just linked
+This script does NOT link sigchat, it assumes sigchat was just linked
 in the *previous* run of this same kernel boot, and the worker is
 still alive holding a Manager<Registered> in memory.
 
 Practical workflow until hosted-PDDB-persistence lands (TESTING_SIGNAL_CLI.md):
-  1. Boot hosted xas: cargo xtask run xas:.../target/release/xas
+  1. Boot hosted sigchat: cargo xtask run sigchat:.../target/release/sigchat
   2. Drive Link, scan QR with the test phone, accept on phone.
   3. While the SAME kernel is still up, run this script in another
      terminal. It will signal-cli send → and watch the kernel's
@@ -125,13 +131,13 @@ Trimmed to what xas's MVP tests actually exercise.
 ## tests/hosted/test_link_qr.sh
 
 ```text
-Headless hosted-mode regression test: drive xas through the link
+Headless hosted-mode regression test: drive sigchat through the link
 flow until either Event::LinkUrl is emitted (PASS) or a timeout
 fires (FAIL).
 
 Pass criterion: the worker logs `worker/link: URL received from
-libsignal: sgnl://linkdevice?...` AND gam_app logs
-`xas/gam_app: link URL = sgnl://linkdevice?...`. Both lines mean
+libsignal: sgnl://linkdevice?...` AND the app logs
+`sigchat/gam_app: link URL = sgnl://linkdevice?...`. Both lines mean
 the URL was generated and routed all the way to the UI's modal-
 open path.
 
@@ -143,12 +149,12 @@ happens after (envelope arrival or timeout) is outside scope.
 Prerequisites:
 - xous-core checkout at $XOUS_CORE_DIR (default: the sibling
   <repo>/../xous-core), the integration branch checked out.
-- xas binary built for hosted WITH `--features link-uri-uart` at
-  target/release/xas (default $XAS_BIN_PATH): the URL log lines
+- sigchat binary built for hosted WITH `--features link-uri-uart` at
+  target/release/sigchat (default $XAS_BIN_PATH): the URL log lines
   this test greps are behind that default-off feature (default
   builds log only the URL length, the URL is the link credential
   and would otherwise leak on UART).
-  `cargo build --release -p xous-app-signal \
+  `cargo build --release -p sigchat \
     --features pddb-real,hosted,link-uri-uart`
 - X11 display reachable as $DISPLAY (default localhost:10.0;
   the test launches Xous with this DISPLAY exported and uses
@@ -168,7 +174,7 @@ Exit codes:
 ```text
 Hosted-mode send/receive integration test.
 
-Drives the full xas lifecycle against `signal-cli` as the test peer:
+Drives the full sigchat lifecycle against `signal-cli` as the test peer:
 boot → #14 PDDB-truncate guard → link → receive 5 → idle for one
 server-side reauth cycle → post-idle receive proof.
 
@@ -179,7 +185,7 @@ Prerequisites, see tests/hosted/test_env.example. Both
 TEST_PEER_NUMBER and TEST_XAS_NUMBER must be Signal accounts that
 signal-cli is registered on (`signal-cli -a $N listDevices` works
 for both). The test uses TEST_PEER_NUMBER as the sender and
-TEST_XAS_NUMBER as the primary that approves the xas link.
+TEST_XAS_NUMBER as the primary that approves the sigchat link.
 
 Exit codes:
   0, all phases passed
@@ -192,7 +198,7 @@ Exit codes:
       SignalAuthExpired emit)
   6, post-idle receive proof failed
 
-Send-from-xas (Phase 4 in the design doc) is not yet implemented , 
+Send-from-sigchat (Phase 4 in the design doc) is not yet implemented ,
 requires a keystroke driver for the compose UI. Documented inline.
 ```
 
@@ -200,11 +206,11 @@ requires a keystroke driver for the compose UI. Documented inline.
 
 ```text
 Phase 0: signal-cli bidirectional echo. Catches bad account state
-BEFORE we waste cycles on xas. Two directions, one marker each,
+BEFORE we waste cycles on sigchat. Two directions, one marker each,
 timed.
 
 See tests/hosted/test_env.example for TEST_PEER_NUMBER (NL peer)
-and TEST_XAS_NUMBER (US primary that xas links to as a secondary).
+and TEST_XAS_NUMBER (US primary that sigchat links to as a secondary).
 Both must be registered + operational on local signal-cli; see
 `signal-cli --output=plain-text listAccounts`.
 
@@ -233,7 +239,7 @@ tcpdump runs.
 ## tests/precursor/build-and-bundle.sh
 
 ```text
-Build xas + bundle a kernel image for Precursor PVT2 hardware.
+Build sigchat + bundle a kernel image for Precursor PVT2 hardware.
 
 Output: <xous-core>/target/<target>/release/xous.img
 
@@ -345,40 +351,29 @@ Env vars (defaults shown):
 ## tests/renode/run-renode-tests.sh
 
 ```text
-Renode test runner wrapper for the xas suite.
+Renode test runner wrapper for the sigchat suite.
 
-For each requested robot, builds the xas rv32 ELF with the FEATURE SET
-THAT ROBOT EXPECTS (see the map below), re-bundles loader.bin/xous.img
-into the xous-core checkout ONLY when the (features, ELF) pair actually
-changed, then invokes `renode-test` against the robot. All robots boot
-the CI-grade tests/renode/xas-ci.resc machine (headless SoC + EC pair,
-per-run 0xFF flash scratch file, file-backed UART logs under
-target/xas-ci/).
+For each requested robot, builds the sigchat rv32 ELF with the FEATURE
+SET THAT ROBOT EXPECTS (see the map below), re-bundles
+loader.bin/xous.img into the xous-core checkout ONLY when the (features,
+ELF) pair actually changed, then invokes `renode-test` against the
+robot. All robots boot the CI-grade tests/renode/xas-ci.resc machine
+(headless SoC + EC pair, per-run 0xFF flash scratch file, file-backed
+UART logs under target/xas-ci/). The bundle is sigchat alone, as on the
+device.
 
 Usage:
-  tests/renode/run-renode-tests.sh                    # xas-smoke.robot
-  tests/renode/run-renode-tests.sh xas-probe.robot    # one robot
-  tests/renode/run-renode-tests.sh xas-smoke xas-probe
-  tests/renode/run-renode-tests.sh --all              # all 9, serially,
-                                                      # with a summary
-                                                      # table; ends by
-                                                      # restoring the
-                                                      # canonical image
+  tests/renode/run-renode-tests.sh                        # sigchat-smoke.robot
+  tests/renode/run-renode-tests.sh sigchat-pddb-unlock    # one robot
+  tests/renode/run-renode-tests.sh --all                  # both, serially,
+                                                          # with a summary
+                                                          # table; ends by
+                                                          # restoring the
+                                                          # canonical image
 
-Feature map (robot -> cargo features for the xas ELF):
-  xas-smoke / xas-bulk-write-boot / xas-selective-sync /
-  xas-instrument-noise ........ pddb-real,precursor   (canonical)
-  xas-pddb-probe .............. precursor,probe-pddb
-  xas-probe ................... precursor,probe-flow
-  xas-send-batch .............. precursor,probe-send-batch
-  xas-echo .................... precursor,probe-echo
-                                + IMAGE feature net/renode-minimal:
-                                the kernel tree must be xous-core
-                                branch xas-integration-net (or any
-                                branch whose net service has that
-                                feature; the bundle fails loudly
-                                otherwise)
-  xas-pddb-unlock ............. pddb-real,precursor   (canonical)
+Feature map (robot -> cargo features for the sigchat ELF):
+  sigchat-smoke ............... pddb-real,precursor   (canonical)
+  sigchat-pddb-unlock ......... pddb-real,precursor   (canonical)
                                 + IMAGE feature pddb/smalldb: an
                                 8 MiB PDDB region, so the first-boot
                                 format the robot drives takes seconds
@@ -395,7 +390,10 @@ Environment (defaults shown):
   XOUS_CORE_DIR=<repo>/../xous-core
                              , xous-core checkout to bundle into and
                                 boot; exported so the robots and
-                                xas-ci.resc resolve the same tree
+                                xas-ci.resc resolve the same tree. The
+                                bundle regenerates its apps.rs for
+                                sigchat alone, so do not point this at
+                                a checkout another build is using
   XAS_FEATURES=<map>         , override the feature map (single-robot
                                 runs only; ignored with a warning under
                                 --all, which needs per-robot features)
@@ -413,12 +411,16 @@ Environment (defaults shown):
   RUSTUP_TOOLCHAIN           , honored if set (hosts whose stable
                                 rustc has a stale rv32 sysroot need a
                                 pinned toolchain for ALL rv32 builds)
-```
 
-## tests/renode/xas-bulk-write-boot.robot
-
-```text
-xas process starts (means xas's own boot is OK)
+The xous-core checkout must hold a services/gam/src/apps.rs that
+already names APP_NAME_SIGCHAT before the first bundle (the wrapper
+checks it; a fresh clone has none, copy one in or write it as
+BUILDING.md shows). A xous-core clone nested inside this repository
+does not bundle: cargo in its locales crate finds this workspace's
+Cargo.toml and stops with "current package believes it's in a
+workspace when it's not". Clone it beside the repository or outside it.
+The `usage` function prints lines 2 to 69 of the script, which held
+this header before the comments were moved here; it now prints code.
 ```
 
 ## tests/renode/xas-ci-common.resource
@@ -433,7 +435,7 @@ xas-ci.resc's own $ORIGIN-relative default.
 ## tests/renode/xas-ci.resc
 
 ```text
-CI-grade machine definition for the xas renode suite (headless SoC + EC
+CI-grade machine definition for the renode suite (headless SoC + EC
 pair). Derived from xous-core's emulation/tests/pddb-ci.resc, the
 upstream CI pattern validated by the pddb-fs suite, NOT from the
 interactive-dev emulation/betrusted.resc.
@@ -450,101 +452,43 @@ state pollution, the empirically confirmed cause of the boot-gate hangs;
 see scratch-notes/renode-battery-2026-07-25.md).
 ```
 
-## tests/renode/xas-echo.robot
-
-```text
-Boot + 4 echo cases; each case's socket I/O is bounded on-target at
-20 s per call. Virtual seconds, so generous is cheap.
-```
-
-## tests/renode/xas-instrument-noise.robot
-
-```text
-Boot reaches xas + PDDB password prompt: same regression-guard
-assertion as `xas-bulk-write-boot.robot`. If any of the perf/*
-log lines panics on rv32 (e.g. format-string mismatch, missing
-import), boot wedges short of this line.
-
-Performance-instrumentation smoke test.
-
-Confirms that the `perf/...` log lines compiled into xas + xous-core
-fire during boot AND don't crash the kernel/app. Specifically, this
-proves the PDDB-side instrumentation reaches the `Requesting login
-password` line (so all the per-opcode timing logs in main.rs, basis.rs,
-hw.rs survived rv32 compilation and execution).
-
-We don't assert on `perf/pddb:` lines here because the PDDB-side perf
-logs only fire when a CLIENT issues an opcode (WriteKey, DeleteKey,
-etc.). Before the user unlocks PDDB, no writes happen, so no perf/pddb
-lines appear; perf/net: lines fire only on the active network path. The
-value of this test is the "didn't crash before the password prompt"
-assertion. Real perf-line coverage comes from the hardware cold-send
-run.
-
-Run via:    tests/renode/run-renode-tests.sh xas-instrument-noise.robot
-(canonical pddb-real,precursor ELF; the wrapper builds/bundles it.)
-```
-
-## tests/renode/xas-pddb-probe.robot
-
-```text
-Probe banner, confirms the feature flag took effect.
-```
-
-## tests/renode/xas-pddb-unlock.robot
+## tests/renode/sigchat-pddb-unlock.robot
 
 ```text
 Virtual-time seconds. pddb-fs.robot budgets 600 for the smalldb
 format; the same margin is kept here.
 ```
 
-## tests/renode/xas-probe.robot
-
-```text
-Probe budget: 3 connects x 10 s timeout each on top of boot; virtual
-seconds, so generous is cheap.
-```
-
-## tests/renode/xas-selective-sync.robot
-
-```text
-The dirty-set tracking is on the boot critical path, every
-PDDB-internal sync that fires before mount goes through the
-selective `BasisCacheEntry::sync(cleanup=false)` code path. If the
-dirty-set HashSet broke construction or any mark_dirty call site
-panics, boot wedges short of the password prompt.
-
-Selective-dict-sync boot-regression test.
-
-What this verifies (locally, in Renode): boot survives the dirty-set
-tracking in `xous-core/services/pddb/src/backend/basis.rs`. Reaching
-`Requesting login password` proves:
- - `BasisCacheEntry::sync` compiled with the dirty-set field and
-   selective code path,
- - none of the mutation sites (key_update, key_remove, key_list_remove,
-   dict_add, dict_remove, dict_delete) tripped a compile- or
-   runtime-error on the `mark_dirty`/`mark_clean` calls,
- - the basis-init path through `BasisCacheEntry::mount` populates
-   `dirty_dicts: HashSet::new()` cleanly.
-
-What this DOES NOT verify (hardware-only): the `n_dicts=1` assertion , 
-that needs a mounted PDDB plus `pddb bulk_probe 1` in shellchat. On
-hardware, the maintainer flashes this build, unlocks PDDB, runs
-`pddb bulk_probe 1`, and greps the UART log for:
-
-    perf/pddb: BasisCacheEntry::sync entry basis=".System"
-      n_dicts=1 dirty_set_size=1 total_dicts=22 cleanup=false
-
-Run via:    tests/renode/run-renode-tests.sh xas-selective-sync.robot
-(canonical pddb-real,precursor ELF; the wrapper builds/bundles it.)
-```
-
-## tests/renode/xas-smoke.robot
+## tests/renode/sigchat-smoke.robot
 
 ```text
 A failed run's emulation snapshot (2 machines + 128 MiB file-backed
 flash) is huge and useless for triage; the console/kernel logs under
 target/xas-ci/ suffice. Overrides the renode-keywords default.
+
+Boot reaches sigchat's own code ("sigchat: starting"), the worker
+("sigchat: worker started") and the PDDB password prompt ("Requesting
+login password"), with no "PANIC in PID" anywhere in the console log.
+
+It replaces three xas robots that asserted the same lines and differed
+only in what a pass was meant to prove:
+ - xas-bulk-write-boot: a canonical build boots far enough that PDDB
+   finishes service registration and reaches the password prompt, so
+   no ServerNotFound cascade in llio, trng, modals or susres from an
+   app that talks to a service before xous-names has it registered.
+   "Requesting login password" fires before the first-boot format
+   prompt, so reaching it on fresh 0xFF flash needs no key injection.
+ - xas-selective-sync: the PDDB dirty-set tracking in
+   xous-core/services/pddb/src/backend/basis.rs is on the boot path;
+   every PDDB-internal sync before mount goes through
+   BasisCacheEntry::sync(cleanup=false), so a broken HashSet
+   construction or mark_dirty call site wedges boot short of the
+   prompt. The n_dicts=1 assertion needs a mounted PDDB and
+   `pddb bulk_probe 1` in shellchat on hardware; not covered here.
+ - xas-instrument-noise: the perf/* log lines compiled into xous-core
+   do not crash boot. perf/pddb lines fire only when a client issues an
+   opcode after unlock, so they are not asserted; the hardware
+   cold-send run covers them.
 ```
 
 ## tests/ci/run.sh
