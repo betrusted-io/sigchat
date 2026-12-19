@@ -33,7 +33,7 @@ jobs:
           rustup default "$RUSTC_VER"
           echo "RUSTC_VER=$RUSTC_VER" >> "$GITHUB_ENV"
 
-      - name: Check out xas
+      - name: Check out sigchat
         uses: actions/checkout@v4
         with:
           path: xous-app-signal
@@ -86,7 +86,7 @@ jobs:
       - name: Upload image artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: xas-canonical-image
+          name: sigchat-canonical-image
           if-no-files-found: error
           retention-days: 7
           path: |
@@ -102,7 +102,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - name: Check out xas
+      - name: Check out sigchat
         uses: actions/checkout@v4
         with:
           path: xous-app-signal
@@ -114,7 +114,7 @@ jobs:
       - name: Download image artifacts
         uses: actions/download-artifact@v4
         with:
-          name: xas-canonical-image
+          name: sigchat-canonical-image
           path: xous-core/target/riscv32imac-unknown-xous-elf/release
 
       - name: Download and extract Renode portable
@@ -156,10 +156,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: xas-renode-ci-results
+          name: sigchat-renode-ci-results
           if-no-files-found: warn
           retention-days: 14
           path: |
             xous-app-signal/tests/renode/renode-results/
-            xous-app-signal/target/xas-ci/*.log
+            xous-app-signal/target/sigchat-ci/*.log
             renode-run.log

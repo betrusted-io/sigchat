@@ -12,7 +12,7 @@ jobs:
   hosted-tests:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out xas
+      - name: Check out sigchat
         uses: actions/checkout@v4
         with:
           path: xous-app-signal
@@ -54,7 +54,7 @@ jobs:
   rv32-build:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out xas
+      - name: Check out sigchat
         uses: actions/checkout@v4
         with:
           path: xous-app-signal
@@ -94,14 +94,14 @@ jobs:
   rustfmt:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out xas
+      - name: Check out sigchat
         uses: actions/checkout@v4
         with:
           path: xous-app-signal
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
         run: |
-          git clone --depth 1 -b xas-v0.2 https://github.com/tunnell/xous-core.git
+          git clone --depth 1 -b sigchat-integration https://github.com/tunnell/xous-core.git
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -138,14 +138,14 @@ jobs:
   supply-chain:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out xas
+      - name: Check out sigchat
         uses: actions/checkout@v4
         with:
           path: xous-app-signal
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
         run: |
-          git clone --depth 1 -b xas-v0.2 https://github.com/tunnell/xous-core.git
+          git clone --depth 1 -b sigchat-integration https://github.com/tunnell/xous-core.git
 
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked
