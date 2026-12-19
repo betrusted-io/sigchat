@@ -4,6 +4,7 @@ version = "0.1.0"
 authors = ["john <john@nhoj.info>"]
 edition = "2018"
 description = "sigchat"
+license.workspace = true
 
 [lib]
 path = "lib.rs"
