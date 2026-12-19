@@ -150,7 +150,7 @@ Prerequisites:
 - xous-core checkout at $XOUS_CORE_DIR (default: the sibling
   <repo>/../xous-core), the integration branch checked out.
 - sigchat binary built for hosted WITH `--features link-uri-uart` at
-  target/release/sigchat (default $XAS_BIN_PATH): the URL log lines
+  target/release/sigchat (default $SIGCHAT_BIN_PATH): the URL log lines
   this test greps are behind that default-off feature (default
   builds log only the URL length, the URL is the link credential
   and would otherwise leak on UART).
@@ -182,10 +182,10 @@ Phases run sequentially; first failure exits with a per-phase code
 so a wrapper can attribute the failure to a specific path.
 
 Prerequisites, see tests/hosted/test_env.example. Both
-TEST_PEER_NUMBER and TEST_XAS_NUMBER must be Signal accounts that
+TEST_PEER_NUMBER and TEST_SIGCHAT_NUMBER must be Signal accounts that
 signal-cli is registered on (`signal-cli -a $N listDevices` works
 for both). The test uses TEST_PEER_NUMBER as the sender and
-TEST_XAS_NUMBER as the primary that approves the sigchat link.
+TEST_SIGCHAT_NUMBER as the primary that approves the sigchat link.
 
 Exit codes:
   0, all phases passed
@@ -210,7 +210,7 @@ BEFORE we waste cycles on sigchat. Two directions, one marker each,
 timed.
 
 See tests/hosted/test_env.example for TEST_PEER_NUMBER (NL peer)
-and TEST_XAS_NUMBER (US primary that sigchat links to as a secondary).
+and TEST_SIGCHAT_NUMBER (US primary that sigchat links to as a secondary).
 Both must be registered + operational on local signal-cli; see
 `signal-cli --output=plain-text listAccounts`.
 
@@ -394,7 +394,7 @@ Environment (defaults shown):
                                 bundle regenerates its apps.rs for
                                 sigchat alone, so do not point this at
                                 a checkout another build is using
-  XAS_FEATURES=<map>         , override the feature map (single-robot
+  SIGCHAT_FEATURES=<map>         , override the feature map (single-robot
                                 runs only; ignored with a warning under
                                 --all, which needs per-robot features)
   GIT_DESCRIBE / GIT_REV     , passed to xtask so xous-sign-image

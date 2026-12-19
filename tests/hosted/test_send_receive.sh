@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/test_helpers.sh"
 
 XOUS_CORE_DIR="${XOUS_CORE_DIR:-$(xas_repo_root)/../xous-core}"
-XAS_BIN_PATH="${XAS_BIN_PATH:-$(xas_repo_root)/target/release/sigchat}"
+SIGCHAT_BIN_PATH="${SIGCHAT_BIN_PATH:-$(xas_repo_root)/target/release/sigchat}"
 export DISPLAY="${DISPLAY:-localhost:10.0}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-180}"
 LINK_TIMEOUT="${LINK_TIMEOUT:-90}"
@@ -43,7 +43,7 @@ trap cleanup EXIT
 
 echo "==> tests/hosted/test_send_receive.sh"
 echo "    XOUS_CORE_DIR=$XOUS_CORE_DIR"
-echo "    XAS_BIN_PATH=$XAS_BIN_PATH"
+echo "    SIGCHAT_BIN_PATH=$SIGCHAT_BIN_PATH"
 echo "    DISPLAY=$DISPLAY"
 echo "    LOG_DIR=$LOG_DIR"
 
@@ -51,14 +51,14 @@ if ! xas_load_env; then
     echo "ERROR: tests/hosted/test_env not found (copy from test_env.example)" >&2
     exit 1
 fi
-xas_require_env TEST_PEER_NUMBER TEST_XAS_NUMBER || exit 1
+xas_require_env TEST_PEER_NUMBER TEST_SIGCHAT_NUMBER || exit 1
 xas_require_cmd signal-cli || exit 1
 xas_require_cmd xdotool || exit 1
 xas_require_cmd python3 || exit 1
 xas_require_cmd tcpdump || exit 1
 
-if [ ! -x "$XAS_BIN_PATH" ]; then
-    echo "ERROR: sigchat binary not found at $XAS_BIN_PATH" >&2
+if [ ! -x "$SIGCHAT_BIN_PATH" ]; then
+    echo "ERROR: sigchat binary not found at $SIGCHAT_BIN_PATH" >&2
     exit 1
 fi
 if ! xset q >/dev/null 2>&1; then
@@ -70,8 +70,8 @@ if ! signal-cli -a "$TEST_PEER_NUMBER" listDevices >/dev/null 2>&1; then
     echo "ERROR: signal-cli not registered on TEST_PEER_NUMBER=$TEST_PEER_NUMBER" >&2
     exit 1
 fi
-if ! signal-cli -a "$TEST_XAS_NUMBER" listDevices >/dev/null 2>&1; then
-    echo "ERROR: signal-cli not registered on TEST_XAS_NUMBER=$TEST_XAS_NUMBER" >&2
+if ! signal-cli -a "$TEST_SIGCHAT_NUMBER" listDevices >/dev/null 2>&1; then
+    echo "ERROR: signal-cli not registered on TEST_SIGCHAT_NUMBER=$TEST_SIGCHAT_NUMBER" >&2
     echo "       (need signal-cli to play 'primary' so addDevice can approve sigchat's link)" >&2
     exit 1
 fi
@@ -85,14 +85,14 @@ sleep 1
 
 (
     cd "$XOUS_CORE_DIR"
-    env XAS_PDDB_TRUNCATE_TEST=1 cargo xtask run "sigchat:$XAS_BIN_PATH" \
+    env SIGCHAT_PDDB_TRUNCATE_TEST=1 cargo xtask run "sigchat:$SIGCHAT_BIN_PATH" \
         >"$LOG_DIR/phase2-kernel.log" 2>&1
 ) &
 PHASE2_PID=$!
 
 WAIT=0
 while [ $WAIT -lt $PDDB_TRUNCATE_TIMEOUT ]; do
-    if grep -qE "XAS_PDDB_TRUNCATE_TEST: (Pass|Fail|Error)" \
+    if grep -qE "SIGCHAT_PDDB_TRUNCATE_TEST: (Pass|Fail|Error)" \
             "$LOG_DIR/phase2-kernel.log" 2>/dev/null; then
         break
     fi
@@ -100,7 +100,7 @@ while [ $WAIT -lt $PDDB_TRUNCATE_TIMEOUT ]; do
     WAIT=$((WAIT + 2))
 done
 
-PHASE2_LINE="$(grep -oE 'XAS_PDDB_TRUNCATE_TEST: [^$]*' \
+PHASE2_LINE="$(grep -oE 'SIGCHAT_PDDB_TRUNCATE_TEST: [^$]*' \
     "$LOG_DIR/phase2-kernel.log" 2>/dev/null | head -1)"
 
 pkill -f "xous-kernel" 2>/dev/null || true
@@ -109,7 +109,7 @@ wait "$PHASE2_PID" 2>/dev/null || true
 sleep 1
 
 if [ -z "$PHASE2_LINE" ]; then
-    echo "FAIL: Phase 2 — XAS_PDDB_TRUNCATE_TEST did not emit a result within ${PDDB_TRUNCATE_TIMEOUT}s" >&2
+    echo "FAIL: Phase 2 — SIGCHAT_PDDB_TRUNCATE_TEST did not emit a result within ${PDDB_TRUNCATE_TIMEOUT}s" >&2
     record_phase "Phase 2 (#14)" "FAIL" "no result emitted"
     exit 2
 fi
@@ -159,7 +159,7 @@ fi
 
 (
     cd "$XOUS_CORE_DIR"
-    cargo xtask run "sigchat:$XAS_BIN_PATH" >"$KERNEL_LOG" 2>&1
+    cargo xtask run "sigchat:$SIGCHAT_BIN_PATH" >"$KERNEL_LOG" 2>&1
 ) &
 XOUS_BG_PID=$!
 echo "    Xous bg PID=$XOUS_BG_PID"
@@ -218,7 +218,7 @@ fi
 LINK_URL="${LINK_URL//&amp;/&}"
 
 echo "    approving link via signal-cli addDevice"
-if ! signal-cli -a "$TEST_XAS_NUMBER" addDevice --uri "$LINK_URL" \
+if ! signal-cli -a "$TEST_SIGCHAT_NUMBER" addDevice --uri "$LINK_URL" \
         >>"$SIGNAL_CLI_LOG" 2>&1; then
     echo "FAIL: Phase 1 — signal-cli addDevice rejected the URL" >&2
     tail -5 "$SIGNAL_CLI_LOG" >&2
@@ -253,7 +253,7 @@ PHASE3_PASS=0
 for i in $(seq 1 "$RECEIVE_COUNT"); do
     MSG_BODY="test_send_receive phase3 msg#$i $(date +%s%N)"
     SEND_START_MS=$(date +%s%3N)
-    if ! signal-cli -a "$TEST_PEER_NUMBER" send -m "$MSG_BODY" "$TEST_XAS_NUMBER" \
+    if ! signal-cli -a "$TEST_PEER_NUMBER" send -m "$MSG_BODY" "$TEST_SIGCHAT_NUMBER" \
             >>"$SIGNAL_CLI_LOG" 2>&1; then
         echo "FAIL: Phase 3 msg #$i — signal-cli send rejected" >&2
         record_phase "Phase 3 (recv)" "FAIL" "send failed at msg #$i"
@@ -339,7 +339,7 @@ echo
 echo "==> Phase 6: post-idle receive proof"
 PHASE6_START_LINE="$(wc -l < "$KERNEL_LOG")"
 PHASE6_BODY="test_send_receive phase6 $(date +%s%N)"
-if ! signal-cli -a "$TEST_PEER_NUMBER" send -m "$PHASE6_BODY" "$TEST_XAS_NUMBER" \
+if ! signal-cli -a "$TEST_PEER_NUMBER" send -m "$PHASE6_BODY" "$TEST_SIGCHAT_NUMBER" \
         >>"$SIGNAL_CLI_LOG" 2>&1; then
     echo "FAIL: Phase 6 — signal-cli send rejected" >&2
     record_phase "Phase 6 (post-idle)" "FAIL" "send rejected"

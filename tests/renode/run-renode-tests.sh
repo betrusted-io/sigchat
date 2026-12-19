@@ -56,9 +56,9 @@ if [ "$all_mode" = "1" ]; then
         exit 2
     fi
     robots=("${all_robots[@]}")
-    if [ -n "${XAS_FEATURES:-}" ]; then
-        echo "warning: XAS_FEATURES is ignored under --all (per-robot map applies)" >&2
-        unset XAS_FEATURES
+    if [ -n "${SIGCHAT_FEATURES:-}" ]; then
+        echo "warning: SIGCHAT_FEATURES is ignored under --all (per-robot map applies)" >&2
+        unset SIGCHAT_FEATURES
     fi
 fi
 [ "${#robots[@]}" -gt 0 ] || robots=(sigchat-smoke.robot)
@@ -149,7 +149,7 @@ run_robot() {
 }
 
 for robot in "${robots[@]}"; do
-    features="${XAS_FEATURES:-$(features_for "$robot")}"
+    features="${SIGCHAT_FEATURES:-$(features_for "$robot")}"
     if [ -z "$features" ]; then
         echo "warning: no feature mapping for $robot; using canonical [$canonical_features]" >&2
         features="$canonical_features"

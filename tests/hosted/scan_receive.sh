@@ -25,7 +25,7 @@ if ! xas_load_env; then
     exit 2
 fi
 
-xas_require_env TEST_PEER_NUMBER TEST_XAS_NUMBER || exit 2
+xas_require_env TEST_PEER_NUMBER TEST_SIGCHAT_NUMBER || exit 2
 xas_require_cmd signal-cli || exit 2
 
 echo "=== Topology check ==="
@@ -57,15 +57,15 @@ echo ""
 TS=$(date +%s)
 MARKER="${MESSAGE_TEXT} [recv-${TS}]"
 
-echo "=== Clearing signal-cli session for $TEST_XAS_NUMBER ==="
-xas_clear_signal_cli_sessions "$TEST_PEER_NUMBER" "$TEST_XAS_NUMBER" || true
+echo "=== Clearing signal-cli session for $TEST_SIGCHAT_NUMBER ==="
+xas_clear_signal_cli_sessions "$TEST_PEER_NUMBER" "$TEST_SIGCHAT_NUMBER" || true
 echo ""
 
 LOG_OFFSET=$(wc -c < "$KERNEL_LOG")
 
 echo "=== Sending marker via signal-cli ==="
-echo "$ signal-cli -a $TEST_PEER_NUMBER send -m '$MARKER' $TEST_XAS_NUMBER"
-if ! signal-cli -a "$TEST_PEER_NUMBER" send -m "$MARKER" "$TEST_XAS_NUMBER"; then
+echo "$ signal-cli -a $TEST_PEER_NUMBER send -m '$MARKER' $TEST_SIGCHAT_NUMBER"
+if ! signal-cli -a "$TEST_PEER_NUMBER" send -m "$MARKER" "$TEST_SIGCHAT_NUMBER"; then
     echo "ERROR: signal-cli send failed" >&2
     exit 1
 fi

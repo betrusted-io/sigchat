@@ -5,7 +5,7 @@ set -o pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 XOUS_CORE_DIR="${XOUS_CORE_DIR:-$REPO_ROOT/../xous-core}"
-XAS_BIN_PATH="${XAS_BIN_PATH:-$REPO_ROOT/target/release/sigchat}"
+SIGCHAT_BIN_PATH="${SIGCHAT_BIN_PATH:-$REPO_ROOT/target/release/sigchat}"
 export DISPLAY="${DISPLAY:-localhost:10.0}"
 LINK_TIMEOUT="${LINK_TIMEOUT:-90}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-180}"
@@ -27,12 +27,12 @@ trap cleanup EXIT
 
 echo "==> tests/hosted/test_link_qr.sh"
 echo "    XOUS_CORE_DIR=$XOUS_CORE_DIR"
-echo "    XAS_BIN_PATH=$XAS_BIN_PATH"
+echo "    SIGCHAT_BIN_PATH=$SIGCHAT_BIN_PATH"
 echo "    DISPLAY=$DISPLAY"
 echo "    LOG_DIR=$LOG_DIR"
 
-if [ ! -x "$XAS_BIN_PATH" ]; then
-    echo "ERROR: sigchat binary not found at $XAS_BIN_PATH" >&2
+if [ ! -x "$SIGCHAT_BIN_PATH" ]; then
+    echo "ERROR: sigchat binary not found at $SIGCHAT_BIN_PATH" >&2
     exit 1
 fi
 if ! xset q >/dev/null 2>&1; then
@@ -54,7 +54,7 @@ fi
 echo "==> launching hosted Xous"
 (
     cd "$XOUS_CORE_DIR"
-    cargo xtask run "sigchat:$XAS_BIN_PATH" >"$KERNEL_LOG" 2>&1
+    cargo xtask run "sigchat:$SIGCHAT_BIN_PATH" >"$KERNEL_LOG" 2>&1
 ) &
 XOUS_BG_PID=$!
 

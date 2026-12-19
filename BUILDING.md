@@ -297,7 +297,7 @@ linked-device slots on that account, so remove stale entries.
 ```sh
 cd ~/code/sigchat
 export DISPLAY=:1 XOUS_CORE_DIR=$HOME/code/xous-core
-export XAS_BIN_PATH=$HOME/code/sigchat/target/release/sigchat
+export SIGCHAT_BIN_PATH=$HOME/code/sigchat/target/release/sigchat
 export BOOT_TIMEOUT=600 LINK_TIMEOUT=180 KEEP_LOGS=1
 bash tests/hosted/test_link_qr.sh
 ```
@@ -319,7 +319,7 @@ a headless box wrap the command in `xvfb-run -a -s "-screen 0 1024x768x24"`.
 
 `tests/hosted/test_signal_cli_echo.sh`, `test_send_receive.sh` and
 `test_xas_round_trip.py` need `signal-cli` with two registered test
-accounts (`TEST_XAS_NUMBER`, the primary the device links into, and
+accounts (`TEST_SIGCHAT_NUMBER`, the primary the device links into, and
 `TEST_PEER_NUMBER`, the remote peer) in `tests/hosted/test_env`
 (gitignored; copy `test_env.example`). Registration needs two phone
 numbers, SMS codes and a captcha; it is a human step and is not covered

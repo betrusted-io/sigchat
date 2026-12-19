@@ -30,7 +30,7 @@ if ! xas_load_env; then
     echo "ERROR: tests/hosted/test_env not found (copy from test_env.example)" >&2
     exit 64
 fi
-xas_require_env TEST_PEER_NUMBER TEST_XAS_NUMBER || exit 64
+xas_require_env TEST_PEER_NUMBER TEST_SIGCHAT_NUMBER || exit 64
 xas_require_cmd signal-cli || exit 64
 xas_require_cmd python3 || exit 64
 
@@ -38,8 +38,8 @@ if ! signal-cli -a "$TEST_PEER_NUMBER" listDevices >/dev/null 2>&1; then
     echo "ERROR: TEST_PEER_NUMBER not registered on local signal-cli" >&2
     exit 64
 fi
-if ! signal-cli -a "$TEST_XAS_NUMBER" listDevices >/dev/null 2>&1; then
-    echo "ERROR: TEST_XAS_NUMBER not registered on local signal-cli" >&2
+if ! signal-cli -a "$TEST_SIGCHAT_NUMBER" listDevices >/dev/null 2>&1; then
+    echo "ERROR: TEST_SIGCHAT_NUMBER not registered on local signal-cli" >&2
     exit 64
 fi
 
@@ -80,19 +80,19 @@ run_direction() {
 }
 
 echo "==> draining pending receive on both accounts"
-signal-cli -a "$TEST_XAS_NUMBER" receive --timeout 2 >>"$LOG_DIR/drain.log" 2>&1 || true
+signal-cli -a "$TEST_SIGCHAT_NUMBER" receive --timeout 2 >>"$LOG_DIR/drain.log" 2>&1 || true
 signal-cli -a "$TEST_PEER_NUMBER" receive --timeout 2 >>"$LOG_DIR/drain.log" 2>&1 || true
 
 echo
 echo "==> NL → US"
 NL_US_RC=0
-run_direction "$TEST_PEER_NUMBER" "$TEST_XAS_NUMBER" "NL-to-US" "$NL_TO_US_LOG" \
+run_direction "$TEST_PEER_NUMBER" "$TEST_SIGCHAT_NUMBER" "NL-to-US" "$NL_TO_US_LOG" \
     || NL_US_RC=1
 
 echo
 echo "==> US → NL"
 US_NL_RC=0
-run_direction "$TEST_XAS_NUMBER" "$TEST_PEER_NUMBER" "US-to-NL" "$US_TO_NL_LOG" \
+run_direction "$TEST_SIGCHAT_NUMBER" "$TEST_PEER_NUMBER" "US-to-NL" "$US_TO_NL_LOG" \
     || US_NL_RC=1
 
 echo

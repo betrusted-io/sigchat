@@ -1469,10 +1469,10 @@ fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, bo
 }
 
 fn seed_mock_messages_if_requested(app: &mut AppStub) {
-    if std::env::var("XAS_MOCK_MESSAGES").ok().as_deref() != Some("1") {
+    if std::env::var("SIGCHAT_MOCK_MESSAGES").ok().as_deref() != Some("1") {
         return;
     }
-    log::info!("sigchat: XAS_MOCK_MESSAGES=1, seeding mock history");
+    log::info!("sigchat: SIGCHAT_MOCK_MESSAGES=1, seeding mock history");
 
     let now_ms = unix_now_ms();
     let alice = Uuid::from_u128(0x0a11ce_aaaaaa_bbbbbb_cccccc_dddddd_001);
@@ -1612,11 +1612,11 @@ fn wrapped_main() -> ! {
     log::info!("sigchat: worker started");
 
     #[cfg(feature = "pddb-real")]
-    if std::env::var("XAS_PDDB_TRUNCATE_TEST").is_ok() {
+    if std::env::var("SIGCHAT_PDDB_TRUNCATE_TEST").is_ok() {
         let backend = match presage_store_pddb::PddbBackend::connect() {
             Ok(b) => b,
             Err(e) => {
-                log::error!("XAS_PDDB_TRUNCATE_TEST: connect: {}", e);
+                log::error!("SIGCHAT_PDDB_TRUNCATE_TEST: connect: {}", e);
                 std::process::exit(1);
             }
         };
@@ -1624,17 +1624,17 @@ fn wrapped_main() -> ! {
             match backend.try_mount() {
                 Ok(true) => {}
                 Ok(false) => {
-                    log::error!("XAS_PDDB_TRUNCATE_TEST: try_mount declined");
+                    log::error!("SIGCHAT_PDDB_TRUNCATE_TEST: try_mount declined");
                     std::process::exit(1);
                 }
                 Err(e) => {
-                    log::error!("XAS_PDDB_TRUNCATE_TEST: try_mount: {}", e);
+                    log::error!("SIGCHAT_PDDB_TRUNCATE_TEST: try_mount: {}", e);
                     std::process::exit(1);
                 }
             }
         }
         let result = presage_store_pddb::smoke_put_truncates(&backend);
-        log::info!("XAS_PDDB_TRUNCATE_TEST: {:?}", result);
+        log::info!("SIGCHAT_PDDB_TRUNCATE_TEST: {:?}", result);
         match result {
             presage_store_pddb::SmokeResult::Pass => std::process::exit(0),
             _ => std::process::exit(1),

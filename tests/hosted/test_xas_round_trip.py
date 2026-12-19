@@ -15,7 +15,7 @@ Exit codes:
   5 — Round 2 (send-recv) failed
 
 Env: tests/hosted/test_env supplies TEST_PEER_NUMBER (NL peer) and
-TEST_XAS_NUMBER (US primary that signal-cli runs against; xas
+TEST_SIGCHAT_NUMBER (US primary that signal-cli runs against; xas
 links here as a secondary). KEEP_LOGS=1 preserves $LOG_DIR.
 """
 
@@ -37,12 +37,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_XOUS_CORE = REPO_ROOT.parent / "xous-core"
-DEFAULT_XAS_BIN = REPO_ROOT / "target/release/sigchat"
+DEFAULT_SIGCHAT_BIN = REPO_ROOT / "target/release/sigchat"
 
 BOOT_TIMEOUT = int(os.environ.get("BOOT_TIMEOUT", 180))
 LINK_TIMEOUT = int(os.environ.get("LINK_TIMEOUT", 90))
 RECV_TIMEOUT = int(os.environ.get("RECV_TIMEOUT", 60))
-SEND_PROMPT_TIMEOUT = int(os.environ.get("XAS_SEND_PROMPT_TIMEOUT", 300))
+SEND_PROMPT_TIMEOUT = int(os.environ.get("SIGCHAT_SEND_PROMPT_TIMEOUT", 300))
 WIPE_PDDB = os.environ.get("WIPE_PDDB", "1") == "1"
 KEEP_LOGS = os.environ.get("KEEP_LOGS", "0") == "1"
 
@@ -585,7 +585,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--xous-core",
                    default=os.environ.get("XOUS_CORE_DIR", str(DEFAULT_XOUS_CORE)))
     p.add_argument("--xas-bin",
-                   default=os.environ.get("XAS_BIN_PATH", str(DEFAULT_XAS_BIN)))
+                   default=os.environ.get("SIGCHAT_BIN_PATH", str(DEFAULT_SIGCHAT_BIN)))
     p.add_argument("--display",
                    default=os.environ.get("DISPLAY", "localhost:10.0"))
     return p.parse_args()
@@ -593,9 +593,9 @@ def parse_args() -> argparse.Namespace:
 def setup(args) -> State:
     env = load_env()
     peer = env.get("TEST_PEER_NUMBER", "").strip()
-    xas = env.get("TEST_XAS_NUMBER", "").strip()
+    xas = env.get("TEST_SIGCHAT_NUMBER", "").strip()
     if not peer or not xas:
-        die(1, "TEST_PEER_NUMBER / TEST_XAS_NUMBER missing from test_env")
+        die(1, "TEST_PEER_NUMBER / TEST_SIGCHAT_NUMBER missing from test_env")
 
     for cmd in ("signal-cli", "cargo", "xdotool", "python3"):
         require_cmd(cmd)
@@ -671,7 +671,7 @@ def main() -> int:
 
     print("==> tests/hosted/test_xas_round_trip.py")
     print(f"    XOUS_CORE_DIR={cfg.xous_core}")
-    print(f"    XAS_BIN_PATH={cfg.xas_bin}")
+    print(f"    SIGCHAT_BIN_PATH={cfg.xas_bin}")
     print(f"    DISPLAY={cfg.display}")
     print(f"    LOG_DIR={cfg.log_dir}")
 

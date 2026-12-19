@@ -10,7 +10,7 @@ TEST_PEER_NUMBER="+15550100"
 # The Signal account that xas is linked to as a secondary (the
 # "device under test"). signal-cli sends here in the receive test;
 # xas sends from here in the send test.
-TEST_XAS_NUMBER="+15550101"
+TEST_SIGCHAT_NUMBER="+15550101"
 
 # Optional: override signal-cli's data dir (defaults to
 # ~/.local/share/signal-cli).
