@@ -1,15 +1,8 @@
-// this is a stub for a wrapped libsignal
-
-
-// use org.whispersystems.signalservice.api.push.SignalServiceAddress;
 pub struct SignalServiceAddress {}
 impl SignalServiceAddress {
     pub const DEFAULT_DEVICE_ID: u32 = 0;
 }
 
-////////////////////////////////////////////////////////
-
-// use org.whispersystems.signalservice.api.util.DeviceNameUtil;
 pub struct DeviceNameUtil {}
 impl DeviceNameUtil {
     pub fn encrypt_device_name(_device_name: &str, _aci_private_key: IdentityKey) -> String {
@@ -17,16 +10,12 @@ impl DeviceNameUtil {
     }
 }
 
-////////////////////////////////////////////////////////
-
-// use org.whispersystems.signalservice.internal.crypto.PrimaryProvisioningCipher;
 pub struct PrimaryProvisioningCipher {}
 impl PrimaryProvisioningCipher {
     pub fn new(_stub: Option<String>) -> PrimaryProvisioningCipher {
         PrimaryProvisioningCipher {}
     }
     pub fn decrypt(&self, _temp_identity: IdentityKeyPair, bytes: Vec<u8>) -> ProvisionMessage {
-        //log::info!("temp_identity: {:?}", temp_identity);
         log::info!("raw uuid Protocol Buffer: {:?}", bytes);
         ProvisionMessage {
             number: "STUB number".to_string(),
@@ -68,13 +57,6 @@ impl ProvisionMessage {
     }
 }
 
-////////////////////////////////////////////////////////
-
-// https://github.com/signalapp/Signal-Android/blob/d2053d2db7b1b930b7058ce5506dd6037ac3b808/libsignal-service/src/main/protowire/Provisioning.proto#L13C9-L15
-//
-// message ProvisioningUuid {
-//   optional string uuid = 1;
-// }
 pub struct ProvisioningUuid {
     pub id: String,
 }
@@ -87,9 +69,6 @@ impl ProvisioningUuid {
     }
 }
 
-//////////////////////////////////////////////////////////
-
-// use org.signal.libsignal.protocol.IdentityKey;
 pub struct IdentityKey {
     pub key: String,
 }
@@ -103,14 +82,12 @@ impl IdentityKey {
     }
 }
 
-// use org.signal.libsignal.protocol.IdentityKeyPair;
 pub struct IdentityKeyPair {
     pub service_id: String,
     pub djb_identity_key: IdentityKey,
     pub djb_private_key: IdentityKey,
 }
 
-// use org.signal.libsignal.protocol.ecc.Curve;
 pub struct Curve {}
 impl Curve {
     pub fn generate_key_pair() -> DjbKeyPair {
@@ -134,7 +111,6 @@ impl DjbKeyPair {
     }
 }
 
-// https://github.com/AsamK/signal-cli/blob/375bdb79485ec90beb9a154112821a4657740b7a/lib/src/main/java/org/asamk/signal/manager/util/KeyUtils.java#L45-L51
 pub fn generate_identity_key_pair() -> IdentityKeyPair {
     let djb_key_pair = Curve::generate_key_pair();
     let djb_identity_key = IdentityKey::new(djb_key_pair.get_public_key().key);

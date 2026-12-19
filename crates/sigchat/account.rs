@@ -7,18 +7,6 @@ use std::io::{Error, ErrorKind, Read, Write};
 use std::str::FromStr;
 use url::Host;
 
-/// The Account struct is architected as a cache over a pddb dictionary.
-///
-/// * Creating a new Account inherently involves writing to pddb
-/// * Each field has a 1:1 relationship with a pddb.key.
-/// * Field values are able to be set individually
-///
-/// Steps to ensure consistency:
-/// * the default values in a new Account are first written to pddb, and then read back into the struct.
-/// * all fields must be successfully read from pddb or read fails with Error
-/// * setting a value requires a successful writes to pddb before updating the field
-///
-
 #[allow(dead_code)]
 pub struct Account {
     pddb: Pddb,
@@ -69,20 +57,6 @@ const STORE_MANIFEST_VERSION_KEY: &str = "store_manifest_version";
 const STORE_MANIFEST_KEY: &str = "store_manifest";
 
 impl Account {
-    /// Create a new Account stored in pddb with default values
-    ///
-    /// This function saves default values for each field in the pddb
-    /// and then calls read() to load the values into the Account struct
-    ///
-    /// # Arguments
-    /// * `pddb_dict` - pddb dictionary name to hold the Account
-    /// * `host` - Signal host server (immutable)
-    /// * `service_environment` - Signal service-environment (immutable)
-    ///
-    /// # Returns
-    ///
-    /// a new Account with default values
-    ///
     pub fn new(
         pddb_dict: &str,
         host: &Host,
@@ -128,15 +102,6 @@ impl Account {
         Account::read(pddb_dict)
     }
 
-    // retrieves an existing Account from the pddb
-    //
-    // # Arguments
-    // * `pddb_dict` - the pddb dictionary name holding the Account
-    //
-    // # Returns
-    //
-    // a Account with values read from pddb_dict
-    //
     pub fn read(pddb_dict: &str) -> Result<Account, Error> {
         let pddb = pddb::Pddb::new();
         pddb.try_mount();
@@ -233,10 +198,6 @@ impl Account {
         }
     }
 
-    /// Delete this Account key/value from the pddb
-    ///
-    /// While this Account struct will persist in memory, a subsequent Account.read() will fail
-    ///
     pub fn delete(pddb_dict: &str) -> Result<(), Error> {
         let pddb = pddb::Pddb::new();
         pddb.try_mount();
@@ -245,36 +206,15 @@ impl Account {
         Ok(())
     }
 
-    /// link to an existing Signal Account as a secondary device
-    ///
-    /// Confirm that the state of the Signal Account is OK before linking
-    /// https://github.com/AsamK/signal-cli/blob/375bdb79485ec90beb9a154112821a4657740b7a/lib/src/main/java/org/asamk/signal/manager/internal/ProvisioningManagerImpl.java#L200-L239
-    ///
-    /// # Arguments
-    ///
-    /// * `device_name` - name to describe this new device
-    /// * `provisioning_msg` - obtained from the Signal server
-    ///
-    /// # Returns
-    ///
-    /// true on success
-    ///
     pub fn link(
         &mut self,
         device_name: &str,
         provisioning_msg: ProvisionMessage,
     ) -> Result<bool, Error> {
-        // Check if this device can be relinked
         if self.is_primary_device() {
             log::warn!("failed to link device as already registered as primary");
             return Ok(false);
         }
-        // TODO complete link pre-checks
-        // } else if self.is_registered()
-        // && self.service_environment() != provisioning_msg.service_environment{
-        //     log::warn!("failed to link device as already registered in different Service Environment");
-        //     return Ok(false);
-        // }
 
         let aci = provisioning_msg.aci;
         self.set(ACI_IDENTITY_PRIVATE_KEY, Some(&aci.djb_private_key.key))?;
@@ -309,17 +249,6 @@ impl Account {
         self.set(STORE_LAST_RECEIVE_TIMESTAMP_KEY, Some("0"))?;
         self.set(STORE_MANIFEST_VERSION_KEY, Some("-1"))?;
         self.set(STORE_MANIFEST_KEY, None)?;
-
-        // TODO complete registration setup
-        // https://github.com/AsamK/signal-cli/blob/375bdb79485ec90beb9a154112821a4657740b7a/lib/src/main/java/org/asamk/signal/manager/storage/SignalAccount.java#L270-L306
-        // getRecipientTrustedResolver().resolveSelfRecipientTrusted(getSelfRecipientAddress());
-        // getSenderKeyStore().deleteAll();
-        // trustSelfIdentity(ServiceIdType.ACI);
-        // trustSelfIdentity(ServiceIdType.PNI);
-        // aciAccountData.getSessionStore().archiveAllSessions();
-        // pniAccountData.getSessionStore().archiveAllSessions();
-        // clearAllPreKeys();
-        // getKeyValueStore().storeEntry(lastRecipientsRefresh, null);
 
         Ok(true)
     }
@@ -362,19 +291,6 @@ impl Account {
         get(&self.pddb, &self.pddb_dict, key)
     }
 
-    // Sets the value of a pddb_key / field in the Account
-    //
-    // To guarantee consistency, the value is saved to the pddb and,
-    // on success, set to the corresponding field in the Account struct.
-    //
-    // # Arguments
-    // * `key` - the pddb_key corresponding to the Account field
-    // * `value` - the value to save into the Account field (and pddb)
-    //
-    // # Returns
-    //
-    // Ok()
-    //
     fn set(&mut self, key: &str, value: Option<&str>) -> Result<(), Error> {
         let owned_value = value.map(str::to_string);
         match set(&self.pddb, &self.pddb_dict, key, value) {
@@ -434,7 +350,6 @@ fn get(pddb: &Pddb, dict: &str, key: &str) -> Result<Option<String>, Error> {
 
 fn set(pddb: &Pddb, dict: &str, key: &str, value: Option<&str>) -> Result<(), Error> {
     log::info!("set '{}' = '{:?}'", key, value);
-    // delete key first to ensure data in a prior longer key is gone
     pddb.delete_key(dict, key, None).ok();
     if let Some(value) = value {
         match pddb.get(dict, key, None, true, true, None, None::<fn()>) {

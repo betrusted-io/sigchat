@@ -75,17 +75,6 @@ impl SignalWS {
         });
     }
 
-    /// Reads a msg from the websocket with optional timeout
-    ///
-    /// Hint: timeout = None is more efficient than Some(Duration(1)
-    ///
-    /// # Arguments
-    ///
-    /// * `timeout` - a duration before the read operation times-out and returns
-    ///
-    /// # Returns
-    /// a message read from the websocket or ErrorKind::TimedOut
-    ///
     pub fn read(&mut self, timeout: Option<Duration>) -> Result<Message, Error> {
         match timeout {
             Some(duration) => {
@@ -136,13 +125,6 @@ impl SignalWS {
         todo!()
     }
 
-    /// Make a websocket connection to host server
-    ///
-    /// # Arguments
-    /// * `url` - url of Signal server
-    ///
-    /// # Returns
-    ///
     fn connect(url: &Url) -> Result<WebSocket<StreamOwned<ClientConnection, TcpStream>>, Error> {
         log::info!("attempting websocket connection to {}", url.as_str());
         let host = url.host_str().expect("failed to extract host from url");

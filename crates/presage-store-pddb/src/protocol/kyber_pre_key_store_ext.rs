@@ -1,14 +1,3 @@
-//! `KyberPreKeyStoreExt` — last-resort prekey storage + stale-time
-//! bookkeeping. Five methods.
-//!
-//! `mark_all_one_time_kyber_pre_keys_stale_if_necessary` and
-//! `delete_all_stale_one_time_kyber_pre_keys` are stubbed to
-//! `unimplemented!()` matching presage-store-sqlite's own approach
-//! (presage-store-sqlite/src/protocol.rs:530-544 upstream — both
-//! return `unimplemented!("should not be used yet")`). presage's
-//! manager doesn't currently call them; the upstream comment is "this
-//! seems unused on the trunk".
-
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use presage::libsignal_service::pre_keys::KyberPreKeyStoreExt;
@@ -30,7 +19,7 @@ impl KyberPreKeyStoreExt for PddbProtocolStore {
         kyber_prekey_id: KyberPreKeyId,
         record: &KyberPreKeyRecord,
     ) -> Result<(), SignalProtocolError> {
-        store_envelope(self, kyber_prekey_id, record, /* is_last_resort */ true)
+        store_envelope(self, kyber_prekey_id, record, true)
     }
 
     async fn load_last_resort_kyber_pre_keys(&self) -> Result<Vec<KyberPreKeyRecord>, SignalProtocolError> {

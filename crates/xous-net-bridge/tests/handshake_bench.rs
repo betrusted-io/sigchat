@@ -1,35 +1,3 @@
-//! Baseline measurement for issue #1 (send latency): TLS handshake cost
-//! with vs without the shared-Arc<ClientConfig> change ("Stage 0" in the
-//! issue's history).
-//!
-//! This is **not** a "send pipeline" measurement — it isolates the TLS
-//! handshake cost, which is the variable Stage 0 directly reduces. Pipeline-
-//! level measurement requires hardware or a real Signal account.
-//!
-//! Two scenarios per target:
-//!
-//! 1. **shared**: `tls_connect_with_config` reusing one `Arc<ClientConfig>` across all iterations. The Stage
-//!    0 path. The first handshake is full; every subsequent handshake should be a TLS 1.3 PSK resumption
-//!    (5-15 ms on x86_64 vs. 50-200 ms full).
-//! 2. **per-call**: legacy `tls_connect` constructing a fresh ClientConfig every iteration. The pre-Stage-0
-//!    path. Every handshake is a full handshake; resumption is silently disabled.
-//!
-//! Two targets:
-//!
-//! - `localhost`: in-process rustls server with self-signed cert. Removes network and load-balancer variance.
-//!   Lower-bound numbers.
-//! - `chat.signal.org:443`: real Signal endpoint. Includes network RTT and any load-balancer ticket-rejection
-//!   noise. Note: measurement showed chat.signal.org never issues session tickets, so resumption cannot
-//!   engage against production (see issue #1). Skipped automatically if `XAS_BENCH_NET=1` is not set in the
-//!   environment, because production runs of `cargo test` shouldn't hit the live Signal infrastructure.
-//!
-//! Run with:
-//!
-//! ```sh
-//! cargo test --release -p xous-net-bridge --test handshake_bench -- --nocapture
-//! XAS_BENCH_NET=1 cargo test --release -p xous-net-bridge --test handshake_bench -- --nocapture
-//! ```
-
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -46,10 +14,6 @@ use xous_net_bridge::{RustlsStream, signal_production_roots, tls_connect, tls_co
 
 const ITERS: usize = 20;
 
-/// In-memory ClientSessionStore that counts inserts/takes. Lets the bench
-/// distinguish "resumption is working but provides no measurable savings"
-/// from "resumption never engaged." Without this, identical timings could
-/// mean either case.
 struct CountingStore {
     tls13: Mutex<Vec<(ServerName<'static>, Tls13ClientSessionValue)>>,
     inserts: AtomicUsize,
@@ -152,12 +116,7 @@ impl Stats {
 
     fn p99_ms(&self) -> f64 { percentile(&self.samples_us, 0.99) as f64 / 1000.0 }
 
-    fn first_ms(&self) -> f64 {
-        // After sort the original order is lost; first-iteration cost is
-        // typically the max, since it's the only full handshake when
-        // resumption works. Approximate via max.
-        self.samples_us.last().copied().unwrap_or(0) as f64 / 1000.0
-    }
+    fn first_ms(&self) -> f64 { self.samples_us.last().copied().unwrap_or(0) as f64 / 1000.0 }
 }
 
 impl fmt::Display for Stats {
@@ -176,11 +135,6 @@ impl fmt::Display for Stats {
 }
 
 fn drive_handshake_then_close(stream: &mut RustlsStream) -> std::io::Result<()> {
-    // For chat.signal.org: write a minimal HTTP/1.1 GET so the handshake
-    // completes and the server replies. Read until EOF so any post-handshake
-    // NewSessionTicket frames are processed by the client (otherwise the
-    // ticket arrives but our caller drops the stream before rustls reads it,
-    // and the cache stays empty).
     stream.write_all(b"GET / HTTP/1.1\r\nHost: chat.signal.org\r\nConnection: close\r\n\r\n")?;
     stream.flush()?;
     let mut sink = [0u8; 4096];
@@ -196,7 +150,6 @@ fn drive_handshake_then_close(stream: &mut RustlsStream) -> std::io::Result<()> 
 
 fn drive_local_handshake(stream: &mut RustlsStream) -> std::io::Result<()> {
     stream.flush()?;
-    // Read the greeting AND drain to EOF so post-handshake tickets land.
     let mut sink = [0u8; 64];
     let n = stream.read(&mut sink)?;
     assert!(n > 0, "expected greeting from local server");
@@ -209,10 +162,6 @@ fn drive_local_handshake(stream: &mut RustlsStream) -> std::io::Result<()> {
     }
     Ok(())
 }
-
-// -----------------------------------------------------------------------
-// Local rustls server (mirrors tls_resumption.rs's setup, abbreviated)
-// -----------------------------------------------------------------------
 
 fn mint_self_signed()
 -> (rustls::pki_types::CertificateDer<'static>, PrivatePkcs8KeyDer<'static>, RootCertStore) {
@@ -247,8 +196,6 @@ fn pick_port() -> u16 {
     port
 }
 
-/// Server thread: accepts up to `n` connections, completes handshake on
-/// each, sends "hi\n", closes. Stops when `stop` is set or `n` exhausted.
 fn run_local_server(
     port: u16,
     n: usize,
@@ -276,10 +223,6 @@ fn run_local_server(
         }
     })
 }
-
-// -----------------------------------------------------------------------
-// Bench drivers
-// -----------------------------------------------------------------------
 
 fn bench_local_shared(roots: RootCertStore, port: u16) -> (Stats, Arc<CountingStore>) {
     let mut stats = Stats::new("shared", "127.0.0.1 (local rustls)".into());
@@ -319,7 +262,6 @@ fn bench_remote_shared(host: &str, port: u16, roots: RootCertStore) -> (Stats, A
         let elapsed = t0.elapsed();
         drop(s);
         stats.record(elapsed);
-        // Light pacing so we don't get rate-limited.
         thread::sleep(Duration::from_millis(50));
     }
     (stats.finalize(), store)
@@ -340,10 +282,6 @@ fn bench_remote_per_call<F: Fn() -> RootCertStore>(host: &str, port: u16, mk_roo
     stats.finalize()
 }
 
-// -----------------------------------------------------------------------
-// Tests (each prints; no asserts beyond non-emptiness)
-// -----------------------------------------------------------------------
-
 #[test]
 fn local_handshake_shared_vs_per_call() {
     let (cert_der, key_der, roots) = mint_self_signed();
@@ -351,7 +289,6 @@ fn local_handshake_shared_vs_per_call() {
 
     let port = pick_port();
     let stop = Arc::new(AtomicBool::new(false));
-    // 2*ITERS connections (shared run + per-call run).
     let server = run_local_server(port, 2 * ITERS, Arc::clone(&server_config), Arc::clone(&stop));
     thread::sleep(Duration::from_millis(50));
 
@@ -394,10 +331,6 @@ fn remote_handshake_shared_vs_per_call_signal() {
 
 #[test]
 fn remote_handshake_shared_vs_per_call_control() {
-    // Control target: a public TLS endpoint known to issue session tickets
-    // (cloudflare.com). If Stage 0 works against this and not against
-    // chat.signal.org, the limiting factor is Signal-server-side ticket
-    // policy, not our code. Gated on XAS_BENCH_NET=1 like the Signal test.
     if std::env::var_os("XAS_BENCH_NET").is_none() {
         eprintln!(
             "skipping control handshake bench (set XAS_BENCH_NET=1 to enable; \

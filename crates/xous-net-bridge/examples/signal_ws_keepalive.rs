@@ -1,16 +1,3 @@
-//! Smoke test: open a WSS connection to Signal's unauth provisioning
-//! endpoint, prove the handshake succeeds, then close.
-//!
-//! Endpoint is `/v1/websocket/provisioning/` (the WS upgrade target used
-//! by `libsignal-service-rs/src/provisioning/mod.rs:163-170`'s
-//! `link_device` flow). Auth-required paths (`/v1/websocket/`) reject
-//! without credentials; the provisioning channel is unauth.
-//!
-//! We don't drive the in-WS Signal protocol here — we just confirm the
-//! handshake completes (101 Switching Protocols), wait briefly for any
-//! server-pushed frame (or timeout), and close. That's enough to prove
-//! tungstenite + rustls + our `tls_connect` can speak to chat.signal.org.
-
 use std::time::Duration;
 
 use tungstenite::Message;
@@ -23,8 +10,6 @@ fn main() -> std::io::Result<()> {
         ws_connect("chat.signal.org", 443, "/v1/websocket/provisioning/", signal_production_roots())?;
     println!("handshake: {}", resp.status());
 
-    // Set a read timeout on the underlying TcpStream so the read below
-    // doesn't block indefinitely if the server has nothing to push yet.
     ws.get_mut().get_ref().set_read_timeout(Some(Duration::from_secs(5))).ok();
 
     match ws.read() {

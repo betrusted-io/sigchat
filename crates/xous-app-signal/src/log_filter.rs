@@ -1,15 +1,3 @@
-//! Target-filtered `log` backend for hardware builds.
-//!
-//! `xous-api-log`'s logger accepts every record (`enabled()` returns
-//! `true`) and offers only one global level, so a dependency that logs
-//! identifiers at info level puts them on the UART and we cannot stop
-//! it at the call site. This installs the same log-server transport
-//! behind a target filter instead.
-//!
-//! The filtered lines are diagnostically useful — websocket frame
-//! counters are how a duplicate connection gets spotted — so
-//! `verbose-upstream-logs` turns the filter off for debugging.
-
 #[cfg(target_os = "xous")]
 use core::fmt::Write as _;
 #[cfg(target_os = "xous")]
@@ -20,9 +8,6 @@ use num_traits::ToPrimitive;
 #[cfg(target_os = "xous")]
 use xous_api_log::api;
 
-/// Crates whose info-level records carry account identifiers, the
-/// provisioning URL, or storage auth credentials. Warnings and errors
-/// still come through.
 const MUFFLED: &[&str] = &["presage", "libsignal", "libsignal_service", "libsignal_protocol", "zkgroup"];
 
 #[cfg(target_os = "xous")]
@@ -33,14 +18,10 @@ static LOGGER: FilteredLogger = FilteredLogger {};
 #[cfg(target_os = "xous")]
 struct FilteredLogger;
 
-/// Whether `target` belongs to a muffled crate. Matches on a full
-/// crate-name segment: `presage_store_pddb` is ours and must not be
-/// caught by the `presage` entry.
 fn muffled(target: &str) -> bool {
     MUFFLED.iter().any(|c| target == *c || target.strip_prefix(*c).is_some_and(|rest| rest.starts_with("::")))
 }
 
-/// Bounded writer over `LogRecord::args`; excess output is truncated.
 #[cfg(target_os = "xous")]
 struct ArgsWriter<'a> {
     buf: &'a mut [u8],
@@ -115,9 +96,6 @@ impl log::Log for FilteredLogger {
     fn flush(&self) {}
 }
 
-/// Connect to the log server and install the filter. `Err` if the
-/// server is unreachable or a logger is already installed; the caller
-/// should fall back to `xous_api_log`.
 #[cfg(target_os = "xous")]
 pub fn init() -> Result<(), ()> {
     let cid = xous::connect(xous::SID::from_bytes(b"xous-log-server ").unwrap()).or(Err(()))?;
