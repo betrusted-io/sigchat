@@ -2,16 +2,16 @@
 
 Unofficial Signal client for [Xous](https://github.com/betrusted-io/xous-core)
 on [Precursor](https://www.crowdsupply.com/sutajio-kosagi/precursor).  The
-previous sigchat branch used for collecting thoughts is available as the 
-branch called [legacy](https://github.com/betrusted-io/sigchat/tree/legacy).  
+previous sigchat branch used for collecting thoughts is available as the
+branch called [legacy](https://github.com/betrusted-io/sigchat/tree/legacy).
 
 **Prototype. Not for production use.**
 
-Built on the Whisperfish Rust stack 
+Built on the Whisperfish Rust stack
 ([`presage`](https://github.com/whisperfish/presage),
 [`libsignal-service-rs`](https://github.com/whisperfish/libsignal-service-rs),
 and [`signalapp/libsignal`](https://github.com/signalapp/libsignal)) rather
-than reimplementing the Signal protocol from primitives. 
+than reimplementing the Signal protocol from primitives.
 
 The driving project value is end-user verifiability: a user who buys a
 Precursor should be able to read every line of Rust that ends up on their
@@ -105,7 +105,7 @@ UI).
   knowledge
 - [`tests/README.md`](tests/README.md) — overview of the four
   testing approaches (unit / hosted / Renode / Precursor),
-  pros and cons, and the dev/main branch convention
+  pros and cons, and the checks a release has to pass
 - [`tests/precursor/README.md`](tests/precursor/README.md) —
   hardware-test workflow: build, flash, watch UART (read this
   BEFORE running any flash command — its "Brick prevention"
@@ -115,9 +115,33 @@ UI).
 
 ## Upstream patches
 
-**Nothing sigchat needs is waiting on an upstream merge.** The two
-encoding bugs that originally forced a kernel fork are both fixed
-upstream: the net-service error-encoding mismatch
+**This tree does not build against stock betrusted-io/xous-core.**
+It needs the kernel fork below, checked out as a sibling directory
+(see [BUILDING.md](BUILDING.md)). State as of 2026-12-18:
+
+- **Kernel fork**: `tunnell/xous-core`, branch `sigchat-integration`
+  = upstream `dev` as of 2026-07-25 plus 29 commits that are not
+  upstream. The ones the build depends on: the `xas` entry in
+  `apps/manifest.json` (upstream registers `sigchat` only), the
+  `XOUS_EXTRA_LOCALES` hook in `locales/build.rs` that lets
+  `crates/sigchat` use this repository's translations, and the
+  `libs/chat` fixes the `sigchat` binary relies on. The ones the
+  client needs at run time: the DNS CNAME-chain fix and the
+  quiet-socket reaper fixes (filed once as
+  [betrusted-io/xous-core#880](https://github.com/betrusted-io/xous-core/pull/880),
+  closed unmerged). The rest are hosted-test conveniences. None has
+  an open upstream pull request. Releases freeze the branch into
+  `xas-vN` tags on the fork.
+- **Crate forks**, pinned by rev in `Cargo.toml`, with compare URLs
+  in [docs/FORKS.md](docs/FORKS.md): keepalive tolerance + a sync
+  transport layer (`libsignal-service-rs`; the keepalive part was
+  offered upstream as
+  [whisperfish/libsignal-service-rs#431](https://github.com/whisperfish/libsignal-service-rs/pull/431)
+  and closed unmerged by its author in 2026-07); tokio removal + a
+  PNI-cipher fix (`presage`); the lizard module port from signalapp's
+  tree (`curve25519-dalek`).
+
+Already upstream: the net-service error-encoding fix
 ([betrusted-io/xous-core#877](https://github.com/betrusted-io/xous-core/pull/877),
 merged 2026-06-02 as `2005a801c`) and its std-side twin
 ([rust-lang/rust#156414](https://github.com/rust-lang/rust/pull/156414),
@@ -149,9 +173,11 @@ and compare URLs in [docs/FORKS.md](docs/FORKS.md):
 sigchat/
 ├── crates/
 │   ├── presage-store-pddb/     storage trait impls over PDDB
+│   ├── sigchat/                binary `sigchat`: the client on xous-core's libs/chat UI
 │   ├── xous-net-bridge/        sync TLS + WS pump + channel bridge
 │   ├── xous-pddb-ipc/          hand-rolled PDDB IPC client
 │   ├── xous-signal-worker/     presage::Manager on worker thread + Cmd/Event channels
+
 │   ├── sigchat/                binary entry point (binary name: `sigchat`)
 ├── docs/                       ARCHITECTURE.md (reader's-eye-view), FORKS.md (dependency fork pins)
 └── tests/                      hosted-mode + Renode + precursor (hardware) test harnesses
@@ -186,12 +212,10 @@ We are **required** to license any derivative works of
 
 ## Contributing — including AI-assisted contributions
 
-Contributions are welcome via pull request against the `dev`
-branch. See [CONTRIBUTING.md](CONTRIBUTING.md) for how issues,
-PRs, and commit messages should read, and
-[`tests/README.md`](tests/README.md) for the branch convention
-and what release-cycle gates a PR has to pass before it can land
-in `main`.
+Contributions are welcome via pull request against `main`. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for how issues, PRs, and commit
+messages should read, and [`tests/README.md`](tests/README.md) for
+the checks a release has to pass.
 
 Code written with an agent is welcome; generated text is not, except
 in a collapsed block of the pull request description. See
