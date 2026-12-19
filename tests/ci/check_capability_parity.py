@@ -37,7 +37,7 @@ CARGO_TOML = Path(__file__).resolve().parents[2] / "Cargo.toml"
 
 SERVER_ENUM_RE = re.compile(
     r'^\s*[A-Z_0-9]+\("([^"]+)",\s*AccountCapabilityMode\.(\w+),'
-    r"\s*AccountCapabilityVisibility\.(\w+),\s*(true|false),\s*(true|false)\)",
+    r"\s*AccountCapabilityVisibility\.(\w+),\s*(true|false)(?:,\s*(true|false))?\)",
     re.M,
 )
 
