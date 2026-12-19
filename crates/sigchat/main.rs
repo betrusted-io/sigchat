@@ -1036,7 +1036,7 @@ fn show_help(sigchat: &SigChat) {
     );
     sigchat.notify_qr(
         "Full FAQ:\nscan to open on your phone",
-        "https://github.com/tunnell/sigchat/blob/ui-xas/FAQ.md",
+        "https://github.com/tunnell/sigchat/blob/main/FAQ.md",
     );
 }
 

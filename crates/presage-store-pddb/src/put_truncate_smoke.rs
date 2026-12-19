@@ -1,7 +1,7 @@
 use crate::KvBackend;
 use crate::backend_pddb::PddbBackend;
 
-const DICT: &str = "xas.put_truncate_smoke";
+const DICT: &str = "sigchat.put_truncate_smoke";
 const KEY: &str = "buffer";
 const LARGE_LEN: usize = 50_000;
 const SMALL_LEN: usize = 10_000;
