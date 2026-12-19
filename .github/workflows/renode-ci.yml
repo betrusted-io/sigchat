@@ -11,6 +11,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  SIGCHAT_TOOLCHAIN: "1.98.1"
 
 jobs:
   build:
@@ -24,14 +25,10 @@ jobs:
           sudo apt-get install -y build-essential pkg-config libssl-dev \
             protobuf-compiler libxkbcommon-dev
 
-      - name: Resolve and install the latest betrusted-io/rust toolchain
+      - name: Install the pinned toolchain
         run: |
-          TAG=$(curl -fsSL https://api.github.com/repos/betrusted-io/rust/releases/latest | jq -r .tag_name)
-          RUSTC_VER=$(echo "$TAG" | cut -d. -f1,2,3)
-          echo "latest betrusted-io/rust release: $TAG -> rustc $RUSTC_VER"
-          rustup toolchain install "$RUSTC_VER" --profile minimal
-          rustup default "$RUSTC_VER"
-          echo "RUSTC_VER=$RUSTC_VER" >> "$GITHUB_ENV"
+          rustup toolchain install "$SIGCHAT_TOOLCHAIN" --profile minimal
+          rustup default "$SIGCHAT_TOOLCHAIN"
 
       - name: Check out sigchat
         uses: actions/checkout@v4
@@ -69,7 +66,7 @@ jobs:
       - name: Build the canonical sigchat ELF (rv32, release)
         working-directory: sigchat
         env:
-          RUSTUP_TOOLCHAIN: ${{ env.RUSTC_VER }}
+          RUSTUP_TOOLCHAIN: ${{ env.SIGCHAT_TOOLCHAIN }}
         run: |
           cargo build --target riscv32imac-unknown-xous-elf --release \
             -p sigchat --features pddb-real,precursor
