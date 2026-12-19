@@ -546,3 +546,35 @@ A failed run's emulation snapshot (2 machines + 128 MiB file-backed
 flash) is huge and useless for triage; the console/kernel logs under
 target/xas-ci/ suffice. Overrides the renode-keywords default.
 ```
+
+## tests/ci/run.sh
+
+```text
+The one entry point for the checks. People, a local timer and the
+GitHub workflows are meant to call it so that they cannot drift.
+`tests/ci/run.sh` without arguments prints the tiers and the
+environment variables. It needs a sibling ../xous-core checkout. Each
+step prints one PASS or FAIL line and writes its output to
+$SIGCHAT_CI_LOG/<step>.log; the exit status is non-zero on any FAIL.
+cargo runs with --locked, so a stale Cargo.lock fails t0. t3 needs the
+toolchain the xous toolkit is unpacked in. Not covered yet: the hosted
+link test, the Renode robots, hosted send and receive, hardware beyond
+the preflight.
+```
+
+## tests/precursor/preflight.sh
+
+```text
+Read-only check that the rig is in a state where a flash or a test may
+start. It sends nothing to the device and writes nothing on the Pi. One
+ssh call asks: is the Precursor on USB (1209:5bf0), is the screen
+session `uart` alive and its log recent, is no flash session running,
+is no stop file in $PI_CI_DIR, and do the last $UART_WINDOW lines of the
+UART log hold no PDDB.REQFMT and no panic. With EXPECT_IMG_SHA set, the
+staged xous.img on the Pi must have that sha256. UART text is never
+printed, only counted, because it can hold key echoes. If the Pi does
+not answer the script fails and does not look for it. A stop file is
+cleared by a person, never by a script.
+Environment: PI_HOST (required), PI_UART_LOG, PI_FLASH_DIR, PI_CI_DIR,
+EXPECT_IMG_SHA, UART_WINDOW.
+```
