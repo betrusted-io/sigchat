@@ -195,7 +195,7 @@ PRs, and commit messages should read, and
 and what release-cycle gates a PR has to pass before it can land
 in `main`.
 
-AI-assisted contributions are welcome if you disclose them and
-everything is in your own words (PR text, commit messages, issues).
-See [CONTRIBUTING.md](CONTRIBUTING.md). Human users of this client need to
-be able to audit it.
+Code written with an agent is welcome; generated text is not, except
+in a collapsed block of the pull request description. See
+[CONTRIBUTING.md](CONTRIBUTING.md). People need to be able to audit
+this client.
