@@ -1,35 +1,19 @@
-mod account;
 pub mod api;
-mod manager;
 
-use crate::account::{Account, ServiceEnvironment, DEFAULT_HOST};
-use crate::manager::{Config, Manager, TrustMode};
 pub use api::*;
 use chat::Chat;
 use locales::t;
 use modals::Modals;
-use std::io::{Error, ErrorKind};
-use tls::Tls;
-use url::{Host, Url};
 
 pub const SIGCHAT_ACCOUNT: &str = "sigchat.account";
 pub const SIGCHAT_DIALOGUE: &str = "sigchat.dialogue";
-
-const WIFI_TIMEOUT: u32 = 10;
 
 fn no_first_yes_no_labels() -> [&'static str; 2] {
     [t!("sigchat.no", locales::LANG), t!("sigchat.yes", locales::LANG)]
 }
 
-#[cfg(not(target_os = "xous"))]
-pub const HOSTED_MODE: bool = true;
-#[cfg(target_os = "xous")]
-pub const HOSTED_MODE: bool = false;
-
 pub struct SigChat<'a> {
     chat: &'a Chat,
-    manager: Option<Manager>,
-    netmgr: net::NetManager,
     modals: Modals,
 }
 impl<'a> SigChat<'a> {
@@ -40,196 +24,7 @@ impl<'a> SigChat<'a> {
         pddb.try_mount();
         SigChat {
             chat: chat,
-            manager: match Account::read(SIGCHAT_ACCOUNT) {
-                Ok(account) => Some(Manager::new(account, TrustMode::OnFirstUse)),
-                Err(_) => None,
-            },
-            netmgr: net::NetManager::new(),
             modals: modals,
-        }
-    }
-
-    pub fn connect(&mut self) -> Result<bool, Error> {
-        log::info!("Attempting connect to Signal server");
-        if self.wifi() {
-            if self.manager.is_none() {
-                log::info!("Setting up Signal Account Manager");
-                let account = match Account::read(SIGCHAT_ACCOUNT) {
-                    Ok(account) => account,
-                    Err(_) => self.account_setup()?,
-                };
-                self.chat
-                    .set_status_text(t!("sigchat.status.connecting", locales::LANG));
-                self.chat.set_busy_state(true);
-                self.manager = Some(Manager::new(account, TrustMode::OnFirstUse));
-                self.chat.set_busy_state(false);
-            }
-            if self.manager.is_some() {
-                log::info!("Signal Account Manager OK");
-                self.chat
-                    .set_status_text(t!("sigchat.status.online", locales::LANG));
-                Ok(true)
-            } else {
-                log::info!("failed to setup Signal Account Manager");
-                self.chat
-                    .set_status_text(t!("sigchat.status.offline", locales::LANG));
-                Ok(false)
-            }
-        } else {
-            self.modals
-                .show_notification(t!("sigchat.wifi.warning", locales::LANG), None)
-                .expect("notification failed");
-            Ok(false)
-        }
-    }
-
-    fn account_setup(&mut self) -> Result<Account, Error> {
-        log::info!("Attempting to setup a Signal Account");
-        let service_environment = ServiceEnvironment::Staging;
-        self.modals
-            .add_list_item(t!("sigchat.account.link", locales::LANG))
-            .expect("failed add list item");
-        self.modals
-            .add_list_item(t!("sigchat.account.register", locales::LANG))
-            .expect("failed add list item");
-        self.modals
-            .add_list_item(t!("sigchat.account.offline", locales::LANG))
-            .expect("failed add list item");
-        self.modals
-            .get_radiobutton(t!("sigchat.account.title", locales::LANG))
-            .expect("failed radiobutton modal");
-        match self.modals.get_radio_index() {
-            Ok(index) => match index {
-                0 => {
-                    let host = self.host_modal();
-                    let config = Config::new(host, service_environment);
-                    match self.probe_host(config.url()) {
-                        true => Ok(self.account_link(&config)?),
-                        false => Err(Error::new(
-                            ErrorKind::Other,
-                            "failed to trust host certificate",
-                        )),
-                    }
-                }
-                1 => {
-                    let host = self.host_modal();
-                    let config = Config::new(host, service_environment);
-                    match self.probe_host(config.url()) {
-                        true => Ok(self.account_register(&config)?),
-                        false => Err(Error::new(
-                            ErrorKind::Other,
-                            "failed to trust host certificate",
-                        )),
-                    }
-                }
-                2 => {
-                    log::info!("account setup aborted");
-                    Err(Error::new(ErrorKind::Other, "account setup aborted"))
-                }
-                _ => {
-                    log::warn!("invalid index");
-                    Err(Error::new(ErrorKind::Other, "invalid radio index"))
-                }
-            },
-            Err(e) => {
-                log::warn!("failed to present account setup radio buttons: {:?}", e);
-                Err(Error::new(
-                    ErrorKind::Other,
-                    "failed to present account setup radio buttons",
-                ))
-            }
-        }
-    }
-
-    fn host_modal(&self) -> Host {
-        let mut host = None;
-        while host.is_none() {
-            host = match self
-                .modals
-                .alert_builder(t!("sigchat.account.host.name", locales::LANG))
-                .field(Some(DEFAULT_HOST.to_string()), None)
-                .build()
-            {
-                Ok(text) => match Host::parse(&text.content()[0].content.to_string()) {
-                    Ok(host) => match host {
-                        Host::Domain(..) => Some(host),
-                        _ => {
-                            self.modals
-                                .show_notification(t!("sigchat.host.invalid", locales::LANG), None)
-                                .expect("notification failed");
-                            None
-                        }
-                    },
-                    Err(_) => {
-                        self.modals
-                            .show_notification(t!("sigchat.host.invalid", locales::LANG), None)
-                            .expect("notification failed");
-                        None
-                    }
-                },
-                _ => Host::parse(DEFAULT_HOST).ok(),
-            }
-        }
-        host.unwrap()
-    }
-
-    fn probe_host(&self, url: &Url) -> bool {
-        self.chat
-            .set_status_text(t!("sigchat.status.probing", locales::LANG));
-        self.chat.set_busy_state(true);
-        let tls = Tls::new();
-        if tls.accessible(url.host_str().unwrap(), true) {
-            self.chat.set_busy_state(false);
-            true
-        } else {
-            self.modals
-                .show_notification(t!("sigchat.account.abort", locales::LANG), None)
-                .expect("abort failed");
-            self.chat.set_busy_state(false);
-            false
-        }
-    }
-
-    pub fn account_link(&mut self, config: &Config) -> Result<Account, Error> {
-        log::info!("Attempting to Link to an existing Signal Account");
-        self.chat
-            .set_status_text(t!("sigchat.status.initializing", locales::LANG));
-        self.chat.set_busy_state(true);
-        match Account::new(SIGCHAT_ACCOUNT, config.host(), config.service_environment()) {
-            Ok(account) => {
-                let mut manager = Manager::new(account, TrustMode::OnFirstUse);
-                let name = self.name_modal(
-                    DEFAULT_DEVICE_NAME,
-                    t!("sigchat.account.link.name", locales::LANG),
-                );
-                self.chat
-                    .set_status_text(t!("sigchat.status.connecting", locales::LANG));
-                self.chat.set_busy_state(true);
-                match manager.link(&name) {
-                    Ok(true) => {
-                        log::info!("Linked Signal Account");
-                        self.chat.set_busy_state(false);
-                        Ok(Account::read(SIGCHAT_ACCOUNT)?)
-                    }
-                    _ => {
-                        self.chat.set_busy_state(false);
-                        Err(Error::new(ErrorKind::Other, "link did not complete"))
-                    }
-                }
-            }
-            Err(e) => {
-                log::warn!(
-                    "failed to create new Account in pddb:{} : {e}",
-                    SIGCHAT_ACCOUNT
-                );
-                self.modals
-                    .show_notification(t!("sigchat.account.failed", locales::LANG), None)
-                    .expect("notification failed");
-                Err(Error::new(
-                    ErrorKind::Other,
-                    "failed to create new Account in pddb",
-                ))
-            }
         }
     }
 
@@ -242,45 +37,6 @@ impl<'a> SigChat<'a> {
         {
             Ok(text) => text.content()[0].content.to_string(),
             _ => default_name.to_string(),
-        }
-    }
-
-    pub fn account_register(&mut self, config: &Config) -> Result<Account, Error> {
-        log::info!("Attempting to Register a new Signal Account");
-        self.modals
-            .show_notification(&"sorry - registration is not implemented yet", None)
-            .expect("notification failed");
-        match self.number_modal() {
-            Ok(number) => {
-                log::info!("registration phone number = {:?}", number);
-                match Account::new(SIGCHAT_ACCOUNT, config.host(), config.service_environment()) {
-                    Ok(mut account) => match account.set_number(&number.to_string()) {
-                        Ok(_number) => {
-                            self.manager = Some(Manager::new(account, TrustMode::OnFirstUse));
-                        }
-                        Err(e) => log::warn!("failed to set Account number: {e}"),
-                    },
-                    Err(e) => log::warn!("failed to create new Account: {e}"),
-                }
-            }
-            Err(e) => log::warn!("failed to get phone number: {e}"),
-        }
-        Err(Error::new(ErrorKind::Other, "not implmented"))
-    }
-
-    #[allow(dead_code)]
-    fn number_modal(&mut self) -> Result<String, Error> {
-        let mut builder = self
-            .modals
-            .alert_builder(t!("sigchat.number.title", locales::LANG));
-        let builder = builder.field(Some(t!("sigchat.number", locales::LANG).to_string()), None);
-        match builder.build() {
-            Ok(payloads) => {
-                let number = payloads.content()[0].content.to_string();
-                log::info!("registration phone number = {:?}", number);
-                Ok(number)
-            }
-            Err(_) => Err(Error::from(ErrorKind::ConnectionRefused)),
         }
     }
 
@@ -424,60 +180,13 @@ impl<'a> SigChat<'a> {
         self.chat.help();
     }
 
-    pub fn wifi(&self) -> bool {
-        if HOSTED_MODE {
-            return true;
-        }
-
-        if let Some(conf) = self.netmgr.get_ipv4_config() {
-            if conf.dhcp == com_rs::DhcpState::Bound {
-                return true;
-            }
-        }
-
-        while self.wifi_try_modal() {
-            self.netmgr.connection_manager_wifi_on_and_run().unwrap();
-            self.modals
-                .start_progress("Connecting ...", 0, 10, 0)
-                .expect("no progress bar");
-            let tt = ticktimer_server::Ticktimer::new().unwrap();
-            for wait in 0..WIFI_TIMEOUT {
-                tt.sleep_ms(1000).unwrap();
-                self.modals
-                    .update_progress(wait)
-                    .expect("no progress update");
-                if let Some(conf) = self.netmgr.get_ipv4_config() {
-                    if conf.dhcp == com_rs::DhcpState::Bound {
-                        self.modals
-                            .finish_progress()
-                            .expect("failed progress finish");
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    fn wifi_try_modal(&self) -> bool {
-        self.modals.add_list_item("yes").expect("failed radio yes");
-        self.modals.add_list_item("no").expect("failed radio no");
-        self.modals
-            .get_radiobutton("Connect to WiFi?")
-            .expect("failed radiobutton modal");
-        match self.modals.get_radio_index() {
-            Ok(button) => button == 0,
-            _ => false,
-        }
-    }
-
     pub fn link_error(&self) {
         self.chat.set_busy_state(false);
         self.modals
             .show_notification(t!("sigchat.account.link.fail", locales::LANG), None)
             .expect("notification failed");
         if self.yes_no_modal(t!("sigchat.account.delete.confirm", locales::LANG)) {
-            Account::delete(SIGCHAT_ACCOUNT).unwrap_or_else(|e| {
+            pddb::Pddb::new().delete_dict(SIGCHAT_ACCOUNT, None).unwrap_or_else(|e| {
                 log::warn!("failed to delete unregistered account from pddb: {e}")
             });
         }

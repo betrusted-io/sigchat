@@ -19,9 +19,7 @@ hosted = [
     "gam/hosted",
     "modals/hosted",
     "graphics-server/hosted",
-    "tls/hosted",
     "pddb/hosted",
-    "net/hosted",
     "llio/hosted",
 ]
 precursor = [
@@ -30,9 +28,7 @@ precursor = [
     "gam/precursor",
     "modals/precursor",
     "graphics-server/precursor",
-    "tls/precursor",
     "pddb/precursor",
-    "net/precursor",
     "llio/precursor",
     "utralib/precursor",
     "utralib/precursor-pvt",
@@ -57,20 +53,10 @@ ux-api = { path = "../../../xous-core/libs/ux-api", default-features = false }
 blitstr2 = { path = "../../../xous-core/libs/blitstr2", default-features = false }
 utralib = { version = "0.1.27", default-features = false }
 locales = { path = "../../../xous-core/locales" }
-com_rs = { git = "https://github.com/betrusted-io/com_rs", rev = "891bdd3ca8e41f81510d112483e178aea3e3a921" }
 llio = { path = "../../../xous-core/services/llio" }
-net = { path = "../../../xous-core/services/net" }
 pddb = { path = "../../../xous-core/services/pddb" }
 chat = { path = "../../../xous-core/libs/chat" }
 modals = { path = "../../../xous-core/services/modals" }
-tls = { path = "../../../xous-core/libs/tls" }
-rkyv = { version = "0.8.8", default-features = false, features = [
-    "std",
-    "alloc",
-] }
-rustls = { version = "0.22" }
-tungstenite = "0.21.0"
-url = "2"
 
 xous-signal-worker = { path = "../xous-signal-worker" }
 presage-store-pddb = { path = "../presage-store-pddb" }
