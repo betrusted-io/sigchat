@@ -1604,6 +1604,36 @@ fn wrapped_main() -> ! {
     let worker = run_signal_worker(store, cmd_rx, event_tx);
     log::info!("sigchat: worker started");
 
+    #[cfg(feature = "pddb-real")]
+    if std::env::var("XAS_PDDB_TRUNCATE_TEST").is_ok() {
+        let backend = match presage_store_pddb::PddbBackend::connect() {
+            Ok(b) => b,
+            Err(e) => {
+                log::error!("XAS_PDDB_TRUNCATE_TEST: connect: {}", e);
+                std::process::exit(1);
+            }
+        };
+        if !backend.is_mounted() {
+            match backend.try_mount() {
+                Ok(true) => {}
+                Ok(false) => {
+                    log::error!("XAS_PDDB_TRUNCATE_TEST: try_mount declined");
+                    std::process::exit(1);
+                }
+                Err(e) => {
+                    log::error!("XAS_PDDB_TRUNCATE_TEST: try_mount: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        let result = presage_store_pddb::smoke_put_truncates(&backend);
+        log::info!("XAS_PDDB_TRUNCATE_TEST: {:?}", result);
+        match result {
+            presage_store_pddb::SmokeResult::Pass => std::process::exit(0),
+            _ => std::process::exit(1),
+        }
+    }
+
     let pending_events: Arc<Mutex<VecDeque<Event>>> = Arc::new(Mutex::new(VecDeque::new()));
     let self_cid: CID = xous::connect(sid).expect("self-connect failed");
     {
