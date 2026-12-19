@@ -499,7 +499,8 @@ GitHub workflows are meant to call it so that they cannot drift.
 `tests/ci/run.sh` without arguments prints the tiers and the
 environment variables. It needs a sibling ../xous-core checkout. Each
 step prints one PASS or FAIL line and writes its output to
-$SIGCHAT_CI_LOG/<step>.log; the exit status is non-zero on any FAIL.
+$SIGCHAT_CI_LOG/<step>.log; a failing step also prints that log, so
+a CI job shows why it failed. The exit status is non-zero on any FAIL.
 The whitespace step of t0 checks every tracked *.rs, *.toml, *.md,
 *.sh, *.py, *.robot, *.resc and *.yml file, so it covers at least what
 the trailing-whitespace job of ci.yml used to grep on its own.

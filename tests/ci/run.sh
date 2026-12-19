@@ -32,7 +32,7 @@ step() {
     if "$@" > "$log/$name.log" 2>&1; then
         echo "PASS $name"
     else
-        echo "FAIL $name ($log/$name.log)"; fail=1
+        echo "FAIL $name ($log/$name.log)"; cat "$log/$name.log"; fail=1
     fi
 }
 
