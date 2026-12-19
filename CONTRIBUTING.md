@@ -56,17 +56,15 @@ Symptom, cause, fix, what wasn't checked, credit. No headings, no
 summary of its own diff, nothing a reader takes on faith. Someone who
 has never heard of udev still learns what broke and why.
 
-**Titles** carry a conventional-commit prefix (`fix(ui):`, `docs:`,
-`perf(pddb):`), matching the commit subjects underneath them. We merge
-with merge commits rather than squashing, so the title is not itself
-recorded in git — it is what people scan the PR list by, which is
-reason enough to make it say something. Imperative mood, no trailing
-period, under about 72 characters. A title should name the effect, not
-the file touched: "a wipe takes minutes, not a minute" beats "update
-modal string". This
-is a local convention — 35 of the first 41 PRs here follow it, while
-xous-core upstream uses bare lowercase subjects. Keep it inside sigchat;
-drop it when sending a patch upstream.
+
+**Titles** follow xous-core: a lowercase plain-English subject, with
+an optional component in front (`pddb: ...`, `docs: ...`) and no
+`fix(scope):` or `feat:` prefix. We merge with merge commits rather
+than squashing, so the title is not itself recorded in git; it is
+what people scan the PR list by, which is reason enough to make it
+say something. No trailing period, under about 72 characters. A
+title should name the effect, not the file touched: "a wipe takes
+minutes, not a minute" beats "update modal string".
 
 **One concern per PR.** Bug fixes, refactors, and doc updates go in
 separate PRs even when they touch the same file. If a change needs
@@ -104,7 +102,7 @@ the heading where you can.
 ## What an issue says
 
 Issues take plain descriptive titles — they name a symptom, not a
-change type, so the commit prefixes don't apply. Lead with where the
+change type. Lead with where the
 problem came from and what is concretely broken, with file cites.
 Then the shape of a fix as a short list, then sequencing. `#40` is
 the model: provenance, the defect with `lib.rs` cites, four bullets
@@ -115,7 +113,7 @@ is what the PR is for.
 
 ## Commit messages
 
-Same prefix convention as PR titles, imperative, no trailing period.
+Same style as PR titles: lowercase, plain English, no trailing period.
 Body only when the subject can't carry it — and then explain why,
 not what. `git blame` and the diff already cover what.
 
@@ -179,36 +177,34 @@ and ACIs.
 
 ## AI-assisted work
 
-AI-assisted contributions are welcome, on one condition: disclose
-them. Users of this client need to audit it, and reviewers benefit
-from knowing where to look harder.
+Code written with an agent is welcome. Text written by one is not,
+with a single exception.
 
-Commits end with one line, exactly, and nothing after it:
+A pull request description may carry one collapsed block for whatever
+the agent has to report: what it ran, what it did not, where a
+reviewer should look harder.
 
 ```
-Assisted by a coding agent with a human in the loop.
+<details><summary>Agent info</summary>
+...
+</details>
 ```
 
-Never a model, product, or vendor name. The line records that a tool
-was involved and that a person read the result, which is the
-reviewable fact; which tool it was dates badly and reads as
-advertising. You are the author either way: agents are tools, not
-co-authors, so no `Co-Authored-By` for them, and no `Assisted-by:`
-style trailer either, this sentence replaces it.
+Everything outside that block is yours, in your own words: code
+comments, commit messages, the rest of the pull request text, issues
+and replies to review. Nothing generated goes there, and no trailer
+or co-author line names a tool.
 
-You are vouching for every line you submit. "The agent wrote it" is
-not a defence of a diff you did not read.
+Comments are held to the bar xous-core sets. Write one only where a
+careful reader would otherwise be misled; what the code does and how
+it came to be belong in the commit message. Notes meant for agents
+go in an `AGENTS.md` beside the code they describe.
 
-**Write the prose yourself.** Generating the diff with an agent is
-fine; handing a reviewer generated prose is not. You should be able
-to explain the change in your own words, in the PR body and in
-replies to review. This rule is not ours — it is BurntSushi's
-`AI_POLICY.md`, since copied into rustls, and he puts it best: "I'm
-totally fine with coding via AI. I just don't want to be talking with
-one when I expect to be speaking with a human."
-
-If you want to quote an agent's output, put it in a `>` block, say
-that's what it is, and add your own reading of it.
+You vouch for every line you submit. "The agent wrote it" is not a
+defence of a diff you did not read. The rule about prose is
+BurntSushi's `AI_POLICY.md`, since copied into rustls: "I'm totally
+fine with coding via AI. I just don't want to be talking with one
+when I expect to be speaking with a human."
 
 ## What we don't do
 
