@@ -7,6 +7,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  SIGCHAT_TOOLCHAIN: "1.98.1"
 
 jobs:
   hosted-tests:
@@ -35,21 +36,16 @@ jobs:
       - name: Install system build deps
         run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libssl-dev protobuf-compiler
 
+      - name: Install the pinned toolchain
+        run: rustup toolchain install "$SIGCHAT_TOOLCHAIN" --profile minimal
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: sigchat
 
-      - name: Hosted unit tests
+      - name: Hosted check and unit tests (t1)
         working-directory: sigchat
-        run: cargo test --features hosted -p sigchat
-
-      - name: xous-net-bridge suite
-        working-directory: sigchat
-        run: cargo test -p xous-net-bridge
-
-      - name: presage-store-pddb suite (baseline 44/44)
-        working-directory: sigchat
-        run: cargo test -p presage-store-pddb
+        run: tests/ci/run.sh t1
 
   rv32-build:
     runs-on: ubuntu-latest
@@ -77,6 +73,9 @@ jobs:
       - name: Install system build deps
         run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libssl-dev protobuf-compiler
 
+      - name: Install the pinned toolchain
+        run: rustup toolchain install "$SIGCHAT_TOOLCHAIN" --profile minimal
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -85,11 +84,13 @@ jobs:
 
       - name: Install the Xous rv32 sysroot (cargo xtask install-toolkit)
         working-directory: xous-core
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.SIGCHAT_TOOLCHAIN }}
         run: cargo xtask install-toolkit
 
-      - name: Cross-build for riscv32imac-unknown-xous-elf
+      - name: Cross-build for riscv32imac-unknown-xous-elf (t3)
         working-directory: sigchat
-        run: cargo build --target riscv32imac-unknown-xous-elf -p sigchat --features pddb-real,precursor
+        run: tests/ci/run.sh t3
 
   rustfmt:
     runs-on: ubuntu-latest
@@ -103,6 +104,9 @@ jobs:
         run: |
           git clone --depth 1 -b sigchat-integration https://github.com/tunnell/xous-core.git
 
+      - name: Install the pinned toolchain
+        run: rustup toolchain install "$SIGCHAT_TOOLCHAIN" --profile minimal
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: sigchat
@@ -112,28 +116,37 @@ jobs:
           rustup toolchain install nightly --profile minimal
           rustup component add rustfmt --toolchain nightly
 
-      - name: cargo +nightly fmt --check (first-party crates only)
+      - name: Metadata, rustfmt, whitespace and shell syntax (t0)
         working-directory: sigchat
-        run: >
-          cargo +nightly fmt --check
-          -p xous-signal-worker -p xous-net-bridge
-          -p xous-pddb-ipc -p presage-store-pddb
+        run: tests/ci/run.sh t0
 
   trailing-whitespace:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out sigchat
+        uses: actions/checkout@v4
+        with:
+          path: sigchat
 
-      - name: Check for trailing whitespace in first-party sources
+      - name: Clone the pinned xous-core sibling (BUILDING.md §1)
         run: |
-          set -e
-          FOUND=$(grep -rn --include='*.rs' --include='*.toml' --include='*.md' ' $' \
-            crates/ docs/ tests/ *.md *.toml 2>/dev/null || true)
-          if [ -n "$FOUND" ]; then
-            echo "$FOUND"
-            echo "::error::trailing whitespace found"
-            exit 1
-          fi
+          git clone --depth 1 -b sigchat-integration https://github.com/tunnell/xous-core.git
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install "$SIGCHAT_TOOLCHAIN" --profile minimal
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sigchat
+
+      - name: Install nightly rustfmt
+        run: |
+          rustup toolchain install nightly --profile minimal
+          rustup component add rustfmt --toolchain nightly
+
+      - name: Metadata, rustfmt, whitespace and shell syntax (t0)
+        working-directory: sigchat
+        run: tests/ci/run.sh t0
 
   supply-chain:
     runs-on: ubuntu-latest
@@ -147,10 +160,13 @@ jobs:
         run: |
           git clone --depth 1 -b sigchat-integration https://github.com/tunnell/xous-core.git
 
+      - name: Install the pinned toolchain
+        run: rustup toolchain install "$SIGCHAT_TOOLCHAIN" --profile minimal
+
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked
 
       # xous-core path crates carry SPDX license fields — see deny.toml.
       - name: cargo deny check
         working-directory: sigchat
-        run: cargo deny check advisories bans sources
+        run: tests/ci/run.sh deny
