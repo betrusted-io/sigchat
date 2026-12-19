@@ -271,7 +271,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "xous",
  "xous-ipc 0.10.10",
 ]
@@ -370,7 +370,7 @@ dependencies = [
  "num-derive 0.4.2",
  "num-traits",
  "pddb",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "trng",
  "ux-api",
  "xous",
@@ -428,7 +428,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "trng",
  "xous",
  "xous-api-log",
@@ -447,7 +447,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "trng",
  "typenum",
  "xous",
@@ -484,7 +484,7 @@ name = "content-plugin-api"
 version = "0.1.0"
 dependencies = [
  "log",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "ux-api",
  "xous",
  "xous-api-names",
@@ -538,9 +538,9 @@ dependencies = [
 
 [[package]]
 name = "crossbeam-epoch"
-version = "0.9.18"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b82ac4a3c2ca9c3460964f020e1402edd5753411d7737aa39c3714ad1b5420e"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
 dependencies = [
  "crossbeam-utils",
 ]
@@ -759,7 +759,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "precursor-hal",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "spinor",
  "xous",
  "xous-api-log",
@@ -976,9 +976,9 @@ checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -1171,7 +1171,7 @@ dependencies = [
  "num-derive 0.4.2",
  "num-traits",
  "qrcode",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "sha2",
  "subtle",
  "trng",
@@ -1210,7 +1210,7 @@ dependencies = [
  "cfg-if",
  "flatipc 0.1.0 (git+https://github.com/betrusted-io/xous-core?rev=2005a801c917753175d3826446ce1352c119e020)",
  "libc",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "wasi",
  "xous",
  "xous-api-names",
@@ -1281,7 +1281,7 @@ dependencies = [
  "minifb",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "utralib",
  "ux-api",
  "xous",
@@ -1592,7 +1592,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "ux-api",
  "xous",
  "xous-api-names",
@@ -1607,7 +1607,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "xous",
  "xous-api-log",
  "xous-api-names",
@@ -1689,7 +1689,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "xous",
  "xous-api-log",
  "xous-api-names",
@@ -1707,7 +1707,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "spinor",
  "xous",
  "xous-api-log",
@@ -1727,7 +1727,7 @@ dependencies = [
  "num-derive 0.4.2",
  "num-traits",
  "precursor-hal",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "xous",
  "xous-api-names",
  "xous-ipc 0.10.10",
@@ -2044,7 +2044,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "utralib",
  "xous",
  "xous-api-log",
@@ -2159,7 +2159,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "trng",
  "tts-frontend",
  "xous",
@@ -2547,7 +2547,7 @@ dependencies = [
  "rand 0.8.6",
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "root-keys",
  "sha2",
  "spinor",
@@ -2645,9 +2645,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -3267,9 +3267,9 @@ dependencies = [
 
 [[package]]
 name = "rkyv"
-version = "0.8.16"
+version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73389e0c99e664f919275ab5b5b0471391fe9a8de61e1dff9b1eaf56a90f16e3"
+checksum = "815cc8a37159a463064825246cadb07961e25cd9885908606f6d08a98d8f8874"
 dependencies = [
  "bytes",
  "hashbrown 0.17.0",
@@ -3278,7 +3278,7 @@ dependencies = [
  "ptr_meta 0.3.1",
  "rancor",
  "rend",
- "rkyv_derive 0.8.16",
+ "rkyv_derive 0.8.17",
  "tinyvec",
  "uuid",
 ]
@@ -3296,9 +3296,9 @@ dependencies = [
 
 [[package]]
 name = "rkyv_derive"
-version = "0.8.16"
+version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d2ed0b54125315fb36bd021e82d314d1c126548f871634b483f46b31d13cac6"
+checksum = "c0ed1a78a1b19d184b0daa629dd9a024573173ec7d485b287cb369fb3607cc1c"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3333,7 +3333,7 @@ dependencies = [
  "num-traits",
  "precursor-hal",
  "rand_core 0.6.4",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "sha2",
  "spinor",
  "subtle",
@@ -3508,9 +3508,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.149"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -3549,7 +3549,7 @@ dependencies = [
  "num-derive 0.3.3",
  "num-traits",
  "rand 0.8.6",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "sha2-asm",
  "utralib",
  "xous",
@@ -3680,7 +3680,7 @@ dependencies = [
  "num-derive 0.4.2",
  "num-traits",
  "precursor-hal",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "trng",
  "xous",
  "xous-api-log",
@@ -3981,7 +3981,7 @@ dependencies = [
  "rand 0.8.6",
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "xous",
  "xous-api-log",
  "xous-api-names",
@@ -3998,7 +3998,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "xous",
  "xous-api-log",
  "xous-api-names",
@@ -4072,9 +4072,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -4107,7 +4107,7 @@ dependencies = [
  "num_enum 0.5.11",
  "packed_struct",
  "precursor-hal",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "trng",
  "usb-device",
  "usbd-serial",
@@ -4247,7 +4247,7 @@ dependencies = [
  "num-derive 0.4.2",
  "num-traits",
  "qrcode",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "sha2",
  "xous",
  "xous-api-names",
@@ -4477,9 +4477,9 @@ dependencies = [
 
 [[package]]
 name = "webpki-roots"
-version = "1.0.7"
+version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52f5ee44c96cf55f1b349600768e3ece3a8f26010c05265ab73f945bb1a2eb9d"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
 ]
@@ -4843,7 +4843,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "xous",
  "xous-api-log",
  "xous-ipc 0.10.10",
@@ -4856,7 +4856,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "xous",
  "xous-api-log",
  "xous-api-names",
@@ -4872,7 +4872,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "utralib",
  "xous",
  "xous-api-log",
@@ -4889,7 +4889,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "xous",
  "xous-api-log",
  "xous-api-names",
@@ -4915,7 +4915,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77dea39ef1a9a4bbfce9a07ab0321915c4e8af31f01f09e7520d5f4ac8224130"
 dependencies = [
  "bitflags 1.3.2",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "xous",
 ]
 
@@ -4948,7 +4948,7 @@ dependencies = [
  "log",
  "num-derive 0.4.2",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "xous",
  "xous-api-names",
  "xous-ipc 0.10.10",
@@ -4986,7 +4986,7 @@ dependencies = [
  "log",
  "num-derive 0.3.3",
  "num-traits",
- "rkyv 0.8.16",
+ "rkyv 0.8.17",
  "xous",
  "xous-api-names",
  "xous-ipc 0.10.10",

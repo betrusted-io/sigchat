@@ -41,6 +41,15 @@ Every job that runs cargo needs the BUILDING.md sibling layout:
 this repo and xous-core/ side by side, because the crate manifests
 path-dep into ../../../xous-core/... (relative to crates/*/) at
 manifest-load time.
+
+The jobs call tests/ci/run.sh: rustfmt and trailing-whitespace both
+run t0 (both job names are kept, so the two jobs are the same),
+hosted-tests runs t1, rv32-build t3, and supply-chain installs
+cargo-deny and runs the deny tier. SIGCHAT_TOOLCHAIN in the workflow
+env is the one toolchain pin. cargo xtask install-toolkit needs a
+betrusted-io/rust release for that exact rustc; 1.98.1 has one
+(1.98.1.1) and is the version the rv32 build was checked with. Move
+the pin only to a version that has such a release.
 ```
 
 ## .github/workflows/renode-ci.yml
@@ -499,11 +508,18 @@ GitHub workflows are meant to call it so that they cannot drift.
 `tests/ci/run.sh` without arguments prints the tiers and the
 environment variables. It needs a sibling ../xous-core checkout. Each
 step prints one PASS or FAIL line and writes its output to
-$SIGCHAT_CI_LOG/<step>.log; the exit status is non-zero on any FAIL.
+$SIGCHAT_CI_LOG/<step>.log; a failing step also prints that log, so
+a CI job shows why it failed. The exit status is non-zero on any FAIL.
+The whitespace step of t0 checks every tracked *.rs, *.toml, *.md,
+*.sh, *.py, *.robot, *.resc and *.yml file, so it covers at least what
+the trailing-whitespace job of ci.yml used to grep on its own.
 cargo runs with --locked, so a stale Cargo.lock fails t0. t3 needs the
-toolchain the xous toolkit is unpacked in. Not covered yet: the hosted
-link test, the Renode robots, hosted send and receive, hardware beyond
-the preflight.
+toolchain the xous toolkit is unpacked in. The deny tier runs
+`cargo deny check advisories bans sources` with deny.toml; it fetches
+the advisory database, so it needs the network. When `cargo deny` does
+not run at all it prints one SKIP line and does not fail. Not covered
+yet: the hosted link test, the Renode robots, hosted send and receive,
+hardware beyond the preflight.
 ```
 
 ## tests/precursor/preflight.sh

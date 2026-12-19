@@ -121,8 +121,7 @@ It needs the kernel fork below, checked out as a sibling directory
 
 - **Kernel fork**: `tunnell/xous-core`, branch `sigchat-integration`
   = upstream `dev` as of 2026-07-25 plus 29 commits that are not
-  upstream. The ones the build depends on: the `xas` entry in
-  `apps/manifest.json` (upstream registers `sigchat` only), the
+  upstream. The ones the build depends on: the
   `XOUS_EXTRA_LOCALES` hook in `locales/build.rs` that lets
   `crates/sigchat` use this repository's translations, and the
   `libs/chat` fixes the `sigchat` binary relies on. The ones the
@@ -131,7 +130,7 @@ It needs the kernel fork below, checked out as a sibling directory
   [betrusted-io/xous-core#880](https://github.com/betrusted-io/xous-core/pull/880),
   closed unmerged). The rest are hosted-test conveniences. None has
   an open upstream pull request. Releases freeze the branch into
-  `xas-vN` tags on the fork.
+  `sigchat-vX.Y` tags on the fork.
 - **Crate forks**, pinned by rev in `Cargo.toml`, with compare URLs
   in [docs/FORKS.md](docs/FORKS.md): keepalive tolerance + a sync
   transport layer (`libsignal-service-rs`; the keepalive part was
