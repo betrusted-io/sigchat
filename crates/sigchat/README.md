@@ -25,8 +25,8 @@ For now, the app manifest has to be set in xous-core by running this command in 
 
 `cargo xtask app-image sigchat`
 
-Note: this will fail. That is fine. This is just a matter of creating the manifest entry in the `gam`. 
-TODO: modify `dummy-template` to do the same thing without failing to avoid confustion. 
+Note: this will fail. That is fine. This is just a matter of creating the manifest entry in the `gam`.
+TODO: modify `dummy-template` to do the same thing without failing to avoid confustion.
 
 ### Out of Tree Sigchat build
 
@@ -47,7 +47,7 @@ Back in the `xous-core` tree, finish linking in the binary:
 
 Note: for development you may want to clean a copy of the pddb each time you run the app which can be done by running
 
-`cp tools/pddb-images/hosted_backup.bin tools/pddb-images/hosted.bin` 
+`cp tools/pddb-images/hosted_backup.bin tools/pddb-images/hosted.bin`
 
 This should pull the `sigchat` ELF into the disk image, and attempt to launch it.
 
@@ -57,7 +57,7 @@ This should pull the `sigchat` ELF into the disk image, and attempt to launch it
 ## Functionality
 
 sigchat provides the following basic functionality:
-* 
+*
 
 
 ## Structure
@@ -74,7 +74,7 @@ The `sigchat` servers is set to receive:
 * `SigchatOp::Post` A memory msg containing an outbount user post
 * `SigchatOp::Event` A scalar msg containing important Chat UI events
 * `sigchat::Menu` A scalar msg containing click on a sigchat MenuItem
-* `SigchatOp::Rawkeys` A scalar msg for each keystroke  
+* `SigchatOp::Rawkeys` A scalar msg for each keystroke
 
 
 ## Troubleshooting
