@@ -38,7 +38,7 @@ from pathlib import Path
 # ---------------------------------------------------------------- config
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_XOUS_CORE = REPO_ROOT / "xous-core"
+DEFAULT_XOUS_CORE = REPO_ROOT.parent / "xous-core"
 DEFAULT_XAS_BIN = REPO_ROOT / "target/release/xas"
 
 BOOT_TIMEOUT = int(os.environ.get("BOOT_TIMEOUT", 180))
@@ -757,7 +757,7 @@ def main() -> int:
     cfg = state.cfg
     # Push DISPLAY into the process env so xdotool subprocess and the
     # X11 ctypes path resolve the right server (our ambient bash may
-    # not have DISPLAY set when invoked from claude / a script).
+    # not have DISPLAY set when invoked from a script).
     os.environ["DISPLAY"] = cfg.display
     kill_stale_xas_processes()
     atexit.register(cleanup_factory(state))

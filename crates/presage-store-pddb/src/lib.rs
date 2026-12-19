@@ -594,6 +594,7 @@ mod tests {
     use presage::libsignal_service::{
         Profile,
         prelude::{MasterKey, ProfileKey, Uuid},
+        profile_name::ProfileName,
         protocol::IdentityKeyPair,
     };
     use presage::manager::RegistrationData;
@@ -753,12 +754,103 @@ mod tests {
         let mut store = PddbStore::with_mock_backend();
         let uuid = Uuid::from_str("00000000-0000-4000-8000-000000000003").unwrap();
         let key = ProfileKey::generate([1u8; 32]);
-        let profile = fixture_profile();
+        // Named: a nameless cached profile deliberately reads as a
+        // miss (see the poisoned-cache tests below), so the
+        // round-trip fixture carries a name.
+        let mut profile = fixture_profile();
+        profile.name =
+            Some(ProfileName { given_name: "Alice".to_string(), family_name: Some("P".to_string()) });
         block_on(async {
             assert!(store.profile(uuid, key).await.unwrap().is_none());
             store.save_profile(uuid, key, profile.clone()).await.unwrap();
             let loaded = store.profile(uuid, key).await.unwrap().unwrap();
             assert_eq!(serde_json::to_value(&loaded).unwrap(), serde_json::to_value(&profile).unwrap(),);
+        });
+    }
+
+    // ---- the poisoned profile cache (ISSUES r4 row 8) ----
+    //
+    // presage's `retrieve_profile_by_uuid` returns any store-cache
+    // hit before it ever asks the network, and the cache key
+    // sha256(uuid || profile_key) never rotates in practice. An entry
+    // persisted while the peer had no profile name would therefore
+    // satisfy every future fetch forever. `profile()` treats such an
+    // entry as a MISS, and `forget_profile` purges an entry outright.
+
+    #[test]
+    fn empty_name_cached_profile_reads_as_a_cache_miss() {
+        let mut store = PddbStore::with_mock_backend();
+        let uuid = Uuid::from_str("00000000-0000-4000-8000-000000000004").unwrap();
+        let key = ProfileKey::generate([2u8; 32]);
+        block_on(async {
+            // name: None, the exact shape of the poisoned entry.
+            store.save_profile(uuid, key, fixture_profile()).await.unwrap();
+            assert!(
+                store.profile(uuid, key).await.unwrap().is_none(),
+                "a nameless cached profile must read as a miss"
+            );
+
+            // Whitespace-only given name is still nameless.
+            let mut blank = fixture_profile();
+            blank.name = Some(ProfileName { given_name: "   ".to_string(), family_name: None });
+            store.save_profile(uuid, key, blank).await.unwrap();
+            assert!(store.profile(uuid, key).await.unwrap().is_none());
+
+            // The miss is read-side only: the entry is still on disk,
+            // where presage's post-fetch save_profile overwrites it.
+            assert_eq!(store.backend.list_keys("signal.profiles").unwrap().len(), 1);
+        });
+    }
+
+    #[test]
+    fn named_cached_profile_reads_as_a_cache_hit() {
+        let mut store = PddbStore::with_mock_backend();
+        let uuid = Uuid::from_str("00000000-0000-4000-8000-000000000005").unwrap();
+        let key = ProfileKey::generate([3u8; 32]);
+        block_on(async {
+            let mut named = fixture_profile();
+            named.name = Some(ProfileName { given_name: "Alice".to_string(), family_name: None });
+            store.save_profile(uuid, key, named).await.unwrap();
+            let loaded = store.profile(uuid, key).await.unwrap().expect("named profile is a hit");
+            assert_eq!(loaded.name.as_ref().unwrap().given_name, "Alice");
+
+            // A family-name-only profile also counts as named.
+            let mut fam = fixture_profile();
+            fam.name = Some(ProfileName {
+                given_name: String::new(),
+                family_name: Some("Precursor".to_string()),
+            });
+            store.save_profile(uuid, key, fam).await.unwrap();
+            assert!(store.profile(uuid, key).await.unwrap().is_some());
+        });
+    }
+
+    #[test]
+    fn forget_profile_forces_the_next_read_to_miss() {
+        let mut store = PddbStore::with_mock_backend();
+        let uuid = Uuid::from_str("00000000-0000-4000-8000-000000000006").unwrap();
+        let key = ProfileKey::generate([4u8; 32]);
+        block_on(async {
+            let mut named = fixture_profile();
+            named.name = Some(ProfileName { given_name: "Alice".to_string(), family_name: None });
+            store.save_profile(uuid, key, named).await.unwrap();
+            assert!(store.profile(uuid, key).await.unwrap().is_some());
+
+            store.forget_profile(uuid, key).unwrap();
+            assert!(store.profile(uuid, key).await.unwrap().is_none());
+            assert!(store.backend.list_keys("signal.profiles").unwrap().is_empty());
+
+            // Idempotent: purging an absent entry succeeds.
+            store.forget_profile(uuid, key).unwrap();
+
+            // Visible through a clone: the worker purges via its own
+            // handle and the Manager's clone must observe the miss.
+            let mut clone = store.clone();
+            let mut named2 = fixture_profile();
+            named2.name = Some(ProfileName { given_name: "Bob".to_string(), family_name: None });
+            clone.save_profile(uuid, key, named2).await.unwrap();
+            store.forget_profile(uuid, key).unwrap();
+            assert!(clone.profile(uuid, key).await.unwrap().is_none());
         });
     }
 

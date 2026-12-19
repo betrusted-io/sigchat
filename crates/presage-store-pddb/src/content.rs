@@ -237,6 +237,41 @@ fn deserialize_profile_key(bytes: &[u8]) -> Result<ProfileKey, Error> {
     serde_json::from_slice(bytes).map_err(Error::from)
 }
 
+// --- Profile cache hygiene (ISSUES r4 row 8) ---
+
+/// Whether a `Profile` carries a usable display name: a `name` whose
+/// given or family part is non-empty after trimming. A cached entry
+/// failing this is treated as poisoned by [`ContentsStore::profile`],
+/// because it was written before the peer set a name and presage has
+/// no staleness check of its own (upstream registered.rs:381-392
+/// carries two TODOs admitting as much).
+fn profile_has_name(profile: &Profile) -> bool {
+    profile.name.as_ref().is_some_and(|n| {
+        !n.given_name.trim().is_empty()
+            || n.family_name.as_deref().is_some_and(|f| !f.trim().is_empty())
+    })
+}
+
+impl PddbStore {
+    /// Drop the cached `Profile` for `(uuid, key)` so the next
+    /// `retrieve_profile_by_uuid` is forced to the network. presage
+    /// checks its store cache first and returns early on any hit
+    /// with no way to know the entry is stale (upstream
+    /// registered.rs:381-392), and the cache key is
+    /// sha256(uuid || profile key), which is stable for the life of
+    /// the peer's profile key. Without this purge a pre-name cache
+    /// entry satisfies every future fetch forever
+    /// (ISSUES r4 row 8, ignore/notes-r4-identity.md F1).
+    ///
+    /// Idempotent: deleting an absent entry succeeds. Visible to
+    /// every clone of this store, since clones share one
+    /// `Arc<dyn KvBackend>`: a purge through the worker's handle is
+    /// seen by the clone inside `Manager`.
+    pub fn forget_profile(&self, uuid: Uuid, key: ProfileKey) -> Result<(), Error> {
+        self.backend.delete(DICT_PROFILES, &profile_dict_key(uuid, key))
+    }
+}
+
 // --- ContentsStore impl ---
 
 impl ContentsStore for PddbStore {
@@ -255,7 +290,25 @@ impl ContentsStore for PddbStore {
 
     async fn profile(&self, uuid: Uuid, key: ProfileKey) -> Result<Option<Profile>, Error> {
         let dict_key = profile_dict_key(uuid, key);
-        backend_get_json(&*self.backend, DICT_PROFILES, &dict_key)
+        match backend_get_json::<Profile>(&*self.backend, DICT_PROFILES, &dict_key)? {
+            Some(p) if profile_has_name(&p) => Ok(Some(p)),
+            Some(_) => {
+                // A cached profile with no name is a poisoned entry:
+                // it was written while the peer had no profile name
+                // and its cache key never rotates, so presage would
+                // return it before every network fetch, forever.
+                // Report a MISS so `retrieve_profile_by_uuid` falls
+                // through to the network; the post-fetch
+                // `save_profile` then overwrites this entry in place
+                // (ISSUES r4 row 8, ignore/notes-r4-identity.md).
+                tracing::info!(
+                    "store/profile: cached profile for {} has no name; treating as a cache miss",
+                    uuid,
+                );
+                Ok(None)
+            }
+            None => Ok(None),
+        }
     }
 
     async fn save_profile_avatar(

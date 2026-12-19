@@ -35,7 +35,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=test_helpers.sh
 source "$SCRIPT_DIR/test_helpers.sh"
 
-XOUS_CORE_DIR="${XOUS_CORE_DIR:-$(xas_repo_root)/xous-core}"
+XOUS_CORE_DIR="${XOUS_CORE_DIR:-$(xas_repo_root)/../xous-core}"
 XAS_BIN_PATH="${XAS_BIN_PATH:-$(xas_repo_root)/target/release/xas}"
 export DISPLAY="${DISPLAY:-localhost:10.0}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-180}"

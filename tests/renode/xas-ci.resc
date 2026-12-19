@@ -17,15 +17,15 @@
 # see scratch-notes/renode-battery-2026-07-25.md).
 
 # Overridable parameters; defaults resolve relative to this script via the
-# repos/xous-core symlink convention (BUILDING.md §1), the same resolution
+# sibling xous-core checkout convention (BUILDING.md), the same resolution
 # xas-smoke.resc used. Callers (the .robot suites) set ALL of these via
 # `Execute Command $var=@...` before including this file. The flash backing
 # file MUST be a per-run scratch file: the flash model writes through into
 # it (and auto-creates it zero-filled if missing — pre-fill with 0xFF for a
 # blank NOR; the robots' `Prepare Fresh Flash` does this). The parent
 # directory of $flash_file/$console_log/$kernel_log must already exist.
-$xous_core_root?=$ORIGIN/../../../repos/xous-core
-$image_dir?=$ORIGIN/../../../repos/xous-core/target/riscv32imac-unknown-xous-elf/release
+$xous_core_root?=$ORIGIN/../../../xous-core
+$image_dir?=$ORIGIN/../../../xous-core/target/riscv32imac-unknown-xous-elf/release
 $flash_file?=$ORIGIN/../../target/xas-ci/flash.bin
 $console_log?=$ORIGIN/../../target/xas-ci/console.log
 $kernel_log?=$ORIGIN/../../target/xas-ci/kernel.log

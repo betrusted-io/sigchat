@@ -270,7 +270,18 @@ fn sync_execute(
     // Read until EOF (since we sent Connection: close).
     let _perf_pre_read = std::time::Instant::now();
     let mut raw = Vec::with_capacity(4096);
-    stream.read_to_end(&mut raw).map_err(|e| HttpError::Network(format!("read: {e}")))?;
+    if let Err(e) = stream.read_to_end(&mut raw) {
+        // Some fronts (storage.signal.org sits behind one, "Via: 1.1
+        // google") close the TCP stream without a TLS close_notify,
+        // which rustls surfaces as UnexpectedEof after the whole
+        // response has arrived. Accept that case and let the parser's
+        // Content-Length check decide whether the response is really
+        // complete; anything else stays a hard error.
+        if e.kind() != std::io::ErrorKind::UnexpectedEof || raw.is_empty() {
+            return Err(HttpError::Network(format!("read: {e}")));
+        }
+        tracing::info!("read: peer closed without close_notify; parsing {} buffered bytes", raw.len());
+    }
     let _perf_read_ms = _perf_pre_read.elapsed().as_millis();
 
     let resp = parse_http_response(&raw);
@@ -313,7 +324,7 @@ fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, HttpError> {
     let header_end =
         find_header_end(raw).ok_or_else(|| HttpError::Decode("no header terminator".to_string()))?;
     let header_block = &raw[..header_end];
-    let body = raw[header_end + 4..].to_vec();
+    let mut body = raw[header_end + 4..].to_vec();
 
     let header_text =
         std::str::from_utf8(header_block).map_err(|_| HttpError::Decode("non-UTF-8 header".to_string()))?;
@@ -340,6 +351,21 @@ fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, HttpError> {
                 headers.insert(n, v);
             }
         }
+    }
+
+    // When the server declared a length, hold it to it: a short body
+    // is a truncated read (e.g. the peer closed mid-body) and must
+    // fail loudly, and any bytes past the declared length are not
+    // part of the body.
+    if let Some(cl) = headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        if body.len() < cl {
+            return Err(HttpError::Decode(format!("truncated body: {} of {} bytes", body.len(), cl)));
+        }
+        body.truncate(cl);
     }
 
     Ok(HttpResponse { status, headers, body })

@@ -107,11 +107,9 @@ enum XasOp {
     /// GAM signals focus gained/lost — used to repaint on
     /// re-foreground.
     FocusChange = 2,
-// Migrated <<<<<
     /// The worker-event forwarder thread woke us; drain the
     /// pending-events deque.
     WorkerEvent = 3,
-// Migrated >>>>>
 }
 
 /// One screen state in the UI's stack-of-one model. See the
@@ -1191,7 +1189,6 @@ pub fn run(cmd_tx: Sender<Cmd>, event_rx: Receiver<Event>) -> Result<(), String>
 
     let _ = gam.allow_mainmenu();
 
-// Migrated <<<<<
     // === Worker-event forwarder ===
     //
     // gam_app's main loop blocks on `xous::receive_message(sid)`,
@@ -1219,7 +1216,6 @@ pub fn run(cmd_tx: Sender<Cmd>, event_rx: Receiver<Event>) -> Result<(), String>
             })
             .map_err(|e| format!("spawn forwarder: {}", e))?;
     }
-// Migrated >>>>>
 
     let modals_xns = xous_names::XousNames::new().map_err(|e| format!("XousNames for modals: {:?}", e))?;
 
@@ -1288,7 +1284,6 @@ pub fn run(cmd_tx: Sender<Cmd>, event_rx: Receiver<Event>) -> Result<(), String>
                     }
                 });
             }
-// Migrated <<<<<
             Some(XasOp::WorkerEvent) => {
                 let drained: Vec<Event> = {
                     let mut q = pending_events.lock().unwrap();
@@ -1301,7 +1296,6 @@ pub fn run(cmd_tx: Sender<Cmd>, event_rx: Receiver<Event>) -> Result<(), String>
                     log::warn!("xas/gam_app: render after WorkerEvent: {}", e);
                 }
             }
-// Migrated >>>>>
             _ => {
                 log::debug!("xas/gam_app: unknown msg id={}", msg.body.id());
             }
@@ -1580,7 +1574,6 @@ fn handle_keys(
     }
 }
 
-// Migrated <<<<<
 /// Process a worker [`Event`] delivered via the forwarder thread.
 /// Mutates `app` state in place; the caller renders once after
 /// draining the entire deque, so multiple events batch into one
@@ -1697,7 +1690,9 @@ fn handle_worker_event(
                 );
             }
         }
-        Event::Message { sender, sender_phone, sender_name, body, timestamp, group_master_key } => {
+        // `outgoing` (sync-sent transcripts) is ignored: xas predates
+        // the flag and renders transcripts as incoming rows.
+        Event::Message { sender, sender_phone, sender_name, body, timestamp, group_master_key, group_title: _, outgoing: _ } => {
             // Pretty label preference: name → phone → UUID. The
             // contacts store typically has both name and phone for
             // peers who've been synced from the linked phone; only
@@ -1753,6 +1748,24 @@ fn handle_worker_event(
             // a send we don't have an optimistic row for. Log + ignore.
             if !app.store.mark_send_delivered(timestamp) {
                 log::info!("xas/gam_app: SendComplete ts={} with no matching pending row", timestamp);
+            }
+        }
+        Event::DeliveryReceipt { timestamps, sender } => {
+            // This legacy surface still maps SendComplete straight to
+            // Delivered (the migrated crates/sigchat app owns the
+            // honest sending → sent → delivered ladder). The receipt
+            // is extra wire proof; marking is idempotent when
+            // SendComplete already flipped the row.
+            for ts in timestamps {
+                if app.store.mark_send_delivered(ts) {
+                    log::info!(
+                        "xas/gam_app: delivery receipt from {} confirms ts={}",
+                        presage_store_pddb::log_id(&sender),
+                        ts,
+                    );
+                } else {
+                    log::info!("xas/gam_app: DeliveryReceipt ts={} with no matching row", ts);
+                }
             }
         }
         Event::SendError { reason, timestamp } => {
@@ -1913,7 +1926,6 @@ fn handle_username_resolve_result(app: &mut App, result: Result<Option<Uuid>, St
         }
     }
 }
-// Migrated >>>>>
 
 /// Hosted-mode helper: read `$HOME/.xas-link-attempts`, increment
 /// it, and return the device name to default to. Each link attempt

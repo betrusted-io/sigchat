@@ -13,7 +13,7 @@
 #   tests/renode/run-renode-tests.sh                    # xas-smoke.robot
 #   tests/renode/run-renode-tests.sh xas-probe.robot    # one robot
 #   tests/renode/run-renode-tests.sh xas-smoke xas-probe
-#   tests/renode/run-renode-tests.sh --all              # all 8, serially,
+#   tests/renode/run-renode-tests.sh --all              # all 9, serially,
 #                                                       # with a summary
 #                                                       # table; ends by
 #                                                       # restoring the
@@ -32,6 +32,13 @@
 #                                 branch whose net service has that
 #                                 feature; the bundle fails loudly
 #                                 otherwise)
+#   xas-pddb-unlock ............. pddb-real,precursor   (canonical)
+#                                 + IMAGE feature pddb/smalldb: an
+#                                 8 MiB PDDB region, so the first-boot
+#                                 format the robot drives takes seconds
+#                                 instead of erasing ~98 MiB. Emulator
+#                                 only: a smalldb image cannot read a
+#                                 full-size PDDB
 #
 # Environment (defaults shown):
 #   RENODE=renode-test          — renode-test binary
@@ -39,7 +46,7 @@
 #                                 path headless (xas-ci.resc is headless
 #                                 by construction, but CI mode is the
 #                                 right default everywhere)
-#   XOUS_CORE_DIR=<workspace>/repos/xous-core
+#   XOUS_CORE_DIR=<repo>/../xous-core
 #                               — xous-core checkout to bundle into and
 #                                 boot; exported so the robots and
 #                                 xas-ci.resc resolve the same tree
@@ -64,8 +71,8 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-repo_root="$(cd "$script_dir/../.." && pwd)"          # the xas repo
-xous_core_dir="${XOUS_CORE_DIR:-$repo_root/../repos/xous-core}"
+repo_root="$(cd "$script_dir/../.." && pwd)"          # the sigchat repo
+xous_core_dir="${XOUS_CORE_DIR:-$repo_root/../xous-core}"
 git_describe="${GIT_DESCRIBE:-v0.9.21-0-g0000000}"
 git_rev="${GIT_REV:-g0000000}"
 robot_timeout="${ROBOT_TIMEOUT_SECS:-900}"
@@ -85,12 +92,14 @@ all_robots=(
     xas-probe.robot
     xas-send-batch.robot
     xas-echo.robot
+    xas-pddb-unlock.robot
 )
 
 features_for() {
     case "$1" in
         xas-smoke.robot|xas-bulk-write-boot.robot|\
-        xas-selective-sync.robot|xas-instrument-noise.robot)
+        xas-selective-sync.robot|xas-instrument-noise.robot|\
+        xas-pddb-unlock.robot)
             echo "$canonical_features" ;;
         xas-pddb-probe.robot)  echo "precursor,probe-pddb" ;;
         xas-probe.robot)       echo "precursor,probe-flow" ;;
@@ -106,15 +115,19 @@ features_for() {
 # IPv4 seed at boot) or smoltcp never gains an interface address and
 # every 127.0.0.1 connect dies — which requires a kernel tree whose
 # net service HAS that feature (xous-core branch xas-integration-net).
+# xas-pddb-unlock drives the first-boot format, so its image gets
+# pddb/smalldb (8 MiB region) to keep the erase to seconds of virtual
+# time; that image is for the emulator only.
 image_features_for() {
     case "$1" in
-        xas-echo.robot)  echo "net/renode-minimal" ;;
-        *)               echo "" ;;
+        xas-echo.robot)         echo "net/renode-minimal" ;;
+        xas-pddb-unlock.robot)  echo "pddb/smalldb" ;;
+        *)                      echo "" ;;
     esac
 }
 
 usage() {
-    sed -n '2,55p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,69p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- Argument parsing ---
@@ -160,7 +173,7 @@ if ! command -v "$renode_bin" >/dev/null 2>&1; then
 fi
 if [ ! -d "$xous_core_dir" ]; then
     echo "error: xous-core not found at $xous_core_dir" >&2
-    echo "  Set XOUS_CORE_DIR, or create the repos/xous-core symlink per BUILDING.md §1." >&2
+    echo "  Set XOUS_CORE_DIR, or clone xous-core next to this repo per BUILDING.md." >&2
     exit 2
 fi
 
@@ -190,7 +203,8 @@ ensure_image() {
         return 0
     fi
     # Preflight: gam's apps.rs must register APP_NAME_XAS or the launcher
-    # won't see Signal (same trap as BUILDING.md §2.1).
+    # won't see Signal (same trap as BUILDING.md, "Bootstrap gam's
+    # apps.rs").
     local apps_rs="$xous_core_dir/services/gam/src/apps.rs"
     if [ ! -f "$apps_rs" ] || ! grep -q '\bAPP_NAME_XAS\b' "$apps_rs"; then
         echo "error: $apps_rs missing or lacks APP_NAME_XAS." >&2
@@ -204,7 +218,8 @@ ensure_image() {
     # ("Couldn't allocate new page: OutOfMemory" -> KERNEL FAILURE ->
     # reboot loop) right after xas/usb start, short of the PDDB password
     # prompt. XIP executes services from flash-mapped addresses and is
-    # the same bundle the hardware flash flow uses (BUILDING.md §3.2).
+    # the same bundle the hardware flash flow uses (BUILDING.md,
+    # "Build the rv32 binary and bundle the image").
     echo "==> bundling xous.img (XIP) into $xous_core_dir (features: $features; image features: ${image_features:-none})"
     local extra_args=()
     local f

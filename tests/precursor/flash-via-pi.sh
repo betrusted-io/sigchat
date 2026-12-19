@@ -127,6 +127,9 @@ fi
 
 # Poll. Tolerate transient SSH failures; NEVER kill the session.
 # (grep -a / tr -d '\0': the log can contain stray binary bytes.)
+# ELAPSED is real wall clock: each ssh poll blocks for an unpredictable
+# time, so counting POLL_INTERVAL per loop undercounts badly.
+POLL_START="$(date +%s)"
 ELAPSED=0
 MISS=0
 while (( ELAPSED < FLASH_TIMEOUT )); do
@@ -147,7 +150,7 @@ while (( ELAPSED < FLASH_TIMEOUT )); do
         fi
     fi
     sleep "$POLL_INTERVAL"
-    ELAPSED=$((ELAPSED + POLL_INTERVAL))
+    ELAPSED=$(( $(date +%s) - POLL_START ))
 done
 
 if (( ELAPSED >= FLASH_TIMEOUT )); then

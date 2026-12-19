@@ -72,12 +72,12 @@ multi-hour user-assisted operation. The rules:
   [`../../BUILDING.md`](../../BUILDING.md) for toolchain setup)
 - A xous-core checkout adjacent to this repo (default
   `../xous-core`; override via `XOUS_CORE_DIR`)
-- A Precursor PVT2 in the loader window. On a running device:
-  main menu → **"Lock device (reboot)"** — it reboots straight into
-  the locked/loader state (1209:5bf0), no buttons needed (verified
-  2026-07-31). If the device can't boot: hold the left-side button
-  while plugging in USB, or left-side button + paperclip reset
-  (the BUILDING.md troubleshooting table)
+- A Precursor PVT2 whose debug USB core is up, so `lsusb` shows
+  `1209:5bf0`. That is the normal state of a running device, unlocked
+  or not; see "Getting the debug core back" below if it shows
+  `1209:3613` instead. If the device can't boot at all: hold the
+  left-side button while plugging in USB, or left-side button +
+  paperclip reset (the BUILDING.md troubleshooting table)
 
 **For the Pi rig path (recommended):**
 - A Raspberry Pi 4B with the betrusted debug HAT, wired to your
@@ -100,7 +100,7 @@ multi-hour user-assisted operation. The rules:
 Set the SSH target:
 
 ```sh
-export PI_HOST=pi@10.0.0.42        # your Pi's user@ip
+export PI_HOST=pi@<pi-address>      # your Pi's user@host
 export PI_FLASH_DIR='~/xous-flash' # Pi-side directory for xous.img + usb_update.py
 ```
 
@@ -152,8 +152,34 @@ Confirm everything:
 ssh "$PI_HOST" 'lsusb | grep 1209 && ls $PI_FLASH_DIR/usb_update.py && screen -ls | grep uart'
 ```
 
-You should see `1209:5bf0` (Precursor in loader window), the
-script path, and an attached `uart` screen session.
+You should see `1209:5bf0`, the script path, and an attached `uart`
+screen session.
+
+---
+
+## Getting the debug core back
+
+`usb_update.py` talks to the debug USB core, `1209:5bf0`. A running
+device normally has it, mounted PDDB or not: the USB id does not change
+when you unlock. It disappears, showing `1209:3613`, once something
+claims the FIDO and keyboard device instead, which is what foregrounding
+the vault app or running `usb hid` in shellchat does, and it stays gone
+until the next reset. Two ways back, in order of preference:
+
+1. Any completed flash resets the device itself (`Resuming CPU.`,
+   `Resetting SOC...`), and it re-enumerates on `1209:5bf0` with no
+   pinhole and no hand on the device.
+2. From a running, unlocked device, open shellchat and run `pddb sync`,
+   waiting for `_|TT|_PDDB.SYNCDONE,_|TE|_`, then `usb debug`, waiting
+   for `Connecting debug core; disconnecting USB device core`. `lsusb`
+   showed `1209:5bf0` within seconds here, with no reboot. This is the
+   demonstrated route: `usb_update.py` halts the CPU itself, so flashing
+   a running device is fine.
+
+Do NOT script the main menu item **"Lock device (reboot)"**. Driven
+blind over the UART it did not reboot this unit: the console printed
+`Ensuring FIDO + kbd device`, nothing rebooted in 120 s, and `lsusb`
+flipped to `1209:3613`. The cause was never established.
 
 ---
 
@@ -216,6 +242,38 @@ step requires a 25-minute flash:
 7. **Analyze the UART log.** If reproducing a bug, diff against
    a known-good baseline (see "Capturing a baseline" below). If
    iterating, loop back to step 1.
+
+---
+
+## If a flash is interrupted
+
+A kernel-only flash that stops part way leaves the kernel region half
+written and everything else intact: the loader, the gateware, the EC,
+the boot flags, the debug USB core and the PDDB. The erase finishes
+long before the write, so only the region a `-k` flash rewrites is
+damaged.
+
+What it looks like. The flash log ends in a libusb traceback,
+`usb.core.USBError: [Errno 32] Pipe error`, and the script reports
+`FLASH_RC=1`. On the UART the loader then loops:
+
+```
+Betrusted/Precursor Bootloader v0.2.3
+Signature check passed
+Jumping to loader...
+```
+
+with no `Welcome to Xous` after it, and `lsusb` still shows
+`1209:5bf0`. A loader whose signature check passes while the kernel
+never starts is the signature of a half-written kernel; it is not a
+loader or gateware problem, and it does not need JTAG.
+
+The recovery is to reflash **the same image** with the same
+kernel-only command. That is the whole fix, and it worked here: the
+second write crossed the percentage where the first one died and ran
+to `FLASH_RC=0`. Never reach for a different image, and never for `-l`
+or `--soc`. If a second write fails at a similar percentage, that is a
+cable or hardware problem rather than a retryable stall: stop and ask.
 
 ---
 
@@ -284,8 +342,8 @@ your test design around what UART can show.
   check.
 
 - **iSerial can be empty in loader mode.** The
-  `lsusb -v | grep iSerial` trick in BUILDING.md (step 3.2)
-  returns nothing on some PVT2
+  `lsusb -v | grep iSerial` trick in BUILDING.md ("Build the rv32
+  binary and bundle the image") returns nothing on some PVT2
   units. `python3 tests/precursor/read_gitrev.py` (run on the host
   that has the USB connection) reads the active gateware version
   over USB without touching flash — use it to pick the
@@ -317,6 +375,15 @@ your test design around what UART can show.
   for the rest of the operation. Budget ~25 flash sector ops per
   17 KiB record (~100 ms each on PVT2) before calling it dead, and
   never power-cycle a device mid-wipe.
+
+- **Read the flash timing off the progress bar, not off the poll
+  labels.** `flash-via-pi.sh` prints an `[Ns]` label per poll, and it
+  used to count `POLL_INTERVAL` per loop rather than reading the clock,
+  so it read `[ 150s] FLASH_RC=0` for a flash that took 25 minutes. It
+  is real wall clock now, but a single ssh poll can still block for
+  many minutes, so a 25-minute flash may print only a handful of lines.
+  The authoritative timing is `usb_update.py`'s own `Elapsed Time` in
+  the progress lines.
 
 - **Stale screen session:** if a script crashes and leaves a
   broken `uart` screen session, kill it manually:
@@ -350,5 +417,5 @@ old name.)
 Override at the call site:
 
 ```sh
-PI_HOST=pi@192.168.1.50 bash tests/precursor/flash-via-pi.sh
+PI_HOST=pi@<pi-address> bash tests/precursor/flash-via-pi.sh
 ```

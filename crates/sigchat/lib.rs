@@ -12,11 +12,27 @@ use std::io::{Error, ErrorKind};
 use tls::Tls;
 use url::{Host, Url};
 
-/// PDDB Dict for sigchat keys
-const SIGCHAT_ACCOUNT: &str = "sigchat.account";
-const SIGCHAT_DIALOGUE: &str = "sigchat.dialogue";
+/// PDDB Dict for sigchat keys. `pub`, not `const`-private: the R7
+/// wipe (`crates/sigchat/main.rs`, `finish_wipe_and_quit`) deletes
+/// both dicts by name from the bin crate, which cannot see a private
+/// `const` in this lib crate even though they share one Cargo
+/// package (lib.rs and main.rs are separate compilation units).
+pub const SIGCHAT_ACCOUNT: &str = "sigchat.account";
+pub const SIGCHAT_DIALOGUE: &str = "sigchat.dialogue";
 
 const WIFI_TIMEOUT: u32 = 10; // seconds
+
+/// The `SigChat::confirm_no_first` modal's list, in order. A free
+/// function (not a method) so it is unit-testable without
+/// constructing a `SigChat`, mirroring `account_menu_labels` in
+/// main.rs. Pins the No-first ordering ISSUES r7 row 29 requires:
+/// a gam radio modal cannot be cancelled, only committed, and a
+/// dropped or duplicated keypress is a documented failure mode on
+/// this rig, so the destructive answer must never be the row a lost
+/// keystroke lands on.
+fn no_first_yes_no_labels() -> [&'static str; 2] {
+    [t!("sigchat.no", locales::LANG), t!("sigchat.yes", locales::LANG)]
+}
 
 #[cfg(not(target_os = "xous"))]
 pub const HOSTED_MODE: bool = true;
@@ -260,6 +276,14 @@ impl<'a> SigChat<'a> {
                         self.chat.set_busy_state(false);
                         Ok(Account::read(SIGCHAT_ACCOUNT)?)
                     }
+                    // Link failure detail arrives asynchronously as
+                    // the worker's Event::LinkError, handled through
+                    // link_error() below; this synchronous path only
+                    // reports that no link was established here.
+                    _ => {
+                        self.chat.set_busy_state(false);
+                        Err(Error::new(ErrorKind::Other, "link did not complete"))
+                    }
                 }
             }
             Err(e) => {
@@ -344,19 +368,210 @@ impl<'a> SigChat<'a> {
             .alert_builder(t!("sigchat.number.title", locales::LANG));
         let builder = builder.field(Some(t!("sigchat.number", locales::LANG).to_string()), None);
         match builder.build() {
-            Ok(payloads) => match payloads.content()[0].content.as_str() {
-                Ok(number) => {
-                    log::info!("registration phone number = {:?}", number);
-                    Ok(number.to_string())
-                }
-                Err(e) => Err(Error::new(ErrorKind::InvalidData, e)),
-            },
+            Ok(payloads) => {
+                let number = payloads.content()[0].content.to_string();
+                log::info!("registration phone number = {:?}", number);
+                Ok(number)
+            }
             Err(_) => Err(Error::from(ErrorKind::ConnectionRefused)),
         }
     }
 
     pub fn redraw(&self) {
         self.chat.redraw();
+    }
+
+    pub fn set_status_text(&self, msg: &str) {
+        self.chat.set_status_text(msg);
+    }
+
+    pub fn set_status_idle_text(&self, msg: &str) {
+        self.chat.set_status_idle_text(msg);
+    }
+
+    pub fn set_busy_state(&self, run: bool) {
+        self.chat.set_busy_state(run);
+    }
+
+    /// Add one post to the current Dialogue. In-memory only; the app
+    /// never sends DialogueSave (display-only usage, the presage
+    /// store is the persistent copy).
+    pub fn post_add(&self, author: &str, timestamp: u64, text: &str) {
+        self.chat
+            .post_add(author, timestamp, text, None)
+            .unwrap_or_else(|e| log::warn!("post_add failed: {e:?}"));
+    }
+
+    /// Add one post with author chrome: `header` renders as a Bold
+    /// line above the bubble, outside its border, in a TextView of
+    /// its own (ISSUES r5 row 15). The header must come from the
+    /// store's envelope-derived identity, never from the message
+    /// body. `None` behaves exactly like `post_add`.
+    pub fn post_add_with_header(&self, author: &str, timestamp: u64, text: &str, header: Option<&str>) {
+        self.chat
+            .post_add_with_header(author, timestamp, text, header, None)
+            .unwrap_or_else(|e| log::warn!("post_add_with_header failed: {e:?}"));
+    }
+
+    /// Add one post with the full set of optional chrome: `header`
+    /// (Bold, above the bubble) and `footer` (Regular, below it;
+    /// ISSUES r6 row 20), or `center == true` for a centered,
+    /// borderless, box-free system row instead of a bubble (ISSUES r6
+    /// rows 21/22: a date separator or the message-request
+    /// instruction bar). Header and footer must come from the store's
+    /// envelope-derived identity or send-state data, never from the
+    /// message body. `header == None && footer == None && center ==
+    /// false` behaves exactly like `post_add`.
+    pub fn post_add_full(
+        &self,
+        author: &str,
+        timestamp: u64,
+        text: &str,
+        header: Option<&str>,
+        footer: Option<&str>,
+        center: bool,
+    ) {
+        self.chat
+            .post_add_full(author, timestamp, text, header, footer, center, None)
+            .unwrap_or_else(|e| log::warn!("post_add_full failed: {e:?}"));
+    }
+
+    /// Blocking notification modal.
+    pub fn notify(&self, msg: &str) {
+        self.modals.show_notification(msg, None).unwrap_or_else(|e| log::warn!("notify failed: {e:?}"));
+    }
+
+    /// Blocking notification modal with a QR code.
+    pub fn notify_qr(&self, msg: &str, qr: &str) {
+        self.modals.show_notification(msg, Some(qr)).unwrap_or_else(|e| log::warn!("notify_qr failed: {e:?}"));
+    }
+
+    /// Blocking yes/no radio modal. `Some(true)` for yes,
+    /// `Some(false)` for no, `None` when the modal machinery itself
+    /// failed. Callers must treat `None` as "do nothing", never as
+    /// either answer (the message-request delete confirm acts on
+    /// both real answers, so a machinery failure must not delete).
+    pub fn confirm_yes_no(&self, query: &str) -> Option<bool> {
+        if let Err(e) =
+            self.modals.add_list(vec![t!("sigchat.yes", locales::LANG), t!("sigchat.no", locales::LANG)])
+        {
+            log::warn!("confirm_yes_no add_list failed: {e:?}");
+            return None;
+        }
+        match self.modals.get_radiobutton(query) {
+            Ok(response) => Some(response.as_str() == t!("sigchat.yes", locales::LANG)),
+            Err(e) => {
+                log::warn!("confirm_yes_no get_radiobutton failed: {e:?}");
+                None
+            }
+        }
+    }
+
+    /// Blocking yes/no radio modal with **No listed first** (and
+    /// therefore first in tab order). For destructive, irreversible
+    /// actions only: `confirm_yes_no` above stays Yes-first for
+    /// everything else. ISSUES r7 row 29's own safety note is why
+    /// this exists as a separate method rather than a parameter on
+    /// `confirm_yes_no`: a gam radio modal cannot be cancelled, only
+    /// committed, and a dropped or duplicated keypress is a
+    /// documented failure mode on this rig, so the destructive answer
+    /// must never be the row a lost keystroke lands on. `Some(true)`
+    /// for yes, `Some(false)` for no, `None` when the modal machinery
+    /// itself failed; callers must treat `None` as "do nothing",
+    /// never as either answer, same contract as `confirm_yes_no`.
+    pub fn confirm_no_first(&self, query: &str) -> Option<bool> {
+        let labels = no_first_yes_no_labels();
+        if let Err(e) = self.modals.add_list(labels.to_vec()) {
+            log::warn!("confirm_no_first add_list failed: {e:?}");
+            return None;
+        }
+        match self.modals.get_radiobutton(query) {
+            Ok(response) => Some(response.as_str() == t!("sigchat.yes", locales::LANG)),
+            Err(e) => {
+                log::warn!("confirm_no_first get_radiobutton failed: {e:?}");
+                None
+            }
+        }
+    }
+
+    /// Ask the Chat UI server to end this app's process. Sends the
+    /// libs/chat `ChatOp::Quit` opcode directly (there is no public
+    /// `Chat::quit()` wrapper; `Chat::cid()` is public and this is
+    /// the reachable path, per
+    /// ignore/notes-r7-wipe-requirements.md section 3). libs/chat's
+    /// main loop breaks on this message, then calls
+    /// `xous::destroy_server` and `xous::terminate_process(0)`, which
+    /// ends every OS thread in this process at once (the Chat UI
+    /// thread, the worker, the event forwarder, the hold timer) with
+    /// no drain of any in-flight operation.
+    ///
+    /// # Safety contract for callers
+    ///
+    /// Only call this once every step of a shutdown sequence is
+    /// confirmed complete. There is no way back from a successful
+    /// send: control does not return to the caller in that case
+    /// because the process is gone. On a hosted build, or if the
+    /// send itself fails, this function returns normally so a test
+    /// can observe the failure instead of the process dying under
+    /// it.
+    pub fn quit(&self) {
+        let cid = self.chat.cid();
+        if let Err(e) =
+            xous::send_message(cid, xous::Message::new_scalar(chat::ChatOp::Quit as usize, 0, 0, 0, 0))
+        {
+            log::warn!("SigChat::quit send failed: {:?}", e);
+        }
+    }
+
+    /// Blocking radio-list modal. Returns the chosen index, or None
+    /// if the modal machinery failed.
+    pub fn radio(&self, title: &str, items: &[String]) -> Option<usize> {
+        for item in items {
+            if let Err(e) = self.modals.add_list_item(item) {
+                log::warn!("radio add_list_item failed: {e:?}");
+                return None;
+            }
+        }
+        if let Err(e) = self.modals.get_radiobutton(title) {
+            log::warn!("radio get_radiobutton failed: {e:?}");
+            return None;
+        }
+        self.modals.get_radio_index().ok()
+    }
+
+    /// The device-name prompt from the link ceremony.
+    pub fn device_name_modal(&self) -> String {
+        self.name_modal(DEFAULT_DEVICE_NAME, t!("sigchat.account.link.name", locales::LANG))
+    }
+
+    /// Set the glyph style and framing of Dialogue posts: bubbles for
+    /// threads, full-width borderless rows for the boot log and the
+    /// conversation overview.
+    pub fn set_post_style(&self, style: chat::GlyphStyle, bubbles: bool) {
+        self.chat
+            .set_post_style(style, bubbles)
+            .unwrap_or_else(|e| log::warn!("set_post_style failed: {e:?}"));
+    }
+
+    /// Right-align an author's bubbles in the current Dialogue,
+    /// the local user's own messages in practice.
+    pub fn author_right_align(&self, author: &str) {
+        self.chat
+            .author_flags_set(author, chat::EnumSet::only(chat::AuthorFlag::Right))
+            .unwrap_or_else(|e| log::warn!("set_author_flags failed: {e:?}"));
+    }
+
+    /// Blocking single-field text modal. `None` when the modal
+    /// machinery failed; the empty string when the user submitted
+    /// nothing.
+    pub fn text_modal(&self, prompt: &str, default: Option<&str>) -> Option<String> {
+        match self.modals.alert_builder(prompt).field(default.map(|d| d.to_string()), None).build() {
+            Ok(text) => Some(text.content()[0].content.to_string()),
+            Err(e) => {
+                log::warn!("text_modal failed: {e:?}");
+                None
+            }
+        }
     }
 
     pub fn dialogue_set(&self, room_alias: Option<&str>) {
@@ -426,6 +641,21 @@ impl<'a> SigChat<'a> {
         }
     }
 
+    /// Handle the worker's Event::LinkError: clear the busy state,
+    /// notify the user that linking failed, and offer to delete the
+    /// stored account so the next link attempt starts clean.
+    pub fn link_error(&self) {
+        self.chat.set_busy_state(false);
+        self.modals
+            .show_notification(t!("sigchat.account.link.fail", locales::LANG), None)
+            .expect("notification failed");
+        if self.yes_no_modal(t!("sigchat.account.delete.confirm", locales::LANG)) {
+            Account::delete(SIGCHAT_ACCOUNT).unwrap_or_else(|e| {
+                log::warn!("failed to delete unregistered account from pddb: {e}")
+            });
+        }
+    }
+
     /// Returns true if "Yes" option is chosen
     ///
     fn yes_no_modal(&self, query: &str) -> bool {
@@ -445,5 +675,31 @@ impl<'a> SigChat<'a> {
                 false
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_first_yes_no_labels_lists_no_before_yes() {
+        // ISSUES r7 row 29's safety requirement, pinned: a dropped or
+        // duplicated keypress on this rig is a documented failure
+        // mode, and a gam radio modal cannot be cancelled, only
+        // committed, so the destructive "Wipe and quit" confirm must
+        // never list Yes first.
+        assert_eq!(no_first_yes_no_labels(), ["No", "Yes"]);
+    }
+
+    #[test]
+    fn no_first_yes_no_labels_are_not_the_yes_first_order() {
+        // Guards against the two confirm helpers silently drifting
+        // onto the same list: confirm_yes_no (everywhere else) stays
+        // Yes-first, confirm_no_first (destructive actions only)
+        // must not.
+        let no_first = no_first_yes_no_labels();
+        let yes_first = [t!("sigchat.yes", locales::LANG), t!("sigchat.no", locales::LANG)];
+        assert_ne!(no_first[0], yes_first[0]);
     }
 }
