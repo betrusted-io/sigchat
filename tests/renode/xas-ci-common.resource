@@ -1,5 +1,5 @@
 *** Comments ***
-Shared keywords/variables for the xas renode suite (all xas-*.robot files).
+Shared keywords/variables for the renode suite (every robot in this directory).
 
 Every robot boots the same CI-grade machine definition (xas-ci.resc:
 headless SoC + EC pair, no fixed ports) against the image bundled in

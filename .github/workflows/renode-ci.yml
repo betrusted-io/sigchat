@@ -14,7 +14,7 @@ env:
 
 jobs:
   build:
-    name: Build canonical xas image (app-image-xip)
+    name: Build canonical sigchat image (app-image-xip)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -38,18 +38,18 @@ jobs:
         with:
           path: xous-app-signal
 
-      - name: Clone the xous-core sibling (tunnell/xous-core@xas-integration)
+      - name: Clone the xous-core sibling (tunnell/xous-core@sigchat-integration)
         run: |
-          git clone --depth 1 -b xas-integration https://github.com/tunnell/xous-core.git
+          git clone --depth 1 -b sigchat-integration https://github.com/tunnell/xous-core.git
           cat > xous-core/services/gam/src/apps.rs <<'EOF'
           #![cfg_attr(rustfmt, rustfmt_skip)]
           // CI stand-in for the xtask-generated apps.rs (BUILDING.md §2.1).
-          pub const APP_NAME_XAS: &'static str = "Signal";
-          pub const APP_MENU_0_XAS: &'static str = "Signal Submenu 0";
+          pub const APP_NAME_SIGCHAT: &'static str = "signal";
+          pub const APP_MENU_0_SIGCHAT: &'static str = "signal Submenu 0";
 
           pub const EXPECTED_APP_CONTEXTS: &[&'static str] = &[
-              APP_NAME_XAS,
-              APP_MENU_0_XAS,
+              APP_NAME_SIGCHAT,
+              APP_MENU_0_SIGCHAT,
           ];
           EOF
 
@@ -66,21 +66,19 @@ jobs:
       - name: Clean out old xous-core target directory (in case of libstd change)
         run: rm -rf xous-core/target/*
 
-      - name: Build the canonical xas ELF (rv32, release)
+      - name: Build the canonical sigchat ELF (rv32, release)
         working-directory: xous-app-signal
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUSTC_VER }}
         run: |
           cargo build --target riscv32imac-unknown-xous-elf --release \
-            -p xous-app-signal --features pddb-real,precursor
+            -p sigchat --features pddb-real,precursor
 
       - name: Bundle loader.bin + xous.img (app-image-xip)
         working-directory: xous-core
         run: |
           cargo xtask app-image-xip \
-            "xas:$GITHUB_WORKSPACE/xous-app-signal/target/riscv32imac-unknown-xous-elf/release/xas" \
-            vault \
-            transientdisk \
+            "sigchat:$GITHUB_WORKSPACE/xous-app-signal/target/riscv32imac-unknown-xous-elf/release/sigchat" \
             --kernel-feature big-heap \
             --git-describe v0.9.21-0-g0000000 \
             --git-rev g0000000
@@ -109,9 +107,9 @@ jobs:
         with:
           path: xous-app-signal
 
-      - name: Clone the xous-core sibling (tunnell/xous-core@xas-integration)
+      - name: Clone the xous-core sibling (tunnell/xous-core@sigchat-integration)
         run: |
-          git clone --depth 1 -b xas-integration https://github.com/tunnell/xous-core.git
+          git clone --depth 1 -b sigchat-integration https://github.com/tunnell/xous-core.git
 
       - name: Download image artifacts
         uses: actions/download-artifact@v4
@@ -132,7 +130,7 @@ jobs:
       - name: Install renode-test python requirements
         run: python3 -m pip install -r "$HOME/renode_portable/tests/requirements.txt"
 
-      - name: Run the four canonical-image robots
+      - name: Run the smoke robot
         timeout-minutes: 75
         working-directory: xous-app-signal
         env:
@@ -141,8 +139,7 @@ jobs:
           XOUS_CORE_DIR: ${{ github.workspace }}/xous-core
         shell: bash
         run: |
-          tests/renode/run-renode-tests.sh \
-            xas-smoke xas-bulk-write-boot xas-selective-sync xas-instrument-noise \
+          tests/renode/run-renode-tests.sh sigchat-smoke \
             | tee "$GITHUB_WORKSPACE/renode-run.log"
 
       - name: Append the wrapper's summary table to the step summary

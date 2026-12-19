@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/test_helpers.sh"
 
 XOUS_CORE_DIR="${XOUS_CORE_DIR:-$(xas_repo_root)/../xous-core}"
-XAS_BIN_PATH="${XAS_BIN_PATH:-$(xas_repo_root)/target/release/xas}"
+XAS_BIN_PATH="${XAS_BIN_PATH:-$(xas_repo_root)/target/release/sigchat}"
 export DISPLAY="${DISPLAY:-localhost:10.0}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-180}"
 LINK_TIMEOUT="${LINK_TIMEOUT:-90}"
@@ -59,7 +59,7 @@ xas_require_cmd python3 || exit 1
 xas_require_cmd tcpdump || exit 1
 
 if [ ! -x "$XAS_BIN_PATH" ]; then
-    echo "ERROR: xas binary not found at $XAS_BIN_PATH" >&2
+    echo "ERROR: sigchat binary not found at $XAS_BIN_PATH" >&2
     exit 1
 fi
 if ! xset q >/dev/null 2>&1; then
@@ -73,7 +73,7 @@ if ! signal-cli -a "$TEST_PEER_NUMBER" listDevices >/dev/null 2>&1; then
 fi
 if ! signal-cli -a "$TEST_XAS_NUMBER" listDevices >/dev/null 2>&1; then
     echo "ERROR: signal-cli not registered on TEST_XAS_NUMBER=$TEST_XAS_NUMBER" >&2
-    echo "       (need signal-cli to play 'primary' so addDevice can approve xas's link)" >&2
+    echo "       (need signal-cli to play 'primary' so addDevice can approve sigchat's link)" >&2
     exit 1
 fi
 
@@ -86,7 +86,7 @@ sleep 1
 
 (
     cd "$XOUS_CORE_DIR"
-    env XAS_PDDB_TRUNCATE_TEST=1 cargo xtask run "xas:$XAS_BIN_PATH" \
+    env XAS_PDDB_TRUNCATE_TEST=1 cargo xtask run "sigchat:$XAS_BIN_PATH" \
         >"$LOG_DIR/phase2-kernel.log" 2>&1
 ) &
 PHASE2_PID=$!
@@ -160,7 +160,7 @@ fi
 
 (
     cd "$XOUS_CORE_DIR"
-    cargo xtask run "xas:$XAS_BIN_PATH" >"$KERNEL_LOG" 2>&1
+    cargo xtask run "sigchat:$XAS_BIN_PATH" >"$KERNEL_LOG" 2>&1
 ) &
 XOUS_BG_PID=$!
 echo "    Xous bg PID=$XOUS_BG_PID"
@@ -189,7 +189,7 @@ if [ -z "$WIN_HEX" ]; then
     exit 3
 fi
 
-echo "    driving keystrokes to xas"
+echo "    driving keystrokes to sigchat"
 python3 "$SCRIPT_DIR/drive_link.py" "$WIN_HEX" >"$LOG_DIR/drive.log" 2>&1
 DRIVE_EC=$?
 if [ $DRIVE_EC -ne 0 ]; then
@@ -230,14 +230,14 @@ fi
 echo "    waiting up to ${LINK_TIMEOUT}s for LinkComplete"
 WAIT=0
 while [ $WAIT -lt $LINK_TIMEOUT ]; do
-    if grep -q "xas/gam_app: LinkComplete" "$KERNEL_LOG" 2>/dev/null; then
+    if grep -q "sigchat/gam_app: LinkComplete" "$KERNEL_LOG" 2>/dev/null; then
         echo "    LinkComplete at t=${WAIT}s"
         break
     fi
     sleep 1
     WAIT=$((WAIT + 1))
 done
-if ! grep -q "xas/gam_app: LinkComplete" "$KERNEL_LOG" 2>/dev/null; then
+if ! grep -q "sigchat/gam_app: LinkComplete" "$KERNEL_LOG" 2>/dev/null; then
     echo "FAIL: Phase 1 — LinkComplete never logged within ${LINK_TIMEOUT}s" >&2
     record_phase "Phase 1 (link)" "FAIL" "no LinkComplete"
     exit 3
@@ -264,7 +264,7 @@ for i in $(seq 1 "$RECEIVE_COUNT"); do
     SEEN=0
     while [ $WAIT -lt "$RECEIVE_TIMEOUT_PER_MSG" ]; do
         COUNT=$(tail -n +"$PHASE3_START_LINE" "$KERNEL_LOG" 2>/dev/null \
-                | grep -c "xas/gam_app: inbound message from")
+                | grep -c "sigchat/gam_app: inbound message")
         if [ "$COUNT" -ge "$i" ]; then
             RECV_MS=$(date +%s%3N)
             RECEIVE_LATENCIES_MS+=("$((RECV_MS - SEND_START_MS))")
@@ -288,7 +288,7 @@ PHASE3_PASS=1
 record_phase "Phase 3 (recv)" "PASS" "$RECEIVE_COUNT/$RECEIVE_COUNT, median=${PHASE3_MEDIAN_MS}ms"
 
 echo
-echo "==> Phase 4: send-from-xas — DEFERRED (no compose driver yet)"
+echo "==> Phase 4: send-from-sigchat — DEFERRED (no compose driver yet)"
 record_phase "Phase 4 (send)" "SKIP" "compose driver TBD"
 
 echo
@@ -350,7 +350,7 @@ WAIT=0
 SEEN=0
 while [ $WAIT -lt "$RECEIVE_TIMEOUT_PER_MSG" ]; do
     COUNT=$(tail -n +"$PHASE6_START_LINE" "$KERNEL_LOG" 2>/dev/null \
-            | grep -c "xas/gam_app: inbound message from")
+            | grep -c "sigchat/gam_app: inbound message")
     if [ "$COUNT" -ge 1 ]; then
         SEEN=1
         break

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""xas round-trip test against signal-cli.
+"""sigchat round-trip test against signal-cli.
 
-Boots hosted xas, drives the launcher to xas, links via
+Boots hosted sigchat, drives the system menu to it, links via
 `signal-cli addDevice`, then runs Round 1 (peer→xas + xas reply ×2)
 and Round 2 (xas→peer + peer reply ×2). xas-side sends use a
 maintainer-prompt — the script waits for the kernel log to record
@@ -37,7 +37,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_XOUS_CORE = REPO_ROOT.parent / "xous-core"
-DEFAULT_XAS_BIN = REPO_ROOT / "target/release/xas"
+DEFAULT_XAS_BIN = REPO_ROOT / "target/release/sigchat"
 
 BOOT_TIMEOUT = int(os.environ.get("BOOT_TIMEOUT", 180))
 LINK_TIMEOUT = int(os.environ.get("LINK_TIMEOUT", 90))
@@ -50,8 +50,8 @@ RE_BOOT = re.compile(r"starting main loop")
 RE_LINK_DEVICE_RECEIVED = re.compile(r"worker: Cmd::LinkDevice received")
 RE_LINK_URL = re.compile(r"sgnl://linkdevice\?[^\s\"]+")
 RE_LINK_DONE_WORKER = re.compile(r"worker/link: link_secondary_device returned")
-RE_LINK_COMPLETE = re.compile(r"xas/gam_app: LinkComplete")
-RE_INBOUND = re.compile(r"xas/gam_app: inbound message from")
+RE_LINK_COMPLETE = re.compile(r"sigchat/gam_app: LinkComplete")
+RE_INBOUND = re.compile(r"sigchat/gam_app: inbound message")
 RE_HANDLE_SEND = re.compile(r"worker/send: handle_send entered")
 RE_SEND_COMPLETE = re.compile(r"worker/send: SendComplete")
 RE_PIPELINE_MS = re.compile(r"pipeline_ms=(\d+)")
@@ -305,7 +305,7 @@ def clear_peer_session_db(peer_account: str, target_account: str, log: Path) -> 
               file=sys.stderr)
 
 def start_kernel(cfg: Config, env_overrides: dict[str, str] | None = None) -> subprocess.Popen:
-    """Launch `cargo xtask run xas:...` writing combined stdout+stderr
+    """Launch `cargo xtask run sigchat:...` writing combined stdout+stderr
     to cfg.kernel_log. Returns the Popen so the caller can wait/kill."""
     env = os.environ.copy()
     env["XAS_BYPASS_PREFLIGHT"] = "1"
@@ -314,7 +314,7 @@ def start_kernel(cfg: Config, env_overrides: dict[str, str] | None = None) -> su
         env.update(env_overrides)
     f = cfg.kernel_log.open("w")
     proc = subprocess.Popen(
-        ["cargo", "xtask", "run", f"xas:{cfg.xas_bin}"],
+        ["cargo", "xtask", "run", f"sigchat:{cfg.xas_bin}"],
         cwd=str(cfg.xous_core),
         stdout=f,
         stderr=subprocess.STDOUT,
@@ -343,7 +343,7 @@ _DRIVE_LINK = _SCRIPT_DIR / "drive_link.py"
 _DRIVE_COMPOSE = _SCRIPT_DIR / "drive_compose.py"
 
 def drive_launcher_to_link(win: int) -> None:
-    """Shell out to drive_link.py — its keystroke sequence lands xas
+    """Shell out to drive_link.py — its keystroke sequence lands sigchat
     at the QR modal."""
     subprocess.run([sys.executable, str(_DRIVE_LINK), str(win)], check=True)
 
@@ -603,7 +603,7 @@ def setup(args) -> State:
 
     xas_bin = Path(args.xas_bin)
     if not (xas_bin.exists() and os.access(xas_bin, os.X_OK)):
-        die(1, f"xas binary not at {xas_bin}")
+        die(1, f"sigchat binary not at {xas_bin}")
 
     log_dir = Path(tempfile.mkdtemp(prefix="xas-round-trip."))
     cfg = Config(
@@ -651,7 +651,7 @@ def kill_stale_xas_processes() -> None:
     for pat in (
         "xous-core/target/release/xous-kernel",
         "target/debug/xtask run",
-        "target/release/xas$",
+        "target/release/sigchat$",
     ):
         subprocess.run(["pkill", "-KILL", "-f", pat], capture_output=True)
     time.sleep(2)

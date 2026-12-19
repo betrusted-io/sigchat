@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive a hosted-mode Xous emulation through the launcher → xas →
+"""Drive a hosted-mode Xous emulation through the system menu → sigchat →
 Link flow, leaving a device-name TextEntry modal up at the end.
 The test wrapper (`test_link_qr.sh`) then watches the kernel log
 for `Event::LinkUrl` emission to determine PASS/FAIL.
@@ -79,20 +79,26 @@ def main():
     kc_home = X11.XKeysymToKeycode(dpy, 0xFF50)
     kc_down = X11.XKeysymToKeycode(dpy, 0xFF54)
     kc_return = X11.XKeysymToKeycode(dpy, 0xFF0D)
+    kc_f1 = X11.XKeysymToKeycode(dpy, 0xFFBE)
 
     if len(sys.argv) == 3:
         press(dpy, win, root, kc_return, 0.2, "Enter (retry-accept)")
         return
 
-    print("=== launcher → Apps → xas ===")
-    press(dpy, win, root, kc_home, 1.5, "Home → main menu")
-    press(dpy, win, root, kc_down, 0.3, "Down → Apps")
-    press(dpy, win, root, kc_home, 4.5, "Home → Apps submenu")
-    press(dpy, win, root, kc_down, 0.3, "Down → xas (only app bundled)")
-    press(dpy, win, root, kc_home, 2.0, "Home → launch xas")
+    print("=== system menu → Switch to App → sigchat ===")
+    press(dpy, win, root, kc_home, 1.5, "Home → system menu")
+    press(dpy, win, root, kc_down, 0.3, "Down → Switch to App...")
+    press(dpy, win, root, kc_return, 2.5, "Enter → app list")
+    press(dpy, win, root, kc_down, 0.3, "Down → sigchat")
+    press(dpy, win, root, kc_return, 3.0, "Enter → launch sigchat")
 
-    print("=== xas Menu → Link ===")
-    press(dpy, win, root, kc_return, 1.0, "Enter → Link selected")
+    print("=== F1 → Link new account → Okay ===")
+    press(dpy, win, root, kc_f1, 1.5, "F1 → account and settings")
+    press(dpy, win, root, kc_down, 0.3, "Down → Link new account")
+    press(dpy, win, root, kc_return, 0.5, "Enter → record the choice")
+    for i in range(5):
+        press(dpy, win, root, kc_down, 0.3, f"Down {i + 1}/5 → [ Okay ] row")
+    press(dpy, win, root, kc_return, 1.0, "Enter → submit")
 
     print("done — driver returns; wrapper accepts device-name modal "
           "via retry-Enter loop")

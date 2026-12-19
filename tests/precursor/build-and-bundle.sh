@@ -15,19 +15,19 @@ if [[ ! -d "$XOUS_CORE_DIR" ]]; then
 fi
 
 APPS_RS="$XOUS_CORE_DIR/services/gam/src/apps.rs"
-if [[ ! -f "$APPS_RS" ]] || ! grep -q '\bAPP_NAME_XAS\b' "$APPS_RS"; then
-    echo "ERROR: $APPS_RS missing or lacks APP_NAME_XAS." >&2
-    echo "  This is required by crates/xous-app-signal/src/gam_app.rs." >&2
+if [[ ! -f "$APPS_RS" ]] || ! grep -q '\bAPP_NAME_SIGCHAT\b' "$APPS_RS"; then
+    echo "ERROR: $APPS_RS missing or lacks APP_NAME_SIGCHAT." >&2
+    echo "  This is required by crates/sigchat/main.rs." >&2
     echo "  Likely cause: xous-core is on a branch whose apps/manifest.json" >&2
-    echo "  doesn't register xas (e.g. dev). Switch to a branch that does" >&2
-    echo "  (tunnell/xous-core@xas-integration), or hand-bootstrap apps.rs per" >&2
+    echo "  doesn't register sigchat. Switch to a branch that does" >&2
+    echo "  (tunnell/xous-core@sigchat-integration), or hand-bootstrap apps.rs per" >&2
     echo "  BUILDING.md §2.1." >&2
     exit 1
 fi
 
-XAS_BIN="$REPO_ROOT/target/riscv32imac-unknown-xous-elf/release/xas"
+SIGCHAT_BIN="$REPO_ROOT/target/riscv32imac-unknown-xous-elf/release/sigchat"
 
-echo "==> Building xas (release, hardware target)"
+echo "==> Building sigchat (release, hardware target)"
 echo "    repo:        $REPO_ROOT"
 echo "    xous-core:   $XOUS_CORE_DIR"
 echo "    target:      $XOUS_TARGET"
@@ -37,28 +37,26 @@ echo
 cd "$REPO_ROOT"
 cargo build --release \
     --target riscv32imac-unknown-xous-elf \
-    -p xous-app-signal \
+    -p sigchat \
     --features pddb-real,precursor \
     > "$BUILD_LOG" 2>&1 || {
-        echo "xas build FAILED — see $BUILD_LOG" >&2
+        echo "sigchat build FAILED — see $BUILD_LOG" >&2
         tail -50 "$BUILD_LOG" >&2
         exit 1
     }
 
-if [[ ! -f "$XAS_BIN" ]]; then
-    echo "ERROR: expected xas binary not found at $XAS_BIN" >&2
+if [[ ! -f "$SIGCHAT_BIN" ]]; then
+    echo "ERROR: expected sigchat binary not found at $SIGCHAT_BIN" >&2
     echo "Check $BUILD_LOG for build errors." >&2
     exit 1
 fi
 
-echo "==> xas built: $XAS_BIN ($(du -h "$XAS_BIN" | cut -f1))"
+echo "==> sigchat built: $SIGCHAT_BIN ($(du -h "$SIGCHAT_BIN" | cut -f1))"
 
 echo "==> Bundling kernel image (cargo xtask app-image-xip)"
 cd "$XOUS_CORE_DIR"
 cargo xtask app-image-xip \
-    "xas:$XAS_BIN" \
-    vault \
-    transientdisk \
+    "sigchat:$SIGCHAT_BIN" \
     --kernel-feature big-heap \
     --gdb-stub \
     --git-describe "$GIT_DESCRIBE" \
