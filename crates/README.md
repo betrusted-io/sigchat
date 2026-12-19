@@ -1,6 +1,6 @@
 # crates/
 
-xas's first-party Rust crates. The patched upstream forks
+sigchat's first-party Rust crates. The patched upstream forks
 (`presage`, `libsignal-service-rs`, `curve25519-dalek`) are
 consumed as rev-pinned git dependencies — pin matrix in
 [`../docs/FORKS.md`](../docs/FORKS.md). For the architectural
@@ -9,7 +9,7 @@ rationale behind this split, see
 
 ## Why a multi-crate workspace
 
-xas is a single binary, but the code is split across multiple
+sigchat is a single binary, but the code is split across multiple
 crates for three concrete reasons:
 
 1. **Build-time isolation of the Xous IPC bypass crate.** The
@@ -25,7 +25,7 @@ crates for three concrete reasons:
    (`xous-signal-worker`) doesn't reach into PDDB internals.
 3. **Worker-vs-app separation.** The `xous-signal-worker` crate
    owns the worker thread + LocalExecutor that runs presage; the
-   `xous-app-signal` binary owns the GAM-rendered UI and talks
+   `sigchat` binary owns the GAM-rendered UI and talks
    to the worker over async channels (`Cmd`/`Event`). This
    split is what lets the same UI code run in both hosted Xous
    emulation and on rv32 hardware unchanged.
@@ -34,7 +34,7 @@ crates for three concrete reasons:
 
 | Crate | LoC* | Purpose |
 |---|---|---|
-| [`xous-app-signal`](xous-app-signal/) | ~2.4k | Binary entry point (binary name: `xas`). Spawns the signal worker, renders UI via GAM, dispatches keys → `Cmd`s and `Event`s → screen updates. |
+| [`sigchat`](sigchat/) | ~5.8k | Binary entry point (binary name: `sigchat`). Spawns the signal worker, renders UI through xous-core's `libs/chat`, dispatches keys → `Cmd`s and `Event`s → screen updates. |
 | [`xous-signal-worker`](xous-signal-worker/) | ~1.3k | Owns the worker thread that runs `presage::Manager` on a `LocalExecutor`. Defines the `Cmd` / `Event` enums that flow over async channels between worker and UI. Where `catch_unwind` lives so panics in libsignal don't kill the worker. |
 | [`presage-store-pddb`](presage-store-pddb/) | ~3.0k | Implements presage's `Store` + `IdentityKeyStore` + (a dozen) other storage traits over PDDB. Has a hosted-mode `backend_mock` for unit tests and a `backend_pddb` for real use. The biggest crate by line count, mostly because the trait surface is wide. |
 | [`xous-net-bridge`](xous-net-bridge/) | ~0.6k | Sync TLS + WebSocket transport, bridged to async via channels (`ws_pump`). This is what libsignal-service-rs's HTTP/WS code calls into. The keepalive race documented in the upstream PR draft #2 lives in `ws_pump.rs`. |
@@ -54,7 +54,7 @@ GAM UI loop). The crates here map to its sections roughly as:
 - **Where state lives** → `presage-store-pddb` + `xous-pddb-ipc`
 - **ws_pump in detail** → `xous-net-bridge`
 - The GAM render path the walkthroughs end at →
-  `xous-app-signal/src/gam_app.rs` (QR modal via the upstream
+  `sigchat/main.rs` (QR modal via the upstream
   `modals` client)
 
 If a crate's purpose feels unclear after reading this table,

@@ -2,7 +2,7 @@
 
 The worker-thread crate. Owns a long-lived OS thread that runs
 `presage::Manager` on a `LocalExecutor`, and exposes a `Cmd` /
-`Event` channel surface to the rest of xas.
+`Event` channel surface to the rest of sigchat.
 
 ## What's here
 
@@ -36,8 +36,5 @@ Two reasons:
 
 ## Who depends on this crate
 
-- `xous-app-signal` (the binary) — spawns the worker, holds the
+- `sigchat` (the binary): spawns the worker, holds the
   channel ends.
-
-The UI code (`gam_app`) never imports this crate directly;
-main spawns the worker and passes each side its channel ends.

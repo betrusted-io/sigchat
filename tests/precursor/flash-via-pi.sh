@@ -9,7 +9,7 @@ STAMP="$(date +%s)"
 FLASH_LOG="${FLASH_LOG:-$PI_FLASH_DIR/flash-$STAMP.log}"
 FLASH_TIMEOUT="${FLASH_TIMEOUT:-2700}"
 POLL_INTERVAL="${POLL_INTERVAL:-30}"
-SESSION="xas_flash_$STAMP"
+SESSION="sigchat_flash_$STAMP"
 
 if [[ -z "${PI_HOST:-}" ]]; then
     echo "ERROR: PI_HOST not set." >&2
@@ -48,9 +48,9 @@ echo "    OK"
 
 echo "==> Checking for live flash sessions on the Pi"
 ssh "$PI_HOST" 'screen -wipe >/dev/null 2>&1 || true'
-if ssh "$PI_HOST" 'screen -ls 2>/dev/null | grep -q "\.xas_flash_"'; then
-    echo "ERROR: a previous xas_flash_* screen session is still alive on the Pi:" >&2
-    ssh "$PI_HOST" 'screen -ls | grep "\.xas_flash_"' >&2
+if ssh "$PI_HOST" 'screen -ls 2>/dev/null | grep -q "\.sigchat_flash_"'; then
+    echo "ERROR: a previous sigchat_flash_* screen session is still alive on the Pi:" >&2
+    ssh "$PI_HOST" 'screen -ls | grep "\.sigchat_flash_"' >&2
     echo "  If (and only if) you are certain it is not a live flash, end it with:" >&2
     echo "    ssh $PI_HOST 'screen -S <name> -X quit'" >&2
     exit 1

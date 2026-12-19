@@ -29,7 +29,7 @@ fn worker_main(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>)
 
     transport::set_http_client(Arc::new(SyncHttpClient::new(
         signal_production_roots(),
-        format!("xas/{}", env!("CARGO_PKG_VERSION")),
+        format!("sigchat/{}", env!("CARGO_PKG_VERSION")),
     )));
     transport::set_task_spawner(Box::new(|task| {
         executor.spawn(task).detach();
@@ -523,7 +523,7 @@ async fn manager_task(
                 );
                 let _ = event_tx
                     .send(Event::ReceiveError(format!(
-                        "receive failed {} times; restart xas to retry",
+                        "receive failed {} times; restart sigchat to retry",
                         consecutive_failures,
                     )))
                     .await;

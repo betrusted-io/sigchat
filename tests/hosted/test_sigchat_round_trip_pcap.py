@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Pcap variant of tests/hosted/test_xas_round_trip.py. Starts a
+"""Pcap variant of tests/hosted/test_sigchat_round_trip.py. Starts a
 tcpdump filtered to chat/storage/cdsi `.signal.org` IPs on :443
 before invoking the inner round-trip script, then archives the
 pcap and reports a TCP-level census at exit.
 
-Same exit codes as test_xas_round_trip.py, plus 64 for tcpdump
+Same exit codes as test_sigchat_round_trip.py, plus 64 for tcpdump
 setup failures.
 """
 
@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-INNER = HERE / "test_xas_round_trip.py"
+INNER = HERE / "test_sigchat_round_trip.py"
 
 def resolve_signal_ips() -> list[str]:
     out: set[str] = set()
@@ -54,11 +54,11 @@ def main() -> int:
         print("ERROR: tcpdump not installed", file=sys.stderr)
         return 64
 
-    wrapper_dir = Path(tempfile.mkdtemp(prefix="xas-round-trip-pcap."))
+    wrapper_dir = Path(tempfile.mkdtemp(prefix="sigchat-round-trip-pcap."))
     pcap = wrapper_dir / "capture.pcap"
     tcpdump_log = wrapper_dir / "tcpdump.log"
 
-    print(f"==> tests/hosted/test_xas_round_trip_pcap.py")
+    print(f"==> tests/hosted/test_sigchat_round_trip_pcap.py")
     print(f"    WRAPPER_DIR={wrapper_dir}")
     print(f"    pcap={pcap}")
 

@@ -1,6 +1,6 @@
-# xas FAQ
+# sigchat FAQ
 
-xas is an unofficial Signal client for Precursor running Xous OS.
+sigchat is an unofficial Signal client for Precursor running Xous OS.
 Status: prototype — not for production use (see the README's
 feature-support matrix). Built on `presage` and
 `libsignal-service-rs`.
@@ -40,7 +40,7 @@ PR at <https://github.com/tunnell/xous-app-signal>.
 - Hard failures of this shape are addressed in the current build:
   the vendored `libsignal-service-rs` tolerates in-flight
   keepalives (`MAX_OUTSTANDING_KEEPALIVES = 3`) and the pinned
-  `xas-integration` xous-core carries the recv-encoding fix (upstream
+  `sigchat-integration` xous-core carries the recv-encoding fix (upstream
   betrusted-io/xous-core#877, since merged). If you still see it,
   you're probably on an older xous-core — see BUILDING.md's
   troubleshooting table.
@@ -59,7 +59,7 @@ PR at <https://github.com/tunnell/xous-app-signal>.
 ## Receiving
 
 ### "I don't see a name, just a UUID."
-- Until you reply to that contact, xas only knows the UUID. Once
+- Until you reply to that contact, sigchat only knows the UUID. Once
   you send a message back — or pull the contact list from your
   linked phone with F2 (Sync) on Home — the human-readable
   short-name kicks in.
@@ -78,10 +78,10 @@ PR at <https://github.com/tunnell/xous-app-signal>.
 
 ## Wi-Fi
 
-### "I need to connect to Wi-Fi before xas works."
-- xas doesn't include Wi-Fi onboarding (a prior attempt caused a
+### "I need to connect to Wi-Fi before sigchat works."
+- sigchat doesn't include Wi-Fi onboarding (a prior attempt caused a
   downstream crash; reverted while we set up UART debugging).
-  Before opening xas, switch to shellchat (use the launcher menu)
+  Before opening sigchat, switch to shellchat (use the launcher menu)
   and run **in this exact order**:
   ```
   wlan off
@@ -99,15 +99,15 @@ PR at <https://github.com/tunnell/xous-app-signal>.
   alive without involving DNS.
 
   After both succeed, `net ping chat.signal.org` is a good last
-  step before launching xas: it exercises the DNS resolver
+  step before launching sigchat: it exercises the DNS resolver
   (including the CNAME-chain fix) on the actual Signal hostname.
 
 ### "Should I configure multiple Wi-Fi networks?"
-- **Stick to one SSID.** xas has no code today for handling a
+- **Stick to one SSID.** sigchat has no code today for handling a
   network transition (e.g. roaming from home Wi-Fi to a coffee-shop
   AP, or even reconnecting after the AP reboots). If you change
   networks, repeat the `wlan off / wlan on / ssid scan / wlan
-  status` dance and restart xas.
+  status` dance and restart sigchat.
 
 ### "My SSID doesn't show up in the scan."
 - **Precursor only supports 2.4 GHz.** The on-board WF200 radio
@@ -129,13 +129,13 @@ PR at <https://github.com/tunnell/xous-app-signal>.
     verified to work.)
 - After joining, sanity-check with `wlan status` (must show
   `Connected`) and `net ping 1.1.1.1` (must round-trip) before
-  opening xas.
+  opening sigchat.
 
 ### "DNS fails for chat.signal.org."
 - The pinned xous-core carries a CNAME-chain fix for the Xous DNS
   parser (`xous-core/services/dns/src/main.rs`, commit
   `43dcb4a59`). If you're on an older xous-core, switch to the
-  `xas-integration` branch from BUILDING.md step 1.
+  `sigchat-integration` branch from BUILDING.md step 1.
 - If `net ping 1.1.1.1` succeeds but `net ping chat.signal.org`
   fails, your DNS resolver is misconfigured (or you're on an
   xous-core build that predates the CNAME fix). Check
@@ -187,7 +187,7 @@ PR at <https://github.com/tunnell/xous-app-signal>.
 
 - Repo: <https://github.com/tunnell/xous-app-signal>
 - When filing a bug, include:
-  - xas version (shown in the About screen).
+  - sigchat version (shown in the About screen).
   - Whether you're on hardware or hosted.
   - The exact error string from the UI (or the panic, if any).
   - What you were doing when it happened (link / send / receive /

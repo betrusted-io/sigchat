@@ -56,6 +56,7 @@ Symptom, cause, fix, what wasn't checked, credit. No headings, no
 summary of its own diff, nothing a reader takes on faith. Someone who
 has never heard of udev still learns what broke and why.
 
+
 **Titles** follow xous-core: a lowercase plain-English subject, with
 an optional component in front (`pddb: ...`, `docs: ...`) and no
 `fix(scope):` or `feat:` prefix. We merge with merge commits rather

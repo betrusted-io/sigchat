@@ -131,9 +131,7 @@ What sigchat deliberately carries that upstream doesn't have — pins
 and compare URLs in [docs/FORKS.md](docs/FORKS.md):
 
 - **Kernel fork** (`tunnell/xous-core`, branch `sigchat-integration` =
-  upstream `dev` + a small cherry-pick set; releases freeze it
-  into `xas-vN` tags — v0.2 builds use the frozen `xas-v0.2`
-  tag): the `apps/manifest.json` sigchat registration, the DNS
+  upstream `dev` + a small cherry-pick set): the `apps/manifest.json` sigchat registration, the DNS
   CNAME-chain fix, the quiet-socket reaper fixes (filed once as
   [#880](https://github.com/betrusted-io/xous-core/pull/880),
   closed pending the upstream Renode-CI net refactor), and a few
@@ -148,13 +146,13 @@ and compare URLs in [docs/FORKS.md](docs/FORKS.md):
 ## Layout
 
 ```
-xous-app-signal/
+sigchat/
 ├── crates/
 │   ├── presage-store-pddb/     storage trait impls over PDDB
 │   ├── xous-net-bridge/        sync TLS + WS pump + channel bridge
 │   ├── xous-pddb-ipc/          hand-rolled PDDB IPC client
 │   ├── xous-signal-worker/     presage::Manager on worker thread + Cmd/Event channels
-│   ├── xous-app-signal/        binary entry point (binary name: `xas`)
+│   ├── sigchat/                binary entry point (binary name: `sigchat`)
 ├── docs/                       ARCHITECTURE.md (reader's-eye-view), FORKS.md (dependency fork pins)
 └── tests/                      hosted-mode + Renode + precursor (hardware) test harnesses
 ```

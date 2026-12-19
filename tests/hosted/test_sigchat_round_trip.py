@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""xas round-trip test against signal-cli.
+"""sigchat round-trip test against signal-cli.
 
-Boots hosted xas, drives the launcher to xas, links via
-`signal-cli addDevice`, then runs Round 1 (peer→xas + xas reply ×2)
-and Round 2 (xas→peer + peer reply ×2). xas-side sends use a
+Boots hosted sigchat, drives the system menu to it, links via
+`signal-cli addDevice`, then runs Round 1 (peer→sigchat + sigchat reply ×2)
+and Round 2 (sigchat→peer + peer reply ×2). sigchat-side sends use a
 maintainer-prompt — the script waits for the kernel log to record
 `worker/send: handle_send entered`.
 
@@ -15,7 +15,7 @@ Exit codes:
   5 — Round 2 (send-recv) failed
 
 Env: tests/hosted/test_env supplies TEST_PEER_NUMBER (NL peer) and
-TEST_XAS_NUMBER (US primary that signal-cli runs against; xas
+TEST_SIGCHAT_NUMBER (US primary that signal-cli runs against; sigchat
 links here as a secondary). KEEP_LOGS=1 preserves $LOG_DIR.
 """
 
@@ -37,12 +37,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_XOUS_CORE = REPO_ROOT.parent / "xous-core"
-DEFAULT_XAS_BIN = REPO_ROOT / "target/release/xas"
+DEFAULT_SIGCHAT_BIN = REPO_ROOT / "target/release/sigchat"
 
 BOOT_TIMEOUT = int(os.environ.get("BOOT_TIMEOUT", 180))
 LINK_TIMEOUT = int(os.environ.get("LINK_TIMEOUT", 90))
 RECV_TIMEOUT = int(os.environ.get("RECV_TIMEOUT", 60))
-SEND_PROMPT_TIMEOUT = int(os.environ.get("XAS_SEND_PROMPT_TIMEOUT", 300))
+SEND_PROMPT_TIMEOUT = int(os.environ.get("SIGCHAT_SEND_PROMPT_TIMEOUT", 300))
 WIPE_PDDB = os.environ.get("WIPE_PDDB", "1") == "1"
 KEEP_LOGS = os.environ.get("KEEP_LOGS", "0") == "1"
 
@@ -50,8 +50,8 @@ RE_BOOT = re.compile(r"starting main loop")
 RE_LINK_DEVICE_RECEIVED = re.compile(r"worker: Cmd::LinkDevice received")
 RE_LINK_URL = re.compile(r"sgnl://linkdevice\?[^\s\"]+")
 RE_LINK_DONE_WORKER = re.compile(r"worker/link: link_secondary_device returned")
-RE_LINK_COMPLETE = re.compile(r"xas/gam_app: LinkComplete")
-RE_INBOUND = re.compile(r"xas/gam_app: inbound message from")
+RE_LINK_COMPLETE = re.compile(r"sigchat/gam_app: LinkComplete")
+RE_INBOUND = re.compile(r"sigchat/gam_app: inbound message")
 RE_HANDLE_SEND = re.compile(r"worker/send: handle_send entered")
 RE_SEND_COMPLETE = re.compile(r"worker/send: SendComplete")
 RE_PIPELINE_MS = re.compile(r"pipeline_ms=(\d+)")
@@ -61,10 +61,10 @@ RE_CLOSE = re.compile(r"websocket closed code=(\d+)")
 @dataclass
 class Config:
     xous_core: Path
-    xas_bin: Path
+    sigchat_bin: Path
     display: str
     peer_number: str
-    xas_number: str
+    sigchat_number: str
     log_dir: Path
     kernel_log: Path
     signal_cli_log: Path
@@ -269,7 +269,7 @@ def signal_cli(account: str, *args: str, log: Path | None = None) -> subprocess.
 
 def remove_all_linked_devices(account: str, log: Path) -> int:
     """Per maintainer: at launch, clear ANY pre-existing linked devices
-    on the xas primary so device IDs don't pile up across runs. Returns
+    on the sigchat primary so device IDs don't pile up across runs. Returns
     the number of devices removed."""
     cp = signal_cli(account, "listDevices", log=log)
     if cp.returncode != 0:
@@ -288,10 +288,10 @@ def remove_all_linked_devices(account: str, log: Path) -> int:
     return removed
 
 def clear_peer_session_db(peer_account: str, target_account: str, log: Path) -> None:
-    """A fresh xas link gets new identity keys; without clearing the
+    """A fresh sigchat link gets new identity keys; without clearing the
     peer's cached recipient row + sessions, the peer would still
-    encrypt to the old session (often PNI-only because xas wasn't
-    fully CDSI-discoverable on the previous link), and xas would
+    encrypt to the old session (often PNI-only because sigchat wasn't
+    fully CDSI-discoverable on the previous link), and sigchat would
     reject inbound with 'mismatch destination service id'.
 
     `signal-cli removeContact --forget` is documented to "Delete all
@@ -305,16 +305,15 @@ def clear_peer_session_db(peer_account: str, target_account: str, log: Path) -> 
               file=sys.stderr)
 
 def start_kernel(cfg: Config, env_overrides: dict[str, str] | None = None) -> subprocess.Popen:
-    """Launch `cargo xtask run xas:...` writing combined stdout+stderr
+    """Launch `cargo xtask run sigchat:...` writing combined stdout+stderr
     to cfg.kernel_log. Returns the Popen so the caller can wait/kill."""
     env = os.environ.copy()
-    env["XAS_BYPASS_PREFLIGHT"] = "1"
     env["DISPLAY"] = cfg.display
     if env_overrides:
         env.update(env_overrides)
     f = cfg.kernel_log.open("w")
     proc = subprocess.Popen(
-        ["cargo", "xtask", "run", f"xas:{cfg.xas_bin}"],
+        ["cargo", "xtask", "run", f"sigchat:{cfg.sigchat_bin}"],
         cwd=str(cfg.xous_core),
         stdout=f,
         stderr=subprocess.STDOUT,
@@ -343,7 +342,7 @@ _DRIVE_LINK = _SCRIPT_DIR / "drive_link.py"
 _DRIVE_COMPOSE = _SCRIPT_DIR / "drive_compose.py"
 
 def drive_launcher_to_link(win: int) -> None:
-    """Shell out to drive_link.py — its keystroke sequence lands xas
+    """Shell out to drive_link.py — its keystroke sequence lands sigchat
     at the QR modal."""
     subprocess.run([sys.executable, str(_DRIVE_LINK), str(win)], check=True)
 
@@ -422,7 +421,7 @@ def phase1_link(state: State) -> int:
     qr_emit_ms = url_match[0]
     link_url = url_match[1].replace("&amp;", "&")
 
-    cp = signal_cli(cfg.xas_number, "addDevice", "--uri", link_url, log=cfg.signal_cli_log)
+    cp = signal_cli(cfg.sigchat_number, "addDevice", "--uri", link_url, log=cfg.signal_cli_log)
     if cp.returncode != 0:
         state.summary.append(StepResult("Phase 1 (link)", "FAIL", "addDevice rejected"))
         return 3
@@ -447,7 +446,7 @@ def phase1_link(state: State) -> int:
     state.summary.append(StepResult("Phase 1 (link)", "PASS", f"qr→link={elapsed}ms"))
     return 0
 
-def drive_xas_send_and_wait(
+def drive_sigchat_send_and_wait(
     win: int,
     body: str,
     start_line: int,
@@ -471,12 +470,12 @@ def drive_xas_send_and_wait(
 
 def round1_recv_then_reply(state: State, start_line: int) -> int:
     cfg = state.cfg
-    print("\n==> Round 1: peer→xas, xas reply ×2")
+    print("\n==> Round 1: peer→sigchat, sigchat reply ×2")
     for i in (1, 2):
         inbound_before = count_pattern(cfg.kernel_log, RE_INBOUND, start_line)
         marker = f"round1-msg{i}-{time.time_ns()}"
         t_send = now_ms()
-        cp = signal_cli(cfg.peer_number, "send", "-m", marker, cfg.xas_number,
+        cp = signal_cli(cfg.peer_number, "send", "-m", marker, cfg.sigchat_number,
                         log=cfg.signal_cli_log)
         if cp.returncode != 0:
             state.summary.append(StepResult(f"Round 1 msg {i} recv", "FAIL", "peer send"))
@@ -484,16 +483,16 @@ def round1_recv_then_reply(state: State, start_line: int) -> int:
         t_recv = wait_for_count(cfg.kernel_log, RE_INBOUND,
                                 inbound_before + 1, start_line, RECV_TIMEOUT)
         if t_recv is None:
-            state.summary.append(StepResult(f"Round 1 msg {i} recv", "FAIL", "xas recv timeout"))
+            state.summary.append(StepResult(f"Round 1 msg {i} recv", "FAIL", "sigchat recv timeout"))
             return 4
         recv_lat = t_recv - t_send
-        print(f"  msg{i} recv:  peer→xas {recv_lat}ms")
+        print(f"  msg{i} recv:  peer→sigchat {recv_lat}ms")
         state.summary.append(StepResult(f"Round 1 msg {i} recv", "PASS", f"{recv_lat}ms"))
 
         send_before = count_pattern(cfg.kernel_log, RE_SEND_COMPLETE, start_line)
         body = f"r1r{i}-{int(time.time())}"
         open_first = (i == 1)
-        t_handle = drive_xas_send_and_wait(state.win_id, body, start_line,
+        t_handle = drive_sigchat_send_and_wait(state.win_id, body, start_line,
                                            cfg.kernel_log, open_first)
         if t_handle is None:
             state.summary.append(StepResult(f"Round 1 msg {i} reply", "FAIL", "no handle_send"))
@@ -510,18 +509,18 @@ def round1_recv_then_reply(state: State, start_line: int) -> int:
             if m:
                 pipeline_ms = m.group(1)
         send_lat = t_sc - t_handle
-        print(f"  msg{i} reply: xas→peer {send_lat}ms pipeline_ms={pipeline_ms}")
+        print(f"  msg{i} reply: sigchat→peer {send_lat}ms pipeline_ms={pipeline_ms}")
         state.summary.append(StepResult(f"Round 1 msg {i} reply", "PASS",
-                                        f"xas→peer={send_lat}ms pipeline_ms={pipeline_ms}"))
+                                        f"sigchat→peer={send_lat}ms pipeline_ms={pipeline_ms}"))
     return 0
 
 def round2_send_then_recv(state: State, start_line: int) -> int:
     cfg = state.cfg
-    print("\n==> Round 2: xas→peer, peer reply ×2")
+    print("\n==> Round 2: sigchat→peer, peer reply ×2")
     for i in (1, 2):
         send_before = count_pattern(cfg.kernel_log, RE_SEND_COMPLETE, start_line)
         body = f"r2s{i}-{int(time.time())}"
-        t_handle = drive_xas_send_and_wait(state.win_id, body, start_line,
+        t_handle = drive_sigchat_send_and_wait(state.win_id, body, start_line,
                                            cfg.kernel_log, open_thread_first=False)
         if t_handle is None:
             state.summary.append(StepResult(f"Round 2 msg {i} send", "FAIL", "no handle_send"))
@@ -538,14 +537,14 @@ def round2_send_then_recv(state: State, start_line: int) -> int:
             if m:
                 pipeline_ms = m.group(1)
         send_lat = t_sc - t_handle
-        print(f"  msg{i} send:  xas→peer {send_lat}ms pipeline_ms={pipeline_ms}")
+        print(f"  msg{i} send:  sigchat→peer {send_lat}ms pipeline_ms={pipeline_ms}")
         state.summary.append(StepResult(f"Round 2 msg {i} send", "PASS",
-                                        f"xas→peer={send_lat}ms pipeline_ms={pipeline_ms}"))
+                                        f"sigchat→peer={send_lat}ms pipeline_ms={pipeline_ms}"))
 
         inbound_before = count_pattern(cfg.kernel_log, RE_INBOUND, start_line)
         marker = f"round2-reply{i}-{time.time_ns()}"
         t_send = now_ms()
-        cp = signal_cli(cfg.peer_number, "send", "-m", marker, cfg.xas_number,
+        cp = signal_cli(cfg.peer_number, "send", "-m", marker, cfg.sigchat_number,
                         log=cfg.signal_cli_log)
         if cp.returncode != 0:
             state.summary.append(StepResult(f"Round 2 msg {i} reply", "FAIL", "peer send"))
@@ -553,10 +552,10 @@ def round2_send_then_recv(state: State, start_line: int) -> int:
         t_recv = wait_for_count(cfg.kernel_log, RE_INBOUND,
                                 inbound_before + 1, start_line, RECV_TIMEOUT)
         if t_recv is None:
-            state.summary.append(StepResult(f"Round 2 msg {i} reply", "FAIL", "xas recv timeout"))
+            state.summary.append(StepResult(f"Round 2 msg {i} reply", "FAIL", "sigchat recv timeout"))
             return 5
         recv_lat = t_recv - t_send
-        print(f"  msg{i} reply: peer→xas {recv_lat}ms")
+        print(f"  msg{i} reply: peer→sigchat {recv_lat}ms")
         state.summary.append(StepResult(f"Round 2 msg {i} reply", "PASS", f"{recv_lat}ms"))
     return 0
 
@@ -585,8 +584,8 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--xous-core",
                    default=os.environ.get("XOUS_CORE_DIR", str(DEFAULT_XOUS_CORE)))
-    p.add_argument("--xas-bin",
-                   default=os.environ.get("XAS_BIN_PATH", str(DEFAULT_XAS_BIN)))
+    p.add_argument("--sigchat-bin",
+                   default=os.environ.get("SIGCHAT_BIN_PATH", str(DEFAULT_SIGCHAT_BIN)))
     p.add_argument("--display",
                    default=os.environ.get("DISPLAY", "localhost:10.0"))
     return p.parse_args()
@@ -594,24 +593,24 @@ def parse_args() -> argparse.Namespace:
 def setup(args) -> State:
     env = load_env()
     peer = env.get("TEST_PEER_NUMBER", "").strip()
-    xas = env.get("TEST_XAS_NUMBER", "").strip()
-    if not peer or not xas:
-        die(1, "TEST_PEER_NUMBER / TEST_XAS_NUMBER missing from test_env")
+    sigchat = env.get("TEST_SIGCHAT_NUMBER", "").strip()
+    if not peer or not sigchat:
+        die(1, "TEST_PEER_NUMBER / TEST_SIGCHAT_NUMBER missing from test_env")
 
     for cmd in ("signal-cli", "cargo", "xdotool", "python3"):
         require_cmd(cmd)
 
-    xas_bin = Path(args.xas_bin)
-    if not (xas_bin.exists() and os.access(xas_bin, os.X_OK)):
-        die(1, f"xas binary not at {xas_bin}")
+    sigchat_bin = Path(args.sigchat_bin)
+    if not (sigchat_bin.exists() and os.access(sigchat_bin, os.X_OK)):
+        die(1, f"sigchat binary not at {sigchat_bin}")
 
-    log_dir = Path(tempfile.mkdtemp(prefix="xas-round-trip."))
+    log_dir = Path(tempfile.mkdtemp(prefix="sigchat-round-trip."))
     cfg = Config(
         xous_core=Path(args.xous_core),
-        xas_bin=xas_bin,
+        sigchat_bin=sigchat_bin,
         display=args.display,
         peer_number=peer,
-        xas_number=xas,
+        sigchat_number=sigchat,
         log_dir=log_dir,
         kernel_log=log_dir / "xous-kernel.log",
         signal_cli_log=log_dir / "signal-cli.log",
@@ -623,17 +622,17 @@ def cleanup_factory(state: State):
     def _cleanup():
         try:
             removed = remove_all_linked_devices(
-                state.cfg.xas_number, state.cfg.signal_cli_log
+                state.cfg.sigchat_number, state.cfg.signal_cli_log
             )
             if removed > 0:
                 print(f"\nAtexit: removed {removed} linked device(s) "
-                      f"from xas primary", file=sys.stderr)
+                      f"from sigchat primary", file=sys.stderr)
         except Exception as e:
             print(f"\nAtexit: removeDevice sweep failed (non-fatal): {e}",
                   file=sys.stderr)
 
         kill_kernel(state.kernel_proc)
-        for pat in ("test_xas_round_trip", "xous-core/target/release/xous-kernel",
+        for pat in ("test_sigchat_round_trip", "xous-core/target/release/xous-kernel",
                     "target/debug/xtask run"):
             subprocess.run(["pkill", "-KILL", "-f", pat], capture_output=True)
         if KEEP_LOGS:
@@ -642,7 +641,7 @@ def cleanup_factory(state: State):
             shutil.rmtree(state.cfg.log_dir, ignore_errors=True)
     return _cleanup
 
-def kill_stale_xas_processes() -> None:
+def kill_stale_sigchat_processes() -> None:
     """Pre-test cleanup: orphan xous-kernels from prior failed runs
     hold UDP ports (DNS bind conflicts), IPC sockets, and X11 windows.
     Also closes leftover Precursor windows — minifb sometimes orphans
@@ -651,7 +650,7 @@ def kill_stale_xas_processes() -> None:
     for pat in (
         "xous-core/target/release/xous-kernel",
         "target/debug/xtask run",
-        "target/release/xas$",
+        "target/release/sigchat$",
     ):
         subprocess.run(["pkill", "-KILL", "-f", pat], capture_output=True)
     time.sleep(2)
@@ -667,22 +666,22 @@ def main() -> int:
     state = setup(args)
     cfg = state.cfg
     os.environ["DISPLAY"] = cfg.display
-    kill_stale_xas_processes()
+    kill_stale_sigchat_processes()
     atexit.register(cleanup_factory(state))
 
-    print("==> tests/hosted/test_xas_round_trip.py")
+    print("==> tests/hosted/test_sigchat_round_trip.py")
     print(f"    XOUS_CORE_DIR={cfg.xous_core}")
-    print(f"    XAS_BIN_PATH={cfg.xas_bin}")
+    print(f"    SIGCHAT_BIN_PATH={cfg.sigchat_bin}")
     print(f"    DISPLAY={cfg.display}")
     print(f"    LOG_DIR={cfg.log_dir}")
 
-    print("\n==> removing leftover linked devices on xas primary")
-    removed = remove_all_linked_devices(cfg.xas_number, cfg.signal_cli_log)
+    print("\n==> removing leftover linked devices on sigchat primary")
+    removed = remove_all_linked_devices(cfg.sigchat_number, cfg.signal_cli_log)
     if removed < 0:
-        die(1, "could not list devices on xas primary")
+        die(1, "could not list devices on sigchat primary")
     print(f"    removed {removed} stale device(s)")
 
-    signal_cli(cfg.xas_number, "receive", "--timeout", "2", log=cfg.signal_cli_log)
+    signal_cli(cfg.sigchat_number, "receive", "--timeout", "2", log=cfg.signal_cli_log)
     signal_cli(cfg.peer_number, "receive", "--timeout", "2", log=cfg.signal_cli_log)
 
     rc = phase1_link(state)
@@ -690,8 +689,8 @@ def main() -> int:
         render_summary(state)
         return rc
 
-    print("  clearing peer session for xas account")
-    clear_peer_session_db(cfg.peer_number, cfg.xas_number, cfg.signal_cli_log)
+    print("  clearing peer session for sigchat account")
+    clear_peer_session_db(cfg.peer_number, cfg.sigchat_number, cfg.signal_cli_log)
 
     round1_start = line_count(cfg.kernel_log)
     rc = round1_recv_then_reply(state, round1_start)

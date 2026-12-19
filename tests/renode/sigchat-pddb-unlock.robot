@@ -4,7 +4,7 @@ Suite Teardown                Teardown
 Test Teardown                 Test Teardown
 Test Timeout                  10 minutes
 Resource                      ${RENODEKEYWORDS}
-Resource                      xas-ci-common.resource
+Resource                      sigchat-ci-common.resource
 
 *** Variables ***
 ${UART_TIMEOUT}               240
@@ -75,10 +75,10 @@ Answer Format Prompt With Okay
 
 *** Test Cases ***
 Should Unlock The PDDB On First Boot
-    Create Xas Ci Machine     xas-pddb-unlock
-    Wait For Line On Uart     xas: starting
-    Wait For Line On Uart     xas: store=PDDB (real)
-    Wait For Line On Uart     xas: worker started
+    Create Sigchat Ci Machine     sigchat-pddb-unlock
+    Wait For Line On Uart     sigchat: starting
+    Wait For Line On Uart     sigchat: store=PDDB (real)
+    Wait For Line On Uart     sigchat: worker started
     Wait For Line On Uart     Requesting login password
 
     Wait For Line On Uart     _|TT|_PDDB.REQFMT,_|TE|_
@@ -105,5 +105,5 @@ Should Unlock The PDDB On First Boot
     Wait For Line On Uart     _|TT|_PDDB.MOUNTED,_|TE|_    timeout=${FORMAT_TIMEOUT}
 
     Console Log Should Be Clean And Contain
-    ...                       xas: store=PDDB (real)
+    ...                       sigchat: store=PDDB (real)
     ...                       _|TT|_PDDB.MOUNTED,_|TE|_

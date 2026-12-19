@@ -5,13 +5,12 @@ set -o pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 XOUS_CORE_DIR="${XOUS_CORE_DIR:-$REPO_ROOT/../xous-core}"
-XAS_BIN_PATH="${XAS_BIN_PATH:-$REPO_ROOT/target/release/xas}"
+SIGCHAT_BIN_PATH="${SIGCHAT_BIN_PATH:-$REPO_ROOT/target/release/sigchat}"
 export DISPLAY="${DISPLAY:-localhost:10.0}"
 LINK_TIMEOUT="${LINK_TIMEOUT:-90}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-180}"
-export XAS_BYPASS_PREFLIGHT=1
 
-LOG_DIR="$(mktemp -d -t xas-hosted-test.XXXXXX)"
+LOG_DIR="$(mktemp -d -t sigchat-hosted-test.XXXXXX)"
 KERNEL_LOG="$LOG_DIR/xous-kernel.log"
 DRIVE_LOG="$LOG_DIR/drive.log"
 
@@ -28,12 +27,12 @@ trap cleanup EXIT
 
 echo "==> tests/hosted/test_link_qr.sh"
 echo "    XOUS_CORE_DIR=$XOUS_CORE_DIR"
-echo "    XAS_BIN_PATH=$XAS_BIN_PATH"
+echo "    SIGCHAT_BIN_PATH=$SIGCHAT_BIN_PATH"
 echo "    DISPLAY=$DISPLAY"
 echo "    LOG_DIR=$LOG_DIR"
 
-if [ ! -x "$XAS_BIN_PATH" ]; then
-    echo "ERROR: xas binary not found at $XAS_BIN_PATH" >&2
+if [ ! -x "$SIGCHAT_BIN_PATH" ]; then
+    echo "ERROR: sigchat binary not found at $SIGCHAT_BIN_PATH" >&2
     exit 1
 fi
 if ! xset q >/dev/null 2>&1; then
@@ -55,7 +54,7 @@ fi
 echo "==> launching hosted Xous"
 (
     cd "$XOUS_CORE_DIR"
-    cargo xtask run "xas:$XAS_BIN_PATH" >"$KERNEL_LOG" 2>&1
+    cargo xtask run "sigchat:$SIGCHAT_BIN_PATH" >"$KERNEL_LOG" 2>&1
 ) &
 XOUS_BG_PID=$!
 
@@ -86,7 +85,7 @@ if [ -z "$WIN_HEX" ]; then
 fi
 echo "==> Precursor window=$WIN_HEX"
 
-echo "==> driving keystrokes to xas"
+echo "==> driving keystrokes to sigchat"
 python3 "$(dirname "$0")/drive_link.py" "$WIN_HEX" >"$DRIVE_LOG" 2>&1
 DRIVE_EC=$?
 echo "    drive exit code=$DRIVE_EC"
@@ -121,7 +120,7 @@ while [ $WAIT -lt $LINK_TIMEOUT ]; do
     if grep -q "worker/link: URL received from libsignal:" "$KERNEL_LOG" 2>/dev/null; then
         SAW_WORKER=1
     fi
-    if grep -q "xas/gam_app: link URL = sgnl://linkdevice" "$KERNEL_LOG" 2>/dev/null; then
+    if grep -q "sigchat/gam_app: link URL = sgnl://linkdevice" "$KERNEL_LOG" 2>/dev/null; then
         SAW_GAMAPP=1
     fi
     if [ $SAW_WORKER -eq 1 ] && [ $SAW_GAMAPP -eq 1 ]; then
@@ -148,7 +147,7 @@ else
     echo
     echo "FAIL: link URL did not reach the UI within ${LINK_TIMEOUT}s." >&2
     if grep -q "link URL received (" "$KERNEL_LOG" 2>/dev/null; then
-        echo "HINT: found the redacted-form line — rebuild the xas binary with --features link-uri-uart." >&2
+        echo "HINT: found the redacted-form line — rebuild the sigchat binary with --features link-uri-uart." >&2
     fi
     echo "(set KEEP_LOGS=1 to keep $LOG_DIR for triage)"
 fi

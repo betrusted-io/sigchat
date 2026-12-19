@@ -1,6 +1,6 @@
 [package]
 name = "xous-signal-worker"
-description = "Worker thread that owns presage::Manager on a LocalExecutor; exposes a Cmd/Event channel surface to the rest of xas."
+description = "Worker thread that owns presage::Manager on a LocalExecutor; exposes a Cmd/Event channel surface to the rest of sigchat."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

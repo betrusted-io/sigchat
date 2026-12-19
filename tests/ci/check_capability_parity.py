@@ -7,7 +7,7 @@ Spec: ignore/research-v0.4/fork-drift.md §5. Read-only; no build needed.
 Fetches (raw, over HTTPS):
   - signalapp/Signal-Server default branch:
       service/.../storage/DeviceCapability.java
-  - tunnell/libsignal-service-rs AT THE REV PINNED in xas Cargo.toml
+  - tunnell/libsignal-service-rs AT THE REV PINNED in sigchat Cargo.toml
     ([patch."https://github.com/whisperfish/libsignal-service-rs"]):
       src/push_service/linking.rs   (LinkCapabilities)
       src/websocket/account.rs      (DeviceCapabilities)

@@ -1,10 +1,10 @@
-:name: xas-ci
+:name: sigchat-ci
 
 $xous_core_root?=$ORIGIN/../../../xous-core
 $image_dir?=$ORIGIN/../../../xous-core/target/riscv32imac-unknown-xous-elf/release
-$flash_file?=$ORIGIN/../../target/xas-ci/flash.bin
-$console_log?=$ORIGIN/../../target/xas-ci/console.log
-$kernel_log?=$ORIGIN/../../target/xas-ci/kernel.log
+$flash_file?=$ORIGIN/../../target/sigchat-ci/flash.bin
+$console_log?=$ORIGIN/../../target/sigchat-ci/console.log
+$kernel_log?=$ORIGIN/../../target/sigchat-ci/kernel.log
 
 path add $xous_core_root/emulation
 

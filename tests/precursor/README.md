@@ -1,4 +1,4 @@
-# tests/precursor — testing xas on real hardware
+# tests/precursor — testing sigchat on real hardware
 
 This is the **hardware test path**: build a kernel image, flash
 it to a Precursor PVT2 over USB (optionally via a Raspberry Pi
@@ -16,7 +16,7 @@ prevention" section before running any flash command.**
 ```
 tests/precursor/
 ├── README.md            ← this file
-├── build-and-bundle.sh  ← rebuild xas + bundle a kernel image
+├── build-and-bundle.sh  ← rebuild sigchat + bundle a kernel image
 ├── flash-via-pi.sh      ← scp the image to a Pi and run usb_update.py
 ├── flash-direct.sh      ← flash directly from your build host (no Pi)
 ├── read_gitrev.py       ← read the ACTIVE SoC gateware version over
@@ -30,7 +30,7 @@ directory or the Pi's `~/xous-flash/` folder.
 
 For the faster testing approaches, see [`../hosted/`](../hosted/)
 (Xous emulator on Linux — seconds per cycle) and the unit test
-suite (`cargo test --features hosted -p xous-app-signal --bins` —
+suite (`cargo test --features hosted -p sigchat`,
 seconds, no hardware). For everything-from-scratch toolchain
 setup, see [`../../BUILDING.md`](../../BUILDING.md).
 
@@ -195,7 +195,7 @@ step requires a 25-minute flash:
 2. **Run the cheaper tests first** to fail fast on regressions
    that don't need a flash cycle:
    ```sh
-   cargo test --features hosted -p xous-app-signal --bins   # seconds
+   cargo test --features hosted -p sigchat   # seconds
    bash tests/hosted/test_link_qr.sh                        # ~minutes
    ```
 
@@ -235,7 +235,7 @@ step requires a 25-minute flash:
    `wlan off` → `wlan on` → `ssid scan`; first time on a network
    also `wlan setssid <ssid>` → `wlan setpass <pass>` → `wlan save`;
    then `wlan status` until Connected; 2.4 GHz networks only — see
-   the first-time setup in BUILDING.md) → open xas → exercise the
+   the first-time setup in BUILDING.md) → open sigchat → exercise the
    feature you're
    testing.
 
@@ -279,13 +279,13 @@ cable or hardware problem rather than a retryable stall: stop and ask.
 
 ## Capturing a baseline
 
-Before debugging a broken case, capture a "boots cleanly, xas
+Before debugging a broken case, capture a "boots cleanly, sigchat
 not opened" UART log. Future runs can diff against it:
 
 ```sh
 bash tests/precursor/build-and-bundle.sh
 bash tests/precursor/flash-via-pi.sh
-# Let Precursor boot to launcher; don't open xas. Wait ~10s.
+# Let Precursor boot to launcher; don't open sigchat. Wait ~10s.
 ssh "$PI_HOST" 'cp ~/uart-logs/precursor-uart.log ~/uart-logs/baseline.log'
 
 # Later:
@@ -305,7 +305,7 @@ your test design around what UART can show.
 - Identify panic locations from `panicked at file:line` lines
 - Identify watchdog resets (loader banner appearing without a
   preceding panic)
-- Trace protocol state from `log::info!` calls in xas
+- Trace protocol state from `log::info!` calls in sigchat
 - Compare across runs (baseline vs broken)
 
 **You CANNOT:**
@@ -333,7 +333,7 @@ your test design around what UART can show.
   time.
 
 - **WF200 errors don't auto-log.** They surface as smoltcp /
-  `std::io` errors in xas only if the code path explicitly
+  `std::io` errors in sigchat only if the code path explicitly
   logs them. If a Wi-Fi-related test isn't surfacing what you
   expect, add `log::info!` calls and re-flash.
 

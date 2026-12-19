@@ -4,6 +4,8 @@
 mod api;
 mod convert;
 mod dialogue;
+#[cfg(any(target_os = "xous", test))]
+mod log_filter;
 mod msgreq;
 mod store;
 use std::collections::{HashSet, VecDeque};
@@ -112,12 +114,12 @@ enum LinkedKind {
 fn build_store() -> (PddbStore, bool, Arc<dyn KvBackend>) {
     match presage_store_pddb::PddbBackend::connect() {
         Ok(b) => {
-            log::info!("xas: store=PDDB (real)");
+            log::info!("sigchat: store=PDDB (real)");
             let backend: Arc<dyn KvBackend> = Arc::new(b);
             (PddbStore::new_buffering(backend.clone()), true, backend)
         }
         Err(e) => {
-            log::warn!("xas: PDDB connect failed ({}); falling back to mock", e);
+            log::warn!("sigchat: PDDB connect failed ({}); falling back to mock", e);
             let backend: Arc<dyn KvBackend> = Arc::new(presage_store_pddb::MockBackend::new());
             (PddbStore::new(backend.clone()), false, backend)
         }
@@ -126,7 +128,7 @@ fn build_store() -> (PddbStore, bool, Arc<dyn KvBackend>) {
 
 #[cfg(not(feature = "pddb-real"))]
 fn build_store() -> (PddbStore, bool, Arc<dyn KvBackend>) {
-    log::info!("xas: store=mock");
+    log::info!("sigchat: store=mock");
     let backend: Arc<dyn KvBackend> = Arc::new(presage_store_pddb::MockBackend::new());
     (PddbStore::new(backend.clone()), false, backend)
 }
@@ -1034,7 +1036,7 @@ fn show_help(sigchat: &SigChat) {
     );
     sigchat.notify_qr(
         "Full FAQ:\nscan to open on your phone",
-        "https://github.com/tunnell/sigchat/blob/ui-xas/FAQ.md",
+        "https://github.com/tunnell/sigchat/blob/main/FAQ.md",
     );
 }
 
@@ -1467,10 +1469,10 @@ fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, bo
 }
 
 fn seed_mock_messages_if_requested(app: &mut AppStub) {
-    if std::env::var("XAS_MOCK_MESSAGES").ok().as_deref() != Some("1") {
+    if std::env::var("SIGCHAT_MOCK_MESSAGES").ok().as_deref() != Some("1") {
         return;
     }
-    log::info!("sigchat: XAS_MOCK_MESSAGES=1, seeding mock history");
+    log::info!("sigchat: SIGCHAT_MOCK_MESSAGES=1, seeding mock history");
 
     let now_ms = unix_now_ms();
     let alice = Uuid::from_u128(0x0a11ce_aaaaaa_bbbbbb_cccccc_dddddd_001);
@@ -1527,9 +1529,15 @@ fn main() -> ! {
 }
 
 fn wrapped_main() -> ! {
+    #[cfg(target_os = "xous")]
+    if log_filter::init().is_err() {
+        log_server::init_wait().unwrap();
+    }
+    #[cfg(not(target_os = "xous"))]
     log_server::init_wait().unwrap();
     log::set_max_level(log::LevelFilter::Info);
     log::info!("my PID is {}", xous::process::id());
+    log::info!("sigchat: starting");
 
     const HEAP_LARGER_LIMIT: usize = 2048 * 1024;
     let result = xous::rsyscall(xous::SysCall::AdjustProcessLimit(
@@ -1601,7 +1609,37 @@ fn wrapped_main() -> ! {
     let (cmd_tx, cmd_rx) = bounded::<Cmd>(CHAN_CAP);
     let (event_tx, event_rx) = bounded::<Event>(CHAN_CAP);
     let worker = run_signal_worker(store, cmd_rx, event_tx);
-    log::info!("xas: worker started");
+    log::info!("sigchat: worker started");
+
+    #[cfg(feature = "pddb-real")]
+    if std::env::var("SIGCHAT_PDDB_TRUNCATE_TEST").is_ok() {
+        let backend = match presage_store_pddb::PddbBackend::connect() {
+            Ok(b) => b,
+            Err(e) => {
+                log::error!("SIGCHAT_PDDB_TRUNCATE_TEST: connect: {}", e);
+                std::process::exit(1);
+            }
+        };
+        if !backend.is_mounted() {
+            match backend.try_mount() {
+                Ok(true) => {}
+                Ok(false) => {
+                    log::error!("SIGCHAT_PDDB_TRUNCATE_TEST: try_mount declined");
+                    std::process::exit(1);
+                }
+                Err(e) => {
+                    log::error!("SIGCHAT_PDDB_TRUNCATE_TEST: try_mount: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        let result = presage_store_pddb::smoke_put_truncates(&backend);
+        log::info!("SIGCHAT_PDDB_TRUNCATE_TEST: {:?}", result);
+        match result {
+            presage_store_pddb::SmokeResult::Pass => std::process::exit(0),
+            _ => std::process::exit(1),
+        }
+    }
 
     let pending_events: Arc<Mutex<VecDeque<Event>>> = Arc::new(Mutex::new(VecDeque::new()));
     let self_cid: CID = xous::connect(sid).expect("self-connect failed");
@@ -1609,7 +1647,7 @@ fn wrapped_main() -> ! {
         let pending = pending_events.clone();
         let event_rx = event_rx.clone();
         std::thread::Builder::new()
-            .name("xas-event-forwarder".into())
+            .name("sigchat-event-forwarder".into())
             .spawn(move || {
                 while let Ok(event) = event_rx.recv_blocking() {
                     pending.lock().unwrap().push_back(event);
@@ -1618,7 +1656,7 @@ fn wrapped_main() -> ! {
                         Message::new_scalar(SigchatOp::WorkerEvent.to_usize().unwrap(), 0, 0, 0, 0),
                     );
                 }
-                log::warn!("xas/gam_app: event forwarder exited (event_rx closed)");
+                log::warn!("sigchat/gam_app: event forwarder exited (event_rx closed)");
             })
             .expect("spawn forwarder failed");
     }
@@ -1627,7 +1665,7 @@ fn wrapped_main() -> ! {
     {
         let timer_cid = self_cid;
         std::thread::Builder::new()
-            .name("xas-hold-timer".into())
+            .name("sigchat-hold-timer".into())
             .spawn(move || {
                 let tt = ticktimer_server::Ticktimer::new().unwrap();
                 while let Ok(deadline_ms) = hold_rx.recv_blocking() {
@@ -1640,7 +1678,7 @@ fn wrapped_main() -> ! {
                         Message::new_scalar(SigchatOp::HoldExpired.to_usize().unwrap(), 0, 0, 0, 0),
                     );
                 }
-                log::warn!("xas-hold-timer exited (hold_tx closed)");
+                log::warn!("sigchat-hold-timer exited (hold_tx closed)");
             })
             .expect("spawn hold timer failed");
     }
@@ -1785,9 +1823,9 @@ fn handle_worker_event(
     match event {
         Event::LinkUrl(url) => {
             #[cfg(feature = "link-uri-uart")]
-            log::info!("xas/gam_app: link URL = {}", url);
+            log::info!("sigchat/gam_app: link URL = {}", url);
             #[cfg(not(feature = "link-uri-uart"))]
-            log::info!("xas/gam_app: link URL received ({} bytes)", url.len());
+            log::info!("sigchat/gam_app: link URL received ({} bytes)", url.len());
             if app.linking_in_progress {
                 if let Err(e) = std::thread::Builder::new().name("sigchat-link-qr".into()).spawn(move || {
                     let xns = xous_names::XousNames::new().expect("no name server");
@@ -1798,17 +1836,17 @@ fn handle_worker_event(
                                 Some(&url),
                             );
                         }
-                        Err(e) => log::warn!("xas/gam_app: link QR modal failed: {e:?}"),
+                        Err(e) => log::warn!("sigchat/gam_app: link QR modal failed: {e:?}"),
                     }
                 }) {
-                    log::warn!("xas/gam_app: link QR thread spawn failed: {e:?}");
+                    log::warn!("sigchat/gam_app: link QR thread spawn failed: {e:?}");
                 }
                 sigchat.set_status_text(t!("sigchat.status.finalizing", locales::LANG));
             }
         }
         Event::LinkComplete { device_name, aci, phone } => {
             log::info!(
-                "xas/gam_app: LinkComplete device={} aci={} phone={}",
+                "sigchat/gam_app: LinkComplete device={} aci={} phone={}",
                 device_name,
                 presage_store_pddb::log_id(&aci),
                 presage_store_pddb::log_id(&phone)
@@ -1821,10 +1859,10 @@ fn handle_worker_event(
             app.account_device_name = Some(device_name);
             app.account_aci = Some(aci);
             app.account_phone = Some(phone);
-            log::info!("xas/gam_app: sending Cmd::StartReceive");
+            log::info!("sigchat/gam_app: sending Cmd::StartReceive");
             match cmd_tx.send_blocking(Cmd::StartReceive) {
-                Ok(()) => log::info!("xas/gam_app: Cmd::StartReceive sent ok"),
-                Err(e) => log::warn!("xas/gam_app: Cmd::StartReceive send err: {:?}", e),
+                Ok(()) => log::info!("sigchat/gam_app: Cmd::StartReceive sent ok"),
+                Err(e) => log::warn!("sigchat/gam_app: Cmd::StartReceive send err: {:?}", e),
             }
             if resume {
                 if matches!(app.screen, Screen::Boot) {
@@ -1845,7 +1883,7 @@ fn handle_worker_event(
             sigchat.link_error();
         }
         Event::StaleStoreDetected => {
-            log::warn!("xas/gam_app: StaleStoreDetected — link refused");
+            log::warn!("sigchat/gam_app: StaleStoreDetected — link refused");
             app.linking_in_progress = false;
             app.screen = Screen::Menu;
             if let Ok(modals) = modals::Modals::new(modals_xns) {
@@ -1864,14 +1902,14 @@ fn handle_worker_event(
             let author_label =
                 sender_name.clone().or_else(|| sender_phone.clone()).unwrap_or_else(|| sender.clone());
             log::info!(
-                "xas/gam_app: {} message, peer {} ({} bytes) group={}",
+                "sigchat/gam_app: {} message, peer {} ({} bytes) group={}",
                 if outgoing { "sync-sent" } else { "inbound" },
                 presage_store_pddb::log_id(&author_label),
                 body.len(),
                 group_master_key.is_some(),
             );
             let sender_uuid = Uuid::parse_str(&sender).unwrap_or_else(|_| {
-                log::warn!("xas/gam_app: sender {:?} doesn't parse as UUID; using nil", sender);
+                log::warn!("sigchat/gam_app: sender {:?} doesn't parse as UUID; using nil", sender);
                 Uuid::nil()
             });
             let (uuid, group) = match &group_master_key {
@@ -1918,7 +1956,7 @@ fn handle_worker_event(
                     );
                     app.held.push_back(Held { aci: m.aci, thread: m.thread, m, arrived_ms, deadline_ms });
                     if app.hold_tx.send_blocking(deadline_ms).is_err() {
-                        log::warn!("xas-hold-timer unavailable; flushing holds");
+                        log::warn!("sigchat-hold-timer unavailable; flushing holds");
                         flush_holds(app, sigchat, FlushCause::Terminal);
                     }
                 }
@@ -1927,7 +1965,7 @@ fn handle_worker_event(
             }
         }
         Event::ReceiveStarted => {
-            log::info!("xas/gam_app: receive loop established");
+            log::info!("sigchat/gam_app: receive loop established");
             if matches!(app.screen, Screen::Boot) {
                 if let Some(ts) = app.boot_servers_ts {
                     boot_update(sigchat, ts, &boot_line("signal status", "connected"));
@@ -1936,7 +1974,7 @@ fn handle_worker_event(
             }
         }
         Event::ReceiveError(msg) => {
-            log::warn!("xas/gam_app: receive error: {}", msg);
+            log::warn!("sigchat/gam_app: receive error: {}", msg);
             flush_holds(app, sigchat, FlushCause::Terminal);
             app.set_persistent_status(format!("Receive: {}", msg));
         }
@@ -1955,7 +1993,7 @@ fn handle_worker_event(
                     flipped_any = true;
                     log_mark(ts, app.store.outgoing_thread(ts), "delivered", "DeliveryReceipt");
                     log::info!(
-                        "xas/gam_app: delivery receipt from {} confirms ts={}",
+                        "sigchat/gam_app: delivery receipt from {} confirms ts={}",
                         presage_store_pddb::log_id(&sender),
                         ts,
                     );
@@ -1977,7 +2015,7 @@ fn handle_worker_event(
                     log_mark_dropped(ts, "not-sent");
                 }
                 log::warn!(
-                    "xas/gam_app: SendError reason={} ts={:?} with no matching row",
+                    "sigchat/gam_app: SendError reason={} ts={:?} with no matching row",
                     reason,
                     timestamp
                 );
@@ -1985,14 +2023,14 @@ fn handle_worker_event(
             app.set_persistent_status(format!("Send: {}", reason));
         }
         Event::ShuttingDown => {
-            log::info!("xas/gam_app: worker is shutting down");
+            log::info!("sigchat/gam_app: worker is shutting down");
             flush_holds(app, sigchat, FlushCause::Terminal);
             app.set_persistent_status("worker shutdown");
         }
         Event::AccountInfo(Ok(info)) => {
             app.account_query_pending = false;
             log::info!(
-                "xas/gam_app: AccountInfo OK device={} aci={} phone={}",
+                "sigchat/gam_app: AccountInfo OK device={} aci={} phone={}",
                 info.device_name,
                 presage_store_pddb::log_id(&info.aci),
                 presage_store_pddb::log_id(&info.phone),
@@ -2001,10 +2039,10 @@ fn handle_worker_event(
             app.account_aci = Some(info.aci);
             app.account_phone = Some(info.phone);
             if !app.linked {
-                log::info!("xas/gam_app: account found on an unlinked UI — resuming linked state");
+                log::info!("sigchat/gam_app: account found on an unlinked UI — resuming linked state");
                 app.linked = true;
                 if let Err(e) = cmd_tx.send_blocking(Cmd::StartReceive) {
-                    log::warn!("xas/gam_app: Cmd::StartReceive send err: {:?}", e);
+                    log::warn!("sigchat/gam_app: Cmd::StartReceive send err: {:?}", e);
                 }
                 if matches!(app.screen, Screen::Boot) {
                     if let Some(ts) = app.boot_servers_ts {
@@ -2022,7 +2060,7 @@ fn handle_worker_event(
         }
         Event::AccountInfo(Err(reason)) => {
             app.account_query_pending = false;
-            log::warn!("xas/gam_app: AccountInfo Err: {}", reason);
+            log::warn!("sigchat/gam_app: AccountInfo Err: {}", reason);
             if matches!(app.screen, Screen::Boot) && !app.linked && !app.boot_notlinked_noted {
                 app.boot_notlinked_noted = true;
                 boot_post(app, sigchat, &boot_line("account", "(not linked)"));
@@ -2056,7 +2094,7 @@ fn handle_worker_event(
                 }
             }
             log::info!(
-                "xas/gam_app: ContactResolved {} rows_updated={} reqs_updated={} surface={} reposted={}",
+                "sigchat/gam_app: ContactResolved {} rows_updated={} reqs_updated={} surface={} reposted={}",
                 aci_uuid,
                 rows_updated,
                 reqs_updated,
@@ -2065,16 +2103,16 @@ fn handle_worker_event(
             );
         }
         Event::SyncComplete => {
-            log::info!("xas/gam_app: SyncComplete");
+            log::info!("sigchat/gam_app: SyncComplete");
             if matches!(app.screen, Screen::Home | Screen::Thread { .. } | Screen::Settings) {
                 app.render(sigchat);
             }
         }
         Event::SyncError(reason) => {
-            log::warn!("xas/gam_app: SyncError: {}", reason);
+            log::warn!("sigchat/gam_app: SyncError: {}", reason);
         }
         Event::LoggedOut => {
-            log::info!("xas/gam_app: LoggedOut — resetting App state");
+            log::info!("sigchat/gam_app: LoggedOut — resetting App state");
             flush_holds(app, sigchat, FlushCause::Terminal);
             let wipe_quit = app.wipe_quit_pending;
             app.reset_to_unlinked();
@@ -2086,7 +2124,7 @@ fn handle_worker_event(
             }
         }
         Event::SignalAuthExpired(reason) => {
-            log::warn!("xas/gam_app: SignalAuthExpired: {}", reason);
+            log::warn!("sigchat/gam_app: SignalAuthExpired: {}", reason);
             flush_holds(app, sigchat, FlushCause::Terminal);
             app.reset_to_unlinked();
             app.set_persistent_status(format!(
@@ -2096,14 +2134,14 @@ fn handle_worker_event(
             app.render(sigchat);
         }
         Event::SignalConflictingDevice(reason) => {
-            log::warn!("xas/gam_app: SignalConflictingDevice: {}", reason);
+            log::warn!("sigchat/gam_app: SignalConflictingDevice: {}", reason);
             flush_holds(app, sigchat, FlushCause::Terminal);
             app.reset_to_unlinked();
             app.set_persistent_status(format!("Another device took over:\n{}\n\nPlease re-link.", reason));
             app.render(sigchat);
         }
         Event::UsernameResolveResult(result) => {
-            log::info!("xas/gam_app: UsernameResolveResult: {:?}", result);
+            log::info!("sigchat/gam_app: UsernameResolveResult: {:?}", result);
             handle_username_resolve_result(app, result, sigchat);
         }
         Event::Pong | Event::Whoami(_) => {}
@@ -2122,7 +2160,10 @@ fn handle_username_resolve_result(
     app.clear_status();
     match result {
         Ok(Some(uuid)) => {
-            log::info!("xas/gam_app: username resolved to {}", presage_store_pddb::log_id(&uuid.to_string()));
+            log::info!(
+                "sigchat/gam_app: username resolved to {}",
+                presage_store_pddb::log_id(&uuid.to_string())
+            );
             if let Some(name) = app.username_lookup_pending.take() {
                 app.store.set_peer_username(uuid, &name);
             }
@@ -2130,12 +2171,12 @@ fn handle_username_resolve_result(
             open_thread(app, sigchat, uuid);
         }
         Ok(None) => {
-            log::info!("xas/gam_app: username not found");
+            log::info!("sigchat/gam_app: username not found");
             app.set_transient_hint("Username not found.");
             app.render(sigchat);
         }
         Err(reason) => {
-            log::warn!("xas/gam_app: username lookup err: {}", reason);
+            log::warn!("sigchat/gam_app: username lookup err: {}", reason);
             app.set_transient_hint(format!("Lookup failed:\n{}", reason));
             app.render(sigchat);
         }
