@@ -69,14 +69,13 @@ siblings. Any parent directory works.
 ```sh
 mkdir -p ~/code && cd ~/code
 git clone https://github.com/betrusted-io/sigchat.git
-git -C sigchat checkout xas
 git clone https://github.com/tunnell/xous-core.git
 git -C xous-core checkout sigchat-integration
 ```
 
 `sigchat-integration` is the kernel-side branch: upstream
 betrusted-io/xous-core `dev` plus the app registration in
-`apps/manifest.json` (both `xas` and `sigchat`), the net, dns and gam
+`apps/manifest.json` (`sigchat`), the net, dns and gam
 fixes the client needs, and the translation hook described below. Verify
 the layout from the sigchat checkout:
 
@@ -305,12 +304,12 @@ bash tests/hosted/test_link_qr.sh
 The script boots hosted Xous, drives the launcher and the link screen
 with X11 key events, and passes when the provisioning URL reaches the UI.
 It printed `PASS: link URL reached the UI.` with rc=0 in 24 s here,
-against xas in September 2026; it has not been run against sigchat. The
+against sigchat in September 2026; it has not been run against sigchat. The
 gate is two log lines, `worker/link: URL received from libsignal:` and
 `sigchat/gam_app: link URL =`, and both exist only in a `link-uri-uart`
 build. The script kills every running hosted Xous on entry and on exit.
 Exit codes: 0 pass, 2 boot timeout, 3 window not found, 4 URL never
-emitted. With `KEEP_LOGS=1` the logs stay in `/tmp/xas-hosted-test.*`;
+emitted. With `KEEP_LOGS=1` the logs stay in `/tmp/sigchat-hosted-test.*`;
 they contain the link URL, treat them as secrets. `INSPECT_HOLD=<seconds>`
 holds the kernel open afterwards so you can scan the QR from a phone. On
 a headless box wrap the command in `xvfb-run -a -s "-screen 0 1024x768x24"`.
@@ -318,7 +317,7 @@ a headless box wrap the command in `xvfb-run -a -s "-screen 0 1024x768x24"`.
 ### Send and receive against signal-cli
 
 `tests/hosted/test_signal_cli_echo.sh`, `test_send_receive.sh` and
-`test_xas_round_trip.py` need `signal-cli` with two registered test
+`test_sigchat_round_trip.py` need `signal-cli` with two registered test
 accounts (`TEST_SIGCHAT_NUMBER`, the primary the device links into, and
 `TEST_PEER_NUMBER`, the remote peer) in `tests/hosted/test_env`
 (gitignored; copy `test_env.example`). Registration needs two phone
@@ -375,8 +374,8 @@ wall seconds are the wrapper's own, per robot:
 | `sigchat-smoke` | PASS | 26 s | `pddb-real,precursor` | none |
 | `sigchat-pddb-unlock` | PASS | 86 s | `pddb-real,precursor` | `pddb/smalldb` |
 
-Each robot leaves a 128 MiB `target/xas-ci/<robot>-flash.bin`; delete
-them when done. Console logs stay in `target/xas-ci/<robot>-console.log`
+Each robot leaves a 128 MiB `target/sigchat-ci/<robot>-flash.bin`; delete
+them when done. Console logs stay in `target/sigchat-ci/<robot>-console.log`
 and are the first stop for triage.
 
 `sigchat-pddb-unlock.robot` is the only robot that drives a first boot all
@@ -663,7 +662,7 @@ not contain waits forever for that app to register.
 | Symptom (verbatim) | Cause | Fix |
 |---|---|---|
 | `error: rustup could not choose a version of cargo to run, because one wasn't specified explicitly, and no default is configured` | rustup has no default toolchain; xous-core has no rust-toolchain file | `rustup default <ver>` (toolchain section) |
-| `error: pathspec 'xas' did not match any file(s) known to git` | the fork you cloned names the branch differently | check `git branch -r` and check out the branch that carries `crates/sigchat` |
+| `error: pathspec 'sigchat-integration' did not match any file(s) known to git` | the fork you cloned names the branch differently | check `git branch -r` and check out the branch that carries `crates/sigchat` |
 | `warn: skipping unavailable component rust-std for target riscv32imac-unknown-xous-elf` on every cargo command | a `rust-toolchain.toml` listing the rv32 target | remove the `targets` line; the sysroot comes from `install-toolkit` |
 | `Outdated toolchain installed.` then an exit from `cargo xtask` when stdin is not a terminal | `RUST_VERSION` in the sysroot differs from `rustc --version` | pin rustc to the toolkit version and run `cargo xtask install-toolkit --force --no-verify` |
 | `error[E0583]: file not found for module 'apps'` | `services/gam/src/apps.rs` not bootstrapped | apps.rs section |
@@ -675,7 +674,7 @@ not contain waits forever for that app to register.
 | hosted window never appears, `xdotool search --name Precursor` empty | minifb opened a Wayland window | `export WAYLAND_DISPLAY=` and restart |
 | `Failed creating new xdo instance.` | nothing is listening on `$DISPLAY`; a leftover socket in `/tmp/.X11-unix` proves nothing | `ss -lx` for the real listener, restore the X server, relaunch the emulator |
 | `import: missing an image filename '<file>' @ error/import.c/ImportImageCommand/1291.` | ImageMagick 7 does not accept the `import` form used here, in any variant | `magick x:root <file>` or `magick "x:$WIN" <file>` |
-| `thread '<name>' panicked at ... threading.rs: unable to get new TID, got response: Error(ThreadNotAvailable)`, then `receive failed 20 times; restart xas to retry` | the hosted emulator ran out of thread ids and every network thread spawned after that dies at birth | restart the emulator; back the PDDB image up first, and expect the conversation list to come back empty |
+| `thread '<name>' panicked at ... threading.rs: unable to get new TID, got response: Error(ThreadNotAvailable)`, then `receive failed 20 times; restart sigchat to retry` | the hosted emulator ran out of thread ids and every network thread spawned after that dies at birth | restart the emulator; back the PDDB image up first, and expect the conversation list to come back empty |
 | signal-cli `receive` returns rc=2 with `java.lang.NullPointerException: Cannot invoke "...SignalServiceContent.getSender()" because "content" is null`, or a send fails with `Unable to check if users are registered: HTTP error: 404 Not Found` | signal-cli 0.14.3 against the current Signal server | upgrade to 0.14.7 or newer; the account databases migrate forward on their own |
 | `thread 'main' panicked at services/ime-plugin-api/src/lib.rs:144:64: \|API: set_input operation failure: ServerNotFound`, then no app takes focus although keys still echo | an app quit (for instance "Wipe and quit") destroyed the chat UI's own predictor server while the input frontend still held a connection to it | reboot the device; do not use menu items that quit an app |
 | `Occupied token slots` on the console and the launcher never settles | apps.rs lists an app that is not in the image | let the bundle step regenerate apps.rs |

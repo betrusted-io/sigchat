@@ -47,7 +47,7 @@ manifest-load time.
 
 ```text
 Renode CI for sigchat: boots the CANONICAL image (sigchat ELF features
-pddb-real,precursor) under the CI-grade tests/renode/xas-ci.resc machine
+pddb-real,precursor) under the CI-grade tests/renode/sigchat-ci.resc machine
 (headless SoC + EC pair, per-run 0xFF flash scratch file) and runs the
 smoke robot. Mirrors the proven two-job pattern of
 tunnell/xous-core's .github/workflows/pddb-renode-ci.yml: toolchain
@@ -125,7 +125,7 @@ Shared shell helpers for hosted-mode signal-cli tests.
 Source from other tests/hosted/*.sh scripts; do not run directly.
 
 Adapted from ~/workdir/xous-signal-client/tools/test-helpers.sh.
-Trimmed to what xas's MVP tests actually exercise.
+Trimmed to what sigchat's MVP tests actually exercise.
 ```
 
 ## tests/hosted/test_link_qr.sh
@@ -222,13 +222,13 @@ Exit codes:
   64, setup / prerequisite failure
 ```
 
-## tests/hosted/test_xas_round_trip.py
+## tests/hosted/test_sigchat_round_trip.py
 
 ```text
 ---------------------------------------------------------------- config
 ```
 
-## tests/hosted/test_xas_round_trip_pcap.py
+## tests/hosted/test_sigchat_round_trip_pcap.py
 
 ```text
 Drop privileges to $USER after capture starts; that lets us
@@ -357,9 +357,9 @@ For each requested robot, builds the sigchat rv32 ELF with the FEATURE
 SET THAT ROBOT EXPECTS (see the map below), re-bundles
 loader.bin/xous.img into the xous-core checkout ONLY when the (features,
 ELF) pair actually changed, then invokes `renode-test` against the
-robot. All robots boot the CI-grade tests/renode/xas-ci.resc machine
+robot. All robots boot the CI-grade tests/renode/sigchat-ci.resc machine
 (headless SoC + EC pair, per-run 0xFF flash scratch file, file-backed
-UART logs under target/xas-ci/). The bundle is sigchat alone, as on the
+UART logs under target/sigchat-ci/). The bundle is sigchat alone, as on the
 device.
 
 Usage:
@@ -384,13 +384,13 @@ Feature map (robot -> cargo features for the sigchat ELF):
 Environment (defaults shown):
   RENODE=renode-test         , renode-test binary
   RENODE_CI_MODE=YES         , exported; keeps any showAnalyzer-style
-                                path headless (xas-ci.resc is headless
+                                path headless (sigchat-ci.resc is headless
                                 by construction, but CI mode is the
                                 right default everywhere)
   XOUS_CORE_DIR=<repo>/../xous-core
                              , xous-core checkout to bundle into and
                                 boot; exported so the robots and
-                                xas-ci.resc resolve the same tree. The
+                                sigchat-ci.resc resolve the same tree. The
                                 bundle regenerates its apps.rs for
                                 sigchat alone, so do not point this at
                                 a checkout another build is using
@@ -423,16 +423,16 @@ The `usage` function prints lines 2 to 69 of the script, which held
 this header before the comments were moved here; it now prints code.
 ```
 
-## tests/renode/xas-ci-common.resource
+## tests/renode/sigchat-ci-common.resource
 
 ```text
 xous-core checkout that holds the bundled loader.bin/xous.img (and the
 emulation/ tree). run-renode-tests.sh exports XOUS_CORE_DIR; the default
 is the sibling xous-core checkout (BUILDING.md), matching
-xas-ci.resc's own $ORIGIN-relative default.
+sigchat-ci.resc's own $ORIGIN-relative default.
 ```
 
-## tests/renode/xas-ci.resc
+## tests/renode/sigchat-ci.resc
 
 ```text
 CI-grade machine definition for the renode suite (headless SoC + EC
@@ -464,28 +464,28 @@ format; the same margin is kept here.
 ```text
 A failed run's emulation snapshot (2 machines + 128 MiB file-backed
 flash) is huge and useless for triage; the console/kernel logs under
-target/xas-ci/ suffice. Overrides the renode-keywords default.
+target/sigchat-ci/ suffice. Overrides the renode-keywords default.
 
 Boot reaches sigchat's own code ("sigchat: starting"), the worker
 ("sigchat: worker started") and the PDDB password prompt ("Requesting
 login password"), with no "PANIC in PID" anywhere in the console log.
 
-It replaces three xas robots that asserted the same lines and differed
+It replaces three sigchat robots that asserted the same lines and differed
 only in what a pass was meant to prove:
- - xas-bulk-write-boot: a canonical build boots far enough that PDDB
+ - sigchat-bulk-write-boot: a canonical build boots far enough that PDDB
    finishes service registration and reaches the password prompt, so
    no ServerNotFound cascade in llio, trng, modals or susres from an
    app that talks to a service before xous-names has it registered.
    "Requesting login password" fires before the first-boot format
    prompt, so reaching it on fresh 0xFF flash needs no key injection.
- - xas-selective-sync: the PDDB dirty-set tracking in
+ - sigchat-selective-sync: the PDDB dirty-set tracking in
    xous-core/services/pddb/src/backend/basis.rs is on the boot path;
    every PDDB-internal sync before mount goes through
    BasisCacheEntry::sync(cleanup=false), so a broken HashSet
    construction or mark_dirty call site wedges boot short of the
    prompt. The n_dicts=1 assertion needs a mounted PDDB and
    `pddb bulk_probe 1` in shellchat on hardware; not covered here.
- - xas-instrument-noise: the perf/* log lines compiled into xous-core
+ - sigchat-instrument-noise: the perf/* log lines compiled into xous-core
    do not crash boot. perf/pddb lines fire only when a client issues an
    opcode after unlock, so they are not asserted; the hardware
    cold-send run covers them.

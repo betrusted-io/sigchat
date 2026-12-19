@@ -1,10 +1,10 @@
-# Releasing xas
+# Releasing sigchat
 
-xas releases are pinned to specific snapshots of `tunnell/xous-core` so a
-given xas version always builds against the same kernel + services state.
-Each release gets its own `xas-vX.Y` tag on xous-core. A tag does not
+sigchat releases are pinned to specific snapshots of `tunnell/xous-core` so a
+given sigchat version always builds against the same kernel + services state.
+Each release gets its own `sigchat-vX.Y` tag on xous-core. A tag does not
 move, so the pin cannot drift after the release ships. Later releases
-add `xas-vX.Y+1`; old tags are never deleted or repointed.
+add `sigchat-vX.Y+1`; old tags are never deleted or repointed.
 
 ## Pre-flight
 
@@ -17,31 +17,29 @@ add `xas-vX.Y+1`; old tags are never deleted or repointed.
 
 ## Procedure for cutting `vX.Y`
 
-1. **Decide what's in the release.** The xous-core changes needed by xas
+1. **Decide what's in the release.** The xous-core changes needed by sigchat
    for this release should already be on the floating
-   `tunnell/xous-core@xas-integration` branch (or tracked in open
+   `tunnell/xous-core@sigchat-integration` branch (or tracked in open
    PRs against it).
 
 2. **Create the pinned xous-core tag.**
 
    ```sh
    cd path/to/xous-core
-   git fetch origin xas-integration
+   git fetch origin sigchat-integration
    # If any in-flight PRs against xous-core need to be in this
    # release, cherry-pick them onto a temporary branch first and
    # tag that instead.
-   git tag -a xas-vX.Y origin/xas-integration -m "xas vX.Y kernel-side pin"
-   git push origin xas-vX.Y
+   git tag -a sigchat-vX.Y origin/sigchat-integration -m "sigchat vX.Y kernel-side pin"
+   git push origin sigchat-vX.Y
    ```
 
    Tags are immutable pins — never move or delete a published
-   `xas-vX.Y` tag. (Before the 2026-07 branch cleanup releases
-   pinned via frozen *branches*; the v0.2 pin survives as the
-   lightweight `xas-v0.2` tag at the deleted branch's head.)
+   `sigchat-vX.Y` tag.
 
-3. **Bump xas's version.** Semver: patch for doc/bug fixes, minor for
+3. **Bump sigchat's version.** Semver: patch for doc/bug fixes, minor for
    user-visible features, major reserved for "we consider this
-   production". In the xas repo:
+   production". In the sigchat repo:
 
    ```sh
    cd path/to/xous-app-signal
@@ -49,7 +47,7 @@ add `xas-vX.Y+1`; old tags are never deleted or repointed.
    # Edit BUILDING.md step 1 and the "Branch selection" note at
    # the top of the hardware path if
    # the release-pin tag they mention needs bumping (dev builds keep
-   # pointing at the xas-integration branch).
+   # pointing at the sigchat-integration branch).
    cargo metadata --format-version 1 >/dev/null   # regen Cargo.lock
    git add Cargo.toml Cargo.lock BUILDING.md
    git commit -m "release: bump workspace version to X.Y.0"
@@ -63,7 +61,7 @@ add `xas-vX.Y+1`; old tags are never deleted or repointed.
 5. **Open the release PR.** Branch named `vX.Y-candidate`, base `dev`.
    PR body includes:
    - Hardware verification UART excerpts.
-   - Companion `tunnell/xous-core` PR(s) that landed in `xas-vX.Y`.
+   - Companion `tunnell/xous-core` PR(s) that landed in `sigchat-vX.Y`.
    - Issues closed.
    - Known issues that ship anyway.
 
@@ -76,7 +74,7 @@ add `xas-vX.Y+1`; old tags are never deleted or repointed.
    cd path/to/xous-app-signal
    git checkout dev
    git pull --ff-only
-   git tag -a vX.Y -m "xas vX.Y"
+   git tag -a vX.Y -m "sigchat vX.Y"
    git push origin vX.Y
    ```
 
@@ -85,7 +83,7 @@ add `xas-vX.Y+1`; old tags are never deleted or repointed.
    from `dev` to `main` and merge it:
 
    ```sh
-   gh pr create --base main --head dev --title "release: xas vX.Y"
+   gh pr create --base main --head dev --title "release: sigchat vX.Y"
    gh pr merge --merge
    ```
 9. **Create the GitHub Release.** The git tag alone is not enough; GitHub
@@ -103,7 +101,7 @@ add `xas-vX.Y+1`; old tags are never deleted or repointed.
    - "Required upstream patches" status (in-flight PRs that this
      release depends on or that ship downstream-vendored until they
      merge).
-   - Until-those-merge build pointer (the pinned `xas-vX.Y` branch
+   - Until-those-merge build pointer (the pinned `sigchat-vX.Y` branch
      from step 2).
    - "Known limitations" with GitHub issue references.
    - Build / release-procedure pointers (BUILDING.md, this file).
@@ -112,7 +110,7 @@ add `xas-vX.Y+1`; old tags are never deleted or repointed.
 
    ```sh
    gh release create vX.Y \
-       --title "xas vX.Y" \
+       --title "sigchat vX.Y" \
        --notes-file path/to/release-notes.md \
        --latest
    ```
@@ -120,20 +118,20 @@ add `xas-vX.Y+1`; old tags are never deleted or repointed.
    Verify with `gh release view vX.Y --repo tunnell/xous-app-signal` —
    should show the "Latest" badge and the notes rendered.
 
-10. **Don't delete `xas-vX.Y` tags on xous-core.** Past release pins
-    stay accessible forever — anyone re-building an old xas version
+10. **Don't delete `sigchat-vX.Y` tags on xous-core.** Past release pins
+    stay accessible forever — anyone re-building an old sigchat version
     from source needs them.
 
 ## Why this pin model
 
 Decoupling the release pin (a tag) from the floating
-xas-integration branch means:
+sigchat-integration branch means:
 
-- Reproducible builds: `xas vX.Y` always builds against the same kernel.
+- Reproducible builds: `sigchat vX.Y` always builds against the same kernel.
 - No coordination dance: in-flight xous-core PRs can land on
-  `tunnell/xous-core@xas-integration` (and eventually upstream `betrusted-io/xous-core@dev`)
-  on their own timeline. They get rolled into xas releases when the next
-  xas release decides to pin them in.
-- Clean fallback: if a maintainer reports a bug on `xas vX.Y`, that
+  `tunnell/xous-core@sigchat-integration` (and eventually upstream `betrusted-io/xous-core@dev`)
+  on their own timeline. They get rolled into sigchat releases when the next
+  sigchat release decides to pin them in.
+- Clean fallback: if a maintainer reports a bug on `sigchat vX.Y`, that
   bug-fix path is well-defined — clone `xous-app-signal@vX.Y`, clone
-  `xous-core@xas-vX.Y`, reproduce, fix on a hot-fix branch off `vX.Y`.
+  `xous-core@sigchat-vX.Y`, reproduce, fix on a hot-fix branch off `vX.Y`.

@@ -1,21 +1,21 @@
-# xas: Architecture
+# sigchat: Architecture
 
-This document explains how xas works to a Rust developer with
+This document explains how sigchat works to a Rust developer with
 passing knowledge of cryptography (knows what [AEAD](https://en.wikipedia.org/wiki/Authenticated_encryption) is, has heard
 of the [Double Ratchet](https://en.wikipedia.org/wiki/Double_Ratchet_Algorithm), can read async Rust). After reading it
 once, you should be able to pick up any open chore and know
 which file to open first.
 
 If you want to *build* the project, read [BUILDING.md](../BUILDING.md)
-instead. If you want to know *why* xas exists, read the
+instead. If you want to know *why* sigchat exists, read the
 "Why a Signal client on Precursor" section of the [README](../README.md).
 This document is about the code shape.
 
 ---
 
-## 1. What xas is, in one paragraph
+## 1. What sigchat is, in one paragraph
 
-xas is a Signal messenger client that runs as an unprivileged
+sigchat is a Signal messenger client that runs as an unprivileged
 user-space app on **Xous**, the microkernel OS for the
 **Precursor** open-hardware device. It links to a Signal account
 as a secondary device (the same way Signal Desktop does), receives
@@ -31,7 +31,7 @@ Four boxes. Three boundaries you cross every time a message moves.
 
 ```
    ┌──────────────────────┐
-   │   xas GAM main loop  │   single thread, runs in xas's
+   │  sigchat GAM loop    │   single thread, runs in sigchat's
    │   (gam_app.rs)       │   xous process; owns the LCD
    └──────────┬───────────┘
               │  async-channel<Cmd>  (App → worker)
@@ -71,7 +71,7 @@ The right thing to internalize is which layer owns which problem:
 **The trust argument is the central design principle.** All
 Signal-protocol cryptography happens in code we did not write —
 the same crates that the Whisperfish project uses on Sailfish OS
-and that have years of community use. xas adds:
+and that have years of community use. sigchat adds:
 
 1. A storage backend (`presage-store-pddb`) that implements
    presage's `Store` trait against Xous's PDDB instead of sled
@@ -90,7 +90,7 @@ parse Signal protobufs ourselves. We do not maintain our own
 copy of the Signal protocol — we are a downstream consumer of
 the upstream Rust implementations. If a vulnerability is found
 in the Signal protocol, the fix lands in `signalapp/libsignal`
-or `whisperfish/libsignal-service-rs` upstream and reaches xas
+or `whisperfish/libsignal-service-rs` upstream and reaches sigchat
 via a fork-pin bump ([FORKS.md](FORKS.md)) — not via patching by
 us.
 
@@ -106,7 +106,7 @@ a *connection ID*, and then send messages via
 the server replies). That's it — no shared memory by default,
 no async runtime in the kernel.
 
-xas is an unprivileged Xous app. Its `main()` (in
+sigchat is an unprivileged Xous app. Its `main()` (in
 [`crates/xous-app-signal/src/main.rs`](../crates/xous-app-signal/src/main.rs))
 spawns a worker thread (`run_signal_worker`, line ~145), then
 enters the GAM (Graphics Abstraction Manager) event loop. The
@@ -161,13 +161,13 @@ can jump straight to the code.
    `DataMessage` body containing the plaintext.
 6. **presage's stream yields the `Received::Content`** to its
    consumer (us).
-7. **xas's `manager_task`** (in
+7. **sigchat's `manager_task`** (in
    [`crates/xous-signal-worker/src/lib.rs`](../crates/xous-signal-worker/src/lib.rs))
    pulls the `Received::Content`, calls our `process_received`
    to flatten it into an IPC-friendly shape (string-typed
    sender, body, timestamp), and sends `Event::Message` over
    the async-channel.
-8. **xas's GAM main loop** in
+8. **sigchat's GAM main loop** in
    [`crates/xous-app-signal/src/gam_app.rs`](../crates/xous-app-signal/src/gam_app.rs)
    `handle_worker_event` matches `Event::Message`, appends a
    new `ThreadMessage` to `App.messages`, rebuilds the
@@ -297,19 +297,19 @@ What we trust, what we don't, what an attacker can do.
   rooted trust — the password is the only software-side secret;
   everything else lives behind the device's sealed key
   hierarchy.
-- *Compromised xas binary:* full game over, but the user can
+- *Compromised sigchat binary:* full game over, but the user can
   audit the binary's source (the project explicitly aims for
   reproducible builds — see BUILDING.md).
 - *Compromised host kernel/hardware:* can read anything in RAM,
   including unsealed Signal session keys during use. This is
   the residual risk that Precursor's open-hardware design
-  *minimizes* but cannot eliminate. xas's threat model assumes
+  *minimizes* but cannot eliminate. sigchat's threat model assumes
   the device boots a known-good Xous image (verified via the
   loader signature chain).
 
 ## 8. ws_pump in detail (the only thread-architecture trick)
 
-The most interesting piece of code in xas's transport stack is
+The most interesting piece of code in sigchat's transport stack is
 `xous-net-bridge::ws_pump`. tungstenite's `WebSocket<S>` is
 single-threaded by design — `read()` blocks until a frame
 arrives, and you can't call `send()` while a `read()` is in

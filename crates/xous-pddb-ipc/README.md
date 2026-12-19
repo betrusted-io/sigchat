@@ -11,7 +11,7 @@ service) is feature-gated behind `gen1`, which when enabled
 pulls in 10+ other Xous services as path-deps:
 `services/{root-keys, ticktimer, llio, susres, …}`. Adding
 `services/pddb` as a dep would force `cargo` to rebuild the
-entire xous-core workspace on every `cargo build` of xas — a
+entire xous-core workspace on every `cargo build` of sigchat — a
 multi-minute cycle on every iteration.
 
 `xous-pddb-ipc` replicates only the wire surface our backend

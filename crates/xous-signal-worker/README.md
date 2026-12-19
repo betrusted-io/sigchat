@@ -2,7 +2,7 @@
 
 The worker-thread crate. Owns a long-lived OS thread that runs
 `presage::Manager` on a `LocalExecutor`, and exposes a `Cmd` /
-`Event` channel surface to the rest of xas.
+`Event` channel surface to the rest of sigchat.
 
 ## What's here
 

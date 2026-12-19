@@ -65,7 +65,7 @@ period, under about 72 characters. A title should name the effect, not
 the file touched: "a wipe takes minutes, not a minute" beats "update
 modal string". This
 is a local convention — 35 of the first 41 PRs here follow it, while
-xous-core upstream uses bare lowercase subjects. Keep it inside xas;
+xous-core upstream uses bare lowercase subjects. Keep it inside sigchat;
 drop it when sending a patch upstream.
 
 **One concern per PR.** Bug fixes, refactors, and doc updates go in

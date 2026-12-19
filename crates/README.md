@@ -1,6 +1,6 @@
 # crates/
 
-xas's first-party Rust crates. The patched upstream forks
+sigchat's first-party Rust crates. The patched upstream forks
 (`presage`, `libsignal-service-rs`, `curve25519-dalek`) are
 consumed as rev-pinned git dependencies — pin matrix in
 [`../docs/FORKS.md`](../docs/FORKS.md). For the architectural
@@ -9,7 +9,7 @@ rationale behind this split, see
 
 ## Why a multi-crate workspace
 
-xas is a single binary, but the code is split across multiple
+sigchat is a single binary, but the code is split across multiple
 crates for three concrete reasons:
 
 1. **Build-time isolation of the Xous IPC bypass crate.** The

@@ -1,6 +1,6 @@
 # Forked dependencies
 
-xas consumes its patched Signal-stack dependencies as GitHub forks,
+sigchat consumes its patched Signal-stack dependencies as GitHub forks,
 each a rebase-managed branch = **upstream pin + a small stack of
 reviewable commits**. The workspace root `Cargo.toml` redirects the
 canonical upstream URLs / crates.io names to these forks via
@@ -55,7 +55,7 @@ against them. To audit a delta, open the compare URL or run
    upstream pin and push it as a **new branch**
    `xous-<newbase-short-sha>` (dalek keeps its
    `xous-signal-<version>` naming). **Never force-push** an
-   existing `xous-*` branch — pinned revs in released xas
+   existing `xous-*` branch — pinned revs in released sigchat
    Cargo.locks must stay fetchable forever.
 3. Update the `[patch]` revs in the workspace `Cargo.toml` (presage
    + libsignal-service as a pair), regenerate `Cargo.lock`, update
@@ -63,9 +63,8 @@ against them. To audit a delta, open the compare URL or run
    tests, net-bridge + store suites, rv32 build; transport-affecting
    bumps need Renode/hardware evidence per the verification norms
    in tests/README.md).
-4. At each xas release, tag the consumed rev in every fork as
-   `xas-vX.Y` (same convention as the frozen `xous-core@xas-vX.Y`
-   kernel branches) so release provenance survives branch churn.
+4. At each sigchat release, tag the consumed rev in every fork as
+   `sigchat-vX.Y` so release provenance survives branch churn.
 5. When a fork commit merges upstream, drop it from the stack on
    the next rebase; the goal state for each fork is an empty delta.
 
