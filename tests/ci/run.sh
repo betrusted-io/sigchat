@@ -44,8 +44,8 @@ shell_syntax() {
     rc=0
     for f in $(git ls-files -- '*.sh'); do
         case $(head -1 "$f") in
-            *bash*) bash -n "$f" || rc=1 ;;
-            *) sh -n "$f" || rc=1 ;;
+            '#!/bin/sh'*) sh -n "$f" || rc=1 ;;
+            *) bash -n "$f" || rc=1 ;;
         esac
     done
     return $rc

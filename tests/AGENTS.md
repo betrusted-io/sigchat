@@ -513,6 +513,10 @@ a CI job shows why it failed. The exit status is non-zero on any FAIL.
 The whitespace step of t0 checks every tracked *.rs, *.toml, *.md,
 *.sh, *.py, *.robot, *.resc and *.yml file, so it covers at least what
 the trailing-whitespace job of ci.yml used to grep on its own.
+The shell-syntax step checks a *.sh file whose first line starts with
+#!/bin/sh with `sh -n` (dash on the GitHub runner) and every other
+*.sh file, including the sourced tests/hosted/test_helpers.sh, with
+`bash -n`.
 cargo runs with --locked, so a stale Cargo.lock fails t0. t3 needs the
 toolchain the xous toolkit is unpacked in. The deny tier runs
 `cargo deny check advisories bans sources` with deny.toml; it fetches
