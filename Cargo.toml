@@ -39,7 +39,7 @@ debug = false
 strip = "symbols"
 
 [patch.crates-io]
-sha2 = { git = "https://github.com/betrusted-io/hashes.git", branch = "sha2-v0.10.8-xous" }
+sha2 = { git = "https://github.com/betrusted-io/hashes.git", rev = "161da48eb94ba61108634b240a1f30f185779a37" }
 
 async-task = { git = "https://github.com/smol-rs/async-task", rev = "f98b30b" }
 async-executor = { git = "https://github.com/smol-rs/async-executor", rev = "543403e" }

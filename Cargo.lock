@@ -3539,7 +3539,7 @@ checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
 [[package]]
 name = "sha2"
 version = "0.10.8"
-source = "git+https://github.com/betrusted-io/hashes.git?branch=sha2-v0.10.8-xous#161da48eb94ba61108634b240a1f30f185779a37"
+source = "git+https://github.com/betrusted-io/hashes.git?rev=161da48eb94ba61108634b240a1f30f185779a37#161da48eb94ba61108634b240a1f30f185779a37"
 dependencies = [
  "cfg-if",
  "cpufeatures",
