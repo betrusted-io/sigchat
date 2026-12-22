@@ -8,6 +8,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   SIGCHAT_TOOLCHAIN: "1.98.1"
+  SIGCHAT_FMT_TOOLCHAIN: "nightly-2026-09-07"
 
 jobs:
   hosted-tests:
@@ -113,8 +114,8 @@ jobs:
 
       - name: Install nightly rustfmt
         run: |
-          rustup toolchain install nightly --profile minimal
-          rustup component add rustfmt --toolchain nightly
+          rustup toolchain install "$SIGCHAT_FMT_TOOLCHAIN" --profile minimal
+          rustup component add rustfmt --toolchain "$SIGCHAT_FMT_TOOLCHAIN"
 
       - name: Metadata, rustfmt, whitespace and shell syntax (t0)
         working-directory: sigchat

@@ -45,12 +45,15 @@ manifest-load time.
 The jobs call tests/ci/run.sh: rustfmt runs t0, which includes the
 trailing whitespace check, hosted-tests runs t1, rv32-build t3, and
 supply-chain installs cargo-deny and runs the deny tier.
-SIGCHAT_TOOLCHAIN in the workflow env is the one toolchain pin;
+SIGCHAT_TOOLCHAIN in the workflow env is the build toolchain pin;
 renode-ci.yml repeats it. cargo xtask
 install-toolkit needs a betrusted-io/rust release for that exact
 rustc; 1.98.1 has one (1.98.1.1) and is the version the rv32 build
 was checked with. Move the pin only to a version that has such a
 release.
+
+rustfmt has a pin of its own, a dated nightly: SIGCHAT_FMT_TOOLCHAIN
+in ci.yml and the default in tests/ci/run.sh. Move the two together.
 ```
 
 ## .github/workflows/renode-ci.yml

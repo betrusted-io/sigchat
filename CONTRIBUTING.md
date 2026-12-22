@@ -239,6 +239,6 @@ PRs target `dev`. `main` moves only by release merge, so a `Closes
 #N` on a `dev` PR won't shut the issue until that release lands —
 that is expected, not a bug.
 
-CI must be green before merge, `rustfmt` included; it runs under
-nightly, matching `rustfmt.toml`. See [BUILDING.md](BUILDING.md) for
-the build.
+CI must be green before merge, `rustfmt` included; it runs under the
+nightly that `tests/ci/run.sh` pins, matching `rustfmt.toml`. See
+[BUILDING.md](BUILDING.md) for the build.

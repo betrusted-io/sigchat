@@ -14,7 +14,7 @@ usage: tests/ci/run.sh <tier>...
 
 environment:
   SIGCHAT_TOOLCHAIN      toolchain for cargo (default: the active one)
-  SIGCHAT_FMT_TOOLCHAIN  toolchain for rustfmt (default: nightly)
+  SIGCHAT_FMT_TOOLCHAIN  toolchain for rustfmt (default: nightly-2026-09-07)
   SIGCHAT_CI_LOG         directory for step logs (default: target/ci)
   SIGCHAT_DENY_OFFLINE   set to 1 to run deny on the cached advisory database
 TXT
@@ -24,7 +24,7 @@ cd "$(dirname "$0")/../.." || exit 2
 [ -f ../xous-core/Cargo.toml ] || { echo "FAIL setup: no ../xous-core checkout"; exit 2; }
 
 [ -n "${SIGCHAT_TOOLCHAIN:-}" ] && export RUSTUP_TOOLCHAIN="$SIGCHAT_TOOLCHAIN"
-fmt_toolchain=${SIGCHAT_FMT_TOOLCHAIN:-nightly}
+fmt_toolchain=${SIGCHAT_FMT_TOOLCHAIN:-nightly-2026-09-07}
 log=${SIGCHAT_CI_LOG:-target/ci}
 mkdir -p "$log" || exit 2
 fail=0
