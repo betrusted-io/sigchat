@@ -21,7 +21,7 @@ jobs:
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
         run: |
-          git clone --depth 1 -b sigchat-integration https://github.com/tunnell/xous-core.git
+          git clone --depth 1 -b sigchat-v1.0 https://github.com/tunnell/xous-core.git
           cat > xous-core/services/gam/src/apps.rs <<'EOF'
           #![cfg_attr(rustfmt, rustfmt_skip)]
           // CI stand-in for the xtask-generated apps.rs (BUILDING.md §2.1).
@@ -58,7 +58,7 @@ jobs:
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
         run: |
-          git clone --depth 1 -b sigchat-integration https://github.com/tunnell/xous-core.git
+          git clone --depth 1 -b sigchat-v1.0 https://github.com/tunnell/xous-core.git
           cat > xous-core/services/gam/src/apps.rs <<'EOF'
           #![cfg_attr(rustfmt, rustfmt_skip)]
           // CI stand-in for the xtask-generated apps.rs (BUILDING.md §2.1).
@@ -103,7 +103,7 @@ jobs:
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
         run: |
-          git clone --depth 1 -b sigchat-integration https://github.com/tunnell/xous-core.git
+          git clone --depth 1 -b sigchat-v1.0 https://github.com/tunnell/xous-core.git
 
       - name: Install the pinned toolchain
         run: rustup toolchain install "$SIGCHAT_TOOLCHAIN" --profile minimal
@@ -131,7 +131,7 @@ jobs:
 
       - name: Clone the pinned xous-core sibling (BUILDING.md §1)
         run: |
-          git clone --depth 1 -b sigchat-integration https://github.com/tunnell/xous-core.git
+          git clone --depth 1 -b sigchat-v1.0 https://github.com/tunnell/xous-core.git
 
       - name: Install the pinned toolchain
         run: rustup toolchain install "$SIGCHAT_TOOLCHAIN" --profile minimal

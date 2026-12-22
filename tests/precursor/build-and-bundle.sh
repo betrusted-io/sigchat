@@ -19,9 +19,9 @@ APPS_RS="$XOUS_CORE_DIR/services/gam/src/apps.rs"
 if [[ ! -f "$APPS_RS" ]] || ! grep -q '\bAPP_NAME_SIGCHAT\b' "$APPS_RS"; then
     echo "ERROR: $APPS_RS missing or lacks APP_NAME_SIGCHAT." >&2
     echo "  This is required by crates/sigchat/main.rs." >&2
-    echo "  Likely cause: xous-core is on a branch whose apps/manifest.json" >&2
-    echo "  doesn't register sigchat. Switch to a branch that does" >&2
-    echo "  (tunnell/xous-core@sigchat-integration), or hand-bootstrap apps.rs per" >&2
+    echo "  Likely cause: xous-core is on a commit whose apps/manifest.json" >&2
+    echo "  doesn't register sigchat. Check out the tag that does" >&2
+    echo "  (tunnell/xous-core@sigchat-v1.0), or hand-bootstrap apps.rs per" >&2
     echo "  BUILDING.md §2.1." >&2
     exit 1
 fi
