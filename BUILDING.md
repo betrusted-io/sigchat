@@ -140,6 +140,10 @@ argument, `--no-verify` is needed on the first run, and the run prints
 `Outdated toolchain installed.` once before it downloads. The sysroot
 landed if its `lib/` directory now holds a `libstd-*.rlib`.
 
+The workflows pin 1.98.1 in `SIGCHAT_TOOLCHAIN`, while
+`rust-toolchain.toml` says `stable`. Without one of the pins above, a
+local build uses whatever stable is installed.
+
 The `rust-toolchain.toml` in this repo deliberately does not list the
 rv32 target: with it listed, rustup tried to add the target on every
 cargo invocation, synced the channel over the network each time (about
