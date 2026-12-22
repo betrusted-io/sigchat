@@ -224,6 +224,10 @@ grep -o '"sigchat\.[a-z._]*"' ../xous-core/locales/src/generated.rs \
     | sort -u | wc -l
 ```
 
+The fr, ja and zh strings in `locales/i18n.json` are mostly untranslated:
+English text ending in `*EN*`. `auto_i18n.py`, run from the repository
+root, adds such a placeholder for each new key.
+
 ## Hosted mode
 
 Build shell for every command below:
