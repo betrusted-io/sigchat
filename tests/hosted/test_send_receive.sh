@@ -19,7 +19,8 @@ PDDB_TRUNCATE_TIMEOUT="${PDDB_TRUNCATE_TIMEOUT:-180}"
 
 LOG_DIR="$(mktemp -d -t sigchat-send-receive.XXXXXX)"
 KERNEL_LOG="$LOG_DIR/xous-kernel.log"
-PCAP="$LOG_DIR/signal.pcap"
+PCAP="${PCAP:-0}"
+PCAP_FILE="$LOG_DIR/signal.pcap"
 SIGNAL_CLI_LOG="$LOG_DIR/signal-cli.log"
 SUMMARY="$LOG_DIR/summary.txt"
 LINK_ATTEMPTED=0
@@ -33,7 +34,7 @@ record_phase() {
 cleanup() {
     local rc=$?
     [ -z "$APP_PID" ] || sigchat_stop_group "$APP_PID"
-    pkill -x tcpdump 2>/dev/null || true
+    [ "$PCAP" != "1" ] || pkill -f -- "-w $PCAP_FILE" 2>/dev/null || true
     if [ "${KEEP_LOGS:-0}" = "1" ]; then
         echo "Logs preserved: $LOG_DIR" >&2
         printf '%s\n' "--- summary ---" "$(cat "$SUMMARY" 2>/dev/null || echo '(empty)')" >&2
@@ -62,7 +63,9 @@ sigchat_require_env TEST_PEER_NUMBER TEST_SIGCHAT_NUMBER || exit 1
 sigchat_require_cmd signal-cli || exit 1
 sigchat_require_cmd xdotool || exit 1
 sigchat_require_cmd python3 || exit 1
-sigchat_require_cmd tcpdump || exit 1
+if [ "$PCAP" = "1" ]; then
+    sigchat_require_cmd tcpdump || exit 1
+fi
 
 if [ ! -x "$SIGCHAT_BIN_PATH" ]; then
     echo "ERROR: sigchat binary not found at $SIGCHAT_BIN_PATH" >&2
@@ -151,16 +154,18 @@ BPF_FILTER="$(echo "$IPS" | awk 'BEGIN{ORS=" or "}{print "host", $1}' \
               | sed 's/ or $//')"
 IFACE="${IFACE:-$(ip route get 1.1.1.1 2>/dev/null \
                   | awk '/dev/ {for(i=1;i<=NF;i++) if($i=="dev") print $(i+1); exit}')}"
-if [ -n "$IFACE" ] && [ -n "$BPF_FILTER" ]; then
-    setsid nohup sudo -n tcpdump -Z "$USER" -i "$IFACE" -U -w "$PCAP" \
+if [ "$PCAP" != "1" ]; then
+    echo "    no packet capture (PCAP=1 starts one with sudo tcpdump)"
+elif [ -n "$IFACE" ] && [ -n "$BPF_FILTER" ]; then
+    setsid nohup sudo -n tcpdump -Z "$USER" -i "$IFACE" -U -w "$PCAP_FILE" \
         "$BPF_FILTER and port 443" </dev/null \
         >"$LOG_DIR/tcpdump.log" 2>&1 &
     disown
     sleep 1
-    if ! pgrep -x tcpdump >/dev/null 2>&1; then
+    if ! pgrep -f -- "-w $PCAP_FILE" >/dev/null 2>&1; then
         echo "    (pcap capture did not start; continuing without it)" >&2
     else
-        echo "    pcap capturing → $PCAP (iface=$IFACE)"
+        echo "    pcap capturing → $PCAP_FILE (iface=$IFACE)"
     fi
 else
     echo "    (no outbound iface or BPF filter; skipping pcap)"

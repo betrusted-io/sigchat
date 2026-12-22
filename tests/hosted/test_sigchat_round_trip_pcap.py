@@ -4,6 +4,8 @@ tcpdump filtered to chat/storage/cdsi `.signal.org` IPs on :443
 before invoking the inner round-trip script, then archives the
 pcap and reports a TCP-level census at exit.
 
+Needs PCAP=1, because it runs `sudo tcpdump`.
+
 Same exit codes as test_sigchat_round_trip.py, plus 64 for tcpdump
 setup failures.
 """
@@ -50,6 +52,10 @@ def main() -> int:
     if not INNER.exists():
         print(f"ERROR: inner script missing at {INNER}", file=sys.stderr)
         return 64
+    if os.environ.get("PCAP") != "1":
+        print("ERROR: this test captures packets with sudo tcpdump; set PCAP=1 to allow it",
+              file=sys.stderr)
+        return 64
     if not shutil.which("tcpdump"):
         print("ERROR: tcpdump not installed", file=sys.stderr)
         return 64
@@ -87,7 +93,7 @@ def main() -> int:
     )
     time.sleep(2)
 
-    tcpdump_alive = subprocess.run(["pgrep", "-x", "tcpdump"],
+    tcpdump_alive = subprocess.run(["pgrep", "-f", "--", f"-w {pcap}"],
                                    capture_output=True).returncode == 0
     if not tcpdump_alive:
         print(f"ERROR: tcpdump did not start; see {tcpdump_log}", file=sys.stderr)
@@ -100,7 +106,7 @@ def main() -> int:
 
     inner_rc = subprocess.run([sys.executable, str(INNER)], env=env).returncode
 
-    subprocess.run(["pkill", "-INT", "-x", "tcpdump"], capture_output=True)
+    subprocess.run(["pkill", "-INT", "-f", "--", f"-w {pcap}"], capture_output=True)
     time.sleep(1)
 
     print()
