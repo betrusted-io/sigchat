@@ -3,11 +3,14 @@ use std::sync::{Arc, Mutex};
 use libsignal_service::transport::{BasicAuth, HeaderMap, HttpError, WebSocketChannels, WsFrame};
 use rustls::ClientConfig;
 use tungstenite::client::IntoClientRequest;
+use tungstenite::handshake::{HandshakeError, HandshakeRole};
 use tungstenite::protocol::{CloseFrame, Message, WebSocket};
 
 use crate::tls::{RustlsStream, tls_connect_with_config};
 
 const FRAME_CHANNEL_CAPACITY: usize = 16;
+
+pub const SIGNED_IN_403: &str = "403 on the signed-in websocket";
 
 pub(crate) async fn connect_websocket(
     config: Arc<ClientConfig>,
@@ -76,6 +79,7 @@ fn handshake(
     for (name, value) in &headers {
         req_headers.insert(name, value.clone());
     }
+    let signed_in = auth.is_some();
     if let Some(BasicAuth { username, password }) = auth {
         use base64::{Engine, engine::general_purpose::STANDARD};
         let encoded = STANDARD.encode(format!("{username}:{password}").as_bytes());
@@ -84,9 +88,17 @@ fn handshake(
         }
     }
 
-    let (ws, _resp) =
-        tungstenite::client(request, stream).map_err(|e| HttpError::Network(format!("ws handshake: {e}")))?;
+    let (ws, _resp) = tungstenite::client(request, stream).map_err(|e| handshake_error(e, signed_in))?;
     Ok(ws)
+}
+
+fn handshake_error<R: HandshakeRole>(e: HandshakeError<R>, signed_in: bool) -> HttpError {
+    match &e {
+        HandshakeError::Failure(tungstenite::Error::Http(r)) if signed_in && r.status() == 403 => {
+            HttpError::Network(format!("ws handshake: {e} ({SIGNED_IN_403})"))
+        }
+        _ => HttpError::Network(format!("ws handshake: {e}")),
+    }
 }
 
 fn reader_loop(
@@ -313,6 +325,48 @@ mod tests {
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 panic!("test server thread exited without signalling (harness failure, not the leak)")
             }
+        }
+    }
+
+    struct CannedServer(std::io::Cursor<Vec<u8>>);
+
+    impl std::io::Read for CannedServer {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> { self.0.read(buf) }
+    }
+
+    impl std::io::Write for CannedServer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { Ok(buf.len()) }
+
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+
+    fn error_for(status: &str, signed_in: bool) -> String {
+        let reply = format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\n\r\n");
+        let server = CannedServer(std::io::Cursor::new(reply.into_bytes()));
+        match tungstenite::client("ws://localhost/", server) {
+            Ok(_) => panic!("{status} must not open a websocket"),
+            Err(e) => handshake_error(e, signed_in).to_string(),
+        }
+    }
+
+    #[test]
+    fn a_signed_in_403_is_marked() {
+        let err = error_for("403 Forbidden", true);
+        assert!(err.contains("ws handshake: HTTP error: 403 Forbidden"), "{err}");
+        assert!(err.contains(SIGNED_IN_403), "{err}");
+    }
+
+    #[test]
+    fn other_handshake_errors_are_not_marked() {
+        for (status, signed_in) in [
+            ("403 Forbidden", false),
+            ("401 Unauthorized", true),
+            ("429 Too Many Requests", true),
+            ("500 Internal Server Error", true),
+            ("503 Service Unavailable", true),
+        ] {
+            let err = error_for(status, signed_in);
+            assert!(!err.contains(SIGNED_IN_403), "{status} signed_in={signed_in}: {err}");
         }
     }
 }

@@ -9,3 +9,4 @@ pub use tls::{
     tls_connect_with_config, webpki_roots,
 };
 pub use ws::ws_connect;
+pub use ws_pump::SIGNED_IN_403;
