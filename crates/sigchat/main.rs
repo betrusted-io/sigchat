@@ -1649,7 +1649,7 @@ fn wrapped_main() -> ! {
                 while let Ok(deadline_ms) = hold_rx.recv_blocking() {
                     let now = unix_now_ms();
                     if deadline_ms > now {
-                        tt.sleep_ms((deadline_ms - now) as usize).ok();
+                        tt.sleep_ms((deadline_ms - now).min(HOLD_MS) as usize).ok();
                     }
                     let _ = xous::send_message(
                         timer_cid,
