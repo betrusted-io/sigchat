@@ -95,7 +95,10 @@ sigchat_other_devices() {
     local out
     out="$(signal-cli -a "$1" listDevices 2>/dev/null)" || return 1
     grep -qE '^- Device [0-9]+ \(this device\)' <<<"$out" || return 1
-    sed -nE '/^- Device [0-9]+ \(this device\)/d; s/^- Device ([0-9]+).*/\1/p' <<<"$out"
+    awk '
+        /^- Device [0-9]+/ { if (id) print id; id = (/\(this device\)/ ? "" : $3 + 0) }
+        id && /^ +Name: / { sub(/^ +Name: /, ""); print id, $0; id = "" }
+        END { if (id) print id }' <<<"$out"
 }
 
 sigchat_remove_added_device() {
@@ -108,10 +111,11 @@ sigchat_remove_added_device() {
     if [[ -z "$added" ]]; then
         return 0
     fi
-    if [[ ! "$added" =~ ^[0-9]+$ ]]; then
-        echo "ERROR: more than one new linked device, none removed:" $added >&2
+    if [[ ! "$added" =~ ^([0-9]+)\ xous$ ]]; then
+        echo "ERROR: expected one new linked device named xous, none removed:" $added >&2
         return 1
     fi
+    added="${BASH_REMATCH[1]}"
     if ! signal-cli -a "$account" removeDevice -d "$added" >/dev/null 2>&1; then
         echo "ERROR: could not remove linked device $added, which this test added" >&2
         return 1

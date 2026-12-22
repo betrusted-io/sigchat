@@ -39,7 +39,8 @@ testing approaches.
 | `test_env.example` | Template for `tests/hosted/test_env` (gitignored) — copy and fill in before running scripts that need a peer phone number. |
 
 `test_send_receive.sh` and `test_sigchat_round_trip.py` link a device to
-`TEST_SIGCHAT_NUMBER` and remove that one device when they end. They
+`TEST_SIGCHAT_NUMBER` and remove that one device when they end, if it is
+the only new one and has the app's default name, `xous`. They
 refuse to start when the account already lists other linked devices;
 `ALLOW_OTHER_LINKED_DEVICES=1` runs them anyway and leaves those devices
 linked. If a run could not remove its device it says so, and the next

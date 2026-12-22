@@ -82,7 +82,7 @@ class State:
     summary: list[StepResult] = field(default_factory=list)
     kernel_proc: subprocess.Popen | None = None
     win_id: int | None = None
-    devices_before: set[int] | None = None
+    devices_before: set[str] | None = None
 
 def die(code: int, msg: str) -> "_NoReturn":
     print(f"FAIL: {msg}", file=sys.stderr)
@@ -268,25 +268,27 @@ def signal_cli(account: str, *args: str, log: Path | None = None) -> subprocess.
             append_log(log, cp.stderr)
     return cp
 
-def other_devices(account: str, log: Path) -> set[int] | None:
-    """Ids of the devices linked to account besides signal-cli itself,
+def other_devices(account: str, log: Path) -> set[str] | None:
+    """"<id> <name>" of the devices linked to account besides signal-cli itself,
     or None if they could not be listed."""
     cp = signal_cli(account, "listDevices", log=log)
-    found = re.findall(r"^- Device (\d+)( \(this device\))?", cp.stdout, re.M)
-    if cp.returncode != 0 or not any(this for _, this in found):
+    found = re.findall(r"^- Device (\d+)( \(this device\))?.*(?:\n +Name: (.*))?", cp.stdout, re.M)
+    if cp.returncode != 0 or not any(this for _, this, _ in found):
         return None
-    return {int(dev_id) for dev_id, this in found if not this}
+    return {f"{dev_id} {name}" for dev_id, this, name in found if not this}
 
-def remove_added_device(account: str, before: set[int], log: Path) -> None:
+def remove_added_device(account: str, before: set[str], log: Path) -> None:
     after = other_devices(account, log)
     if after is None:
         raise RuntimeError("could not list the linked devices; the one this test added may remain")
     added = after - before
-    if len(added) > 1:
-        raise RuntimeError(f"more than one new linked device, none removed: {sorted(added)}")
-    for dev_id in added:
-        if signal_cli(account, "removeDevice", "-d", str(dev_id), log=log).returncode != 0:
-            raise RuntimeError(f"could not remove linked device {dev_id}, which this test added")
+    if not added:
+        return
+    dev_id, _, name = min(added).partition(" ")
+    if len(added) > 1 or name != "xous":
+        raise RuntimeError(f"expected one new linked device named xous, none removed: {sorted(added)}")
+    if signal_cli(account, "removeDevice", "-d", dev_id, log=log).returncode != 0:
+        raise RuntimeError(f"could not remove linked device {dev_id}, which this test added")
 
 def clear_peer_session_db(peer_account: str, target_account: str, log: Path) -> None:
     """A fresh sigchat link gets new identity keys; without clearing the
