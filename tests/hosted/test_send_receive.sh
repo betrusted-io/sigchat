@@ -97,7 +97,7 @@ echo "==> Phase 2: PDDB put-truncate guard (refs #14)"
 
 (
     cd "$XOUS_CORE_DIR" || exit 1
-    exec setsid env SIGCHAT_PDDB_TRUNCATE_TEST=1 cargo xtask run "sigchat:$SIGCHAT_BIN_PATH" \
+    exec setsid env SIGCHAT_PDDB_TRUNCATE_TEST=1 ${XOUS_RUN:-cargo xtask run} "sigchat:$SIGCHAT_BIN_PATH" \
         >"$LOG_DIR/phase2-kernel.log" 2>&1
 ) &
 PHASE2_PID=$!
@@ -173,7 +173,7 @@ fi
 
 (
     cd "$XOUS_CORE_DIR" || exit 1
-    exec setsid cargo xtask run "sigchat:$SIGCHAT_BIN_PATH" >"$KERNEL_LOG" 2>&1
+    exec setsid ${XOUS_RUN:-cargo xtask run} "sigchat:$SIGCHAT_BIN_PATH" >"$KERNEL_LOG" 2>&1
 ) &
 XOUS_BG_PID=$!
 APP_PID=$XOUS_BG_PID

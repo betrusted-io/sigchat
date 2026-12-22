@@ -314,7 +314,7 @@ def start_kernel(cfg: Config, env_overrides: dict[str, str] | None = None) -> su
         env.update(env_overrides)
     f = cfg.kernel_log.open("w")
     proc = subprocess.Popen(
-        ["cargo", "xtask", "run", f"sigchat:{cfg.sigchat_bin}"],
+        [*(os.environ.get("XOUS_RUN") or "cargo xtask run").split(), f"sigchat:{cfg.sigchat_bin}"],
         cwd=str(cfg.xous_core),
         stdout=f,
         stderr=subprocess.STDOUT,

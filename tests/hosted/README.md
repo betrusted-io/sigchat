@@ -50,6 +50,11 @@ while a window named Precursor is open, because their keys could land in
 it. If a test was killed hard, stop the hosted Xous it left behind
 yourself.
 
+The tests start the app with `cargo xtask run` in the xous-core checkout.
+`XOUS_RUN` replaces that command, for example to put it in a sandbox. It
+gets `sigchat:<binary>` as its last argument and must pass on `DISPLAY`,
+`SIGCHAT_PDDB_TRUNCATE_TEST` and the app's output.
+
 No packets are captured unless `PCAP=1` is set, because the capture runs
 `sudo tcpdump`.
 

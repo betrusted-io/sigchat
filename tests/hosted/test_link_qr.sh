@@ -54,7 +54,7 @@ fi
 echo "==> launching hosted Xous"
 (
     cd "$XOUS_CORE_DIR" || exit 1
-    exec setsid cargo xtask run "sigchat:$SIGCHAT_BIN_PATH" >"$KERNEL_LOG" 2>&1
+    exec setsid ${XOUS_RUN:-cargo xtask run} "sigchat:$SIGCHAT_BIN_PATH" >"$KERNEL_LOG" 2>&1
 ) &
 XOUS_BG_PID=$!
 
