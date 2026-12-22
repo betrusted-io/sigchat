@@ -89,9 +89,7 @@ pub struct PendingRequest {
 }
 
 impl PendingRequest {
-    pub fn last_ts(&self) -> u64 {
-        self.msgs.last().map(|m| m.timestamp).unwrap_or(self.first_contact_ms)
-    }
+    pub fn last_ts(&self) -> u64 { self.msgs.last().map(|m| m.timestamp).unwrap_or(self.first_contact_ms) }
 
     pub fn is_group(&self) -> bool { self.msgs.iter().any(|m| m.group) }
 }
@@ -261,8 +259,9 @@ impl RequestStore {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use presage_store_pddb::MockBackend;
+
+    use super::*;
 
     fn uuid_a() -> Uuid { Uuid::from_u128(0x0123_4567_89ab_cdef_0011_2233_4455_6677) }
     fn uuid_b() -> Uuid { Uuid::from_u128(0xf0f0_f0f0_f0f0_f0f0_f0f0_f0f0_f0f0_f0f0) }
@@ -271,9 +270,7 @@ mod tests {
         PendingMsg { author_label: "Mallory".into(), body: body.into(), timestamp: ts, group: false }
     }
 
-    fn store_over(backend: &Arc<MockBackend>) -> RequestStore {
-        RequestStore::new(backend.clone())
-    }
+    fn store_over(backend: &Arc<MockBackend>) -> RequestStore { RequestStore::new(backend.clone()) }
 
     fn fresh() -> RequestStore { store_over(&Arc::new(MockBackend::new())) }
 

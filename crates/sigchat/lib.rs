@@ -22,39 +22,23 @@ impl<'a> SigChat<'a> {
         let modals = Modals::new(&xns).expect("can't connect to Modals server");
         let pddb = pddb::Pddb::new();
         pddb.try_mount();
-        SigChat {
-            chat: chat,
-            modals: modals,
-        }
+        SigChat { chat, modals }
     }
 
     fn name_modal(&self, default_name: &str, prompt: &str) -> String {
-        match self
-            .modals
-            .alert_builder(prompt)
-            .field(Some(default_name.to_string()), None)
-            .build()
-        {
+        match self.modals.alert_builder(prompt).field(Some(default_name.to_string()), None).build() {
             Ok(text) => text.content()[0].content.to_string(),
             _ => default_name.to_string(),
         }
     }
 
-    pub fn redraw(&self) {
-        self.chat.redraw();
-    }
+    pub fn redraw(&self) { self.chat.redraw(); }
 
-    pub fn set_status_text(&self, msg: &str) {
-        self.chat.set_status_text(msg);
-    }
+    pub fn set_status_text(&self, msg: &str) { self.chat.set_status_text(msg); }
 
-    pub fn set_status_idle_text(&self, msg: &str) {
-        self.chat.set_status_idle_text(msg);
-    }
+    pub fn set_status_idle_text(&self, msg: &str) { self.chat.set_status_idle_text(msg); }
 
-    pub fn set_busy_state(&self, run: bool) {
-        self.chat.set_busy_state(run);
-    }
+    pub fn set_busy_state(&self, run: bool) { self.chat.set_busy_state(run); }
 
     pub fn post_add(&self, author: &str, timestamp: u64, text: &str) {
         self.chat
@@ -87,7 +71,9 @@ impl<'a> SigChat<'a> {
     }
 
     pub fn notify_qr(&self, msg: &str, qr: &str) {
-        self.modals.show_notification(msg, Some(qr)).unwrap_or_else(|e| log::warn!("notify_qr failed: {e:?}"));
+        self.modals
+            .show_notification(msg, Some(qr))
+            .unwrap_or_else(|e| log::warn!("notify_qr failed: {e:?}"));
     }
 
     pub fn confirm_yes_no(&self, query: &str) -> Option<bool> {
@@ -171,14 +157,10 @@ impl<'a> SigChat<'a> {
     }
 
     pub fn dialogue_set(&self, room_alias: Option<&str>) {
-        self.chat
-            .dialogue_set(SIGCHAT_DIALOGUE, room_alias)
-            .expect("failed to set dialogue");
+        self.chat.dialogue_set(SIGCHAT_DIALOGUE, room_alias).expect("failed to set dialogue");
     }
 
-    pub fn help(&self) {
-        self.chat.help();
-    }
+    pub fn help(&self) { self.chat.help(); }
 
     pub fn link_error(&self) {
         self.chat.set_busy_state(false);
@@ -186,9 +168,9 @@ impl<'a> SigChat<'a> {
             .show_notification(t!("sigchat.account.link.fail", locales::LANG), None)
             .expect("notification failed");
         if self.yes_no_modal(t!("sigchat.account.delete.confirm", locales::LANG)) {
-            pddb::Pddb::new().delete_dict(SIGCHAT_ACCOUNT, None).unwrap_or_else(|e| {
-                log::warn!("failed to delete unregistered account from pddb: {e}")
-            });
+            pddb::Pddb::new()
+                .delete_dict(SIGCHAT_ACCOUNT, None)
+                .unwrap_or_else(|e| log::warn!("failed to delete unregistered account from pddb: {e}"));
         }
     }
 

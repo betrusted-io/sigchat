@@ -25,9 +25,7 @@ pub fn post_from_stored(content: &Content, local_aci: &str) -> Option<DisplayPos
             let sent = sync.sent.as_ref()?;
             if let Some(dm) = sent.message.as_ref() {
                 Some(display_post(dm, ts, true, &sender, false))
-            } else if let Some(dm) =
-                sent.edit_message.as_ref().and_then(|em| em.data_message.as_ref())
-            {
+            } else if let Some(dm) = sent.edit_message.as_ref().and_then(|em| em.data_message.as_ref()) {
                 Some(display_post(dm, ts, true, &sender, true))
             } else {
                 None
@@ -182,8 +180,7 @@ mod tests {
     #[test]
     fn group_context_sets_group_flag() {
         let mut dm = text_dm("group hello");
-        dm.group_v2 =
-            Some(proto::GroupContextV2 { master_key: Some(vec![7u8; 32]), ..Default::default() });
+        dm.group_v2 = Some(proto::GroupContextV2 { master_key: Some(vec![7u8; 32]), ..Default::default() });
         let c = content(PEER, 1, ContentBody::DataMessage(dm));
         let p = post_from_stored(&c, LOCAL).unwrap();
         assert!(p.group);

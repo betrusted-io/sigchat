@@ -45,9 +45,7 @@ impl MessageStore {
         self.peer_usernames.get(&uuid).map(|s| s.as_str())
     }
 
-    pub fn peer_phone(&self, uuid: Uuid) -> Option<&str> {
-        self.peer_phones.get(&uuid).map(|s| s.as_str())
-    }
+    pub fn peer_phone(&self, uuid: Uuid) -> Option<&str> { self.peer_phones.get(&uuid).map(|s| s.as_str()) }
 
     pub fn set_peer_phone(&mut self, uuid: Uuid, phone: &str) {
         self.peer_phones.entry(uuid).or_insert_with(|| phone.to_string());

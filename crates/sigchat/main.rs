@@ -12,7 +12,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use api::*;
-use async_channel::{bounded, Sender};
+use async_channel::{Sender, bounded};
 use chat::{Chat, Event as ChatEvent};
 use gam::MenuPayload;
 use locales::t;
@@ -20,7 +20,7 @@ use num_traits::*;
 use presage_store_pddb::{KvBackend, PddbStore};
 use sigchat::SigChat;
 use uuid::Uuid;
-use xous::{Message, CID};
+use xous::{CID, Message};
 use xous_ipc::Buffer;
 use xous_signal_worker::{Cmd, Event, run_signal_worker};
 
@@ -82,20 +82,13 @@ enum Screen {
     About,
     Linking,
     Wiping,
-    Linked {
-        kind: LinkedKind,
-    },
+    Linked { kind: LinkedKind },
     Home,
-    Thread {
-        uuid: Uuid,
-    },
+    Thread { uuid: Uuid },
     Settings,
     Profile,
     Help,
-    NoInternet {
-        next: NextScreenAfterInternet,
-        reason: String,
-    },
+    NoInternet { next: NextScreenAfterInternet, reason: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -279,8 +272,10 @@ impl AppStub {
         };
         let peer_ident = match self.screen {
             Screen::Thread { uuid } => {
-                let parts: Vec<&str> =
-                    vec![self.store.peer_username(uuid), self.store.peer_phone(uuid)].into_iter().flatten().collect();
+                let parts: Vec<&str> = vec![self.store.peer_username(uuid), self.store.peer_phone(uuid)]
+                    .into_iter()
+                    .flatten()
+                    .collect();
                 if parts.is_empty() { None } else { Some(parts.join("/")) }
             }
             _ => None,
@@ -797,12 +792,8 @@ fn show_overview(app: &mut AppStub, sigchat: &SigChat) {
     app.overview_uuids.clear();
     app.overview_sel = None;
     let now_ms = unix_now_ms();
-    let mut rows: Vec<(Uuid, u64, String)> = app
-        .store
-        .dialogues()
-        .iter()
-        .map(|d| (d.uuid, d.last_msg_ts, overview_row(d, now_ms)))
-        .collect();
+    let mut rows: Vec<(Uuid, u64, String)> =
+        app.store.dialogues().iter().map(|d| (d.uuid, d.last_msg_ts, overview_row(d, now_ms))).collect();
     for (uuid, p) in app.reqs.pending_threads() {
         let name = request_display_name(&app.store, uuid, p);
         rows.push((uuid, p.last_ts(), request_overview_row(&name, p, now_ms)));
@@ -856,9 +847,7 @@ fn overview_move(app: &mut AppStub, delta: isize) {
     app.overview_sel = Some(overview_step(app.overview_sel, delta, app.overview_uuids.len() - 1));
 }
 
-fn overview_resolve(uuids: &[Uuid], idx: usize) -> Option<Uuid> {
-    uuids.get(idx).copied()
-}
+fn overview_resolve(uuids: &[Uuid], idx: usize) -> Option<Uuid> { uuids.get(idx).copied() }
 
 fn open_selected(app: &mut AppStub, sigchat: &SigChat) {
     if app.overview_uuids.is_empty() {
@@ -898,9 +887,7 @@ fn boot_post(app: &mut AppStub, sigchat: &SigChat, text: &str) {
     sigchat.post_add("boot", app.boot_ts, &nbsp(text));
 }
 
-fn boot_update(sigchat: &SigChat, ts: u64, text: &str) {
-    sigchat.post_add("boot", ts, &nbsp(text));
-}
+fn boot_update(sigchat: &SigChat, ts: u64, text: &str) { sigchat.post_add("boot", ts, &nbsp(text)); }
 
 fn pddb_basis_name() -> String {
     pddb::Pddb::new().latest_basis().unwrap_or_else(|| pddb::PDDB_DEFAULT_SYSTEM_BASIS.to_string())
@@ -1092,9 +1079,7 @@ fn wipe_and_quit(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
 
 const WIPE_THREAD_DICT_PREFIX: &str = "signal.threads.";
 
-fn is_sigchat_owned_dict(name: &str) -> bool {
-    name.starts_with("signal.") || name.starts_with("sigchat.")
-}
+fn is_sigchat_owned_dict(name: &str) -> bool { name.starts_with("signal.") || name.starts_with("sigchat.") }
 
 fn wipe_sweep_targets(all_dicts: &[String]) -> Vec<String> {
     all_dicts
@@ -1133,11 +1118,7 @@ fn finish_wipe_and_quit(app: &mut AppStub, sigchat: &SigChat) {
             failed.push(dict.clone());
         }
     }
-    log::info!(
-        "sigchat/wipe: sweep targets={} failed={}",
-        targets.len(),
-        failed.len()
-    );
+    log::info!("sigchat/wipe: sweep targets={} failed={}", targets.len(), failed.len());
     sigchat.set_busy_state(false);
     if !failed.is_empty() {
         app.screen = Screen::Menu;
@@ -1156,7 +1137,9 @@ fn finish_wipe_and_quit(app: &mut AppStub, sigchat: &SigChat) {
 
 fn sanitize_compose_line(s: &str) -> String {
     s.chars()
-        .filter(|c| !c.is_ascii_control() && !matches!(c, '\u{2699}' | '\u{1F4AC}' | '\u{1F4DD}' | '\u{2753}'))
+        .filter(|c| {
+            !c.is_ascii_control() && !matches!(c, '\u{2699}' | '\u{1F4AC}' | '\u{1F4DD}' | '\u{2753}')
+        })
         .collect::<String>()
         .trim()
         .to_string()
@@ -1385,8 +1368,7 @@ fn deliver_message(app: &mut AppStub, sigchat: &SigChat, m: InboundMessage) {
         let offset_ms = app.tz_offset_ms;
         if let Some(msg) = app.store.thread_messages(uuid).find(|msg| msg.timestamp == timestamp) {
             let (author, ts, header, text, footer) = row_for(msg, &app.store, offset_ms);
-            let prev_ts =
-                app.store.thread_messages(uuid).map(|m| m.timestamp).filter(|&t| t < ts).max();
+            let prev_ts = app.store.thread_messages(uuid).map(|m| m.timestamp).filter(|&t| t < ts).max();
             post_row_with_date_separator(
                 sigchat,
                 uuid,
@@ -1504,17 +1486,15 @@ fn seed_mock_messages_if_requested(app: &mut AppStub) {
         (party, "Carol", "aw, next week then?", 7 * 60_000, false, SendStatus::Sent, true),
     ];
 
-    app.store.seed(mocks.iter().map(|(uuid, label, body, age_ms, outgoing, status, group)| {
-        ThreadMessage {
-            uuid: *uuid,
-            author_label: label.to_string(),
-            body: body.to_string(),
-            timestamp: now_ms.saturating_sub(*age_ms),
-            outgoing: *outgoing,
-            status: *status,
-            read: *outgoing,
-            group: *group,
-        }
+    app.store.seed(mocks.iter().map(|(uuid, label, body, age_ms, outgoing, status, group)| ThreadMessage {
+        uuid: *uuid,
+        author_label: label.to_string(),
+        body: body.to_string(),
+        timestamp: now_ms.saturating_sub(*age_ms),
+        outgoing: *outgoing,
+        status: *status,
+        read: *outgoing,
+        group: *group,
     }));
     app.linked = true;
     app.screen = Screen::Home;
@@ -1528,12 +1508,7 @@ fn unix_now_ms() -> u64 {
 
 fn main() -> ! {
     let stack_size = 1024 * 1024;
-    std::thread::Builder::new()
-        .stack_size(stack_size)
-        .spawn(wrapped_main)
-        .unwrap()
-        .join()
-        .unwrap()
+    std::thread::Builder::new().stack_size(stack_size).spawn(wrapped_main).unwrap().join().unwrap()
 }
 
 fn wrapped_main() -> ! {
@@ -1571,9 +1546,7 @@ fn wrapped_main() -> ! {
     }
 
     let xns = xous_names::XousNames::new().unwrap();
-    let sid = xns
-        .register_name(SERVER_NAME_SIGCHAT, None)
-        .expect("can't register server");
+    let sid = xns.register_name(SERVER_NAME_SIGCHAT, None).expect("can't register server");
     log::trace!("registered with NS -- {:?}", sid);
 
     let chat = Chat::new(
@@ -1586,11 +1559,9 @@ fn wrapped_main() -> ! {
     );
 
     let cid = xous::connect(sid).unwrap();
-    for (name, op) in [
-        ("Conversations...", MenuOp::Threads),
-        ("Link device", MenuOp::Link),
-        ("Help", MenuOp::Help),
-    ] {
+    for (name, op) in
+        [("Conversations...", MenuOp::Threads), ("Link device", MenuOp::Link), ("Help", MenuOp::Help)]
+    {
         chat.menu_add(gam::MenuItem {
             name: String::from(name),
             action_conn: Some(cid),
@@ -1602,8 +1573,7 @@ fn wrapped_main() -> ! {
     }
     chat.set_icontray_labels(["\u{2699}", "\u{1F4AC}", "\u{1F4DD}", "\u{2753}"])
         .unwrap_or_else(|e| log::warn!("set_icontray_labels failed: {e:?}"));
-    chat.set_imef_menu_mode(true)
-        .unwrap_or_else(|e| log::warn!("set_imef_menu_mode failed: {e:?}"));
+    chat.set_imef_menu_mode(true).unwrap_or_else(|e| log::warn!("set_imef_menu_mode failed: {e:?}"));
     chat.menu_add(gam::MenuItem {
         name: String::from(t!("sigchat.menu.close", locales::LANG)),
         action_conn: Some(cid),
@@ -1733,24 +1703,18 @@ fn wrapped_main() -> ! {
                         Some(ChatEvent::Right) if matches!(app.screen, Screen::Home) => {
                             open_selected(&mut app, &sigchat)
                         }
-                        Some(ChatEvent::Right)
-                            if matches!(app.screen, Screen::Thread { uuid } if app.reqs.is_pending(uuid)) =>
-                        {
+                        Some(ChatEvent::Right) if matches!(app.screen, Screen::Thread { uuid } if app.reqs.is_pending(uuid)) => {
                             if let Screen::Thread { uuid } = app.screen {
                                 msgreq_accept_into_store(&mut app, uuid, "dpad-right");
                                 open_thread(&mut app, &sigchat, uuid);
                             }
                         }
-                        Some(ChatEvent::Down)
-                            if matches!(app.screen, Screen::Thread { uuid } if app.reqs.is_pending(uuid)) =>
-                        {
+                        Some(ChatEvent::Down) if matches!(app.screen, Screen::Thread { uuid } if app.reqs.is_pending(uuid)) => {
                             if let Screen::Thread { uuid } = app.screen {
                                 msgreq_delete_confirm(&mut app, &sigchat, uuid);
                             }
                         }
-                        Some(ChatEvent::Up)
-                            if matches!(app.screen, Screen::Thread { uuid } if app.reqs.is_pending(uuid)) =>
-                        {
+                        Some(ChatEvent::Up) if matches!(app.screen, Screen::Thread { uuid } if app.reqs.is_pending(uuid)) => {
                             if let Screen::Thread { uuid } = app.screen {
                                 msgreq_show_info(&app, &sigchat, uuid);
                             }
@@ -1782,8 +1746,7 @@ fn wrapped_main() -> ! {
                 });
             }
             Some(SigchatOp::Post) => {
-                let buffer =
-                    unsafe { Buffer::from_memory_message(msg.body.memory_message().unwrap()) };
+                let buffer = unsafe { Buffer::from_memory_message(msg.body.memory_message().unwrap()) };
                 let s = buffer.to_original::<String, _>().unwrap();
                 user_post = Some(s.to_string());
             }
@@ -1906,7 +1869,16 @@ fn handle_worker_event(
                 );
             }
         }
-        Event::Message { sender, sender_phone, sender_name, body, timestamp, group_master_key, group_title, outgoing } => {
+        Event::Message {
+            sender,
+            sender_phone,
+            sender_name,
+            body,
+            timestamp,
+            group_master_key,
+            group_title,
+            outgoing,
+        } => {
             let author_label =
                 sender_name.clone().or_else(|| sender_phone.clone()).unwrap_or_else(|| sender.clone());
             log::info!(
@@ -2281,8 +2253,7 @@ mod tests {
 
     #[test]
     fn row_for_outgoing_bubble_text_is_the_body_alone() {
-        for status in [SendStatus::Pending, SendStatus::Sent, SendStatus::Delivered, SendStatus::Failed]
-        {
+        for status in [SendStatus::Pending, SendStatus::Sent, SendStatus::Delivered, SendStatus::Failed] {
             let (author, _, header, text, _) =
                 row_for(&outgoing_msg(status, "Ping heard, pong"), &test_store(), Some(0));
             assert_eq!(author, "You");
@@ -2310,8 +2281,7 @@ mod tests {
 
     #[test]
     fn status_marks_never_uses_an_ascii_v_or_the_old_glyphs() {
-        for status in [SendStatus::Pending, SendStatus::Sent, SendStatus::Delivered, SendStatus::Failed]
-        {
+        for status in [SendStatus::Pending, SendStatus::Sent, SendStatus::Delivered, SendStatus::Failed] {
             let marks = status_marks(status);
             assert!(!marks.contains('v') && !marks.contains('V'), "ascii v in {marks:?}");
             assert!(!marks.contains(".."), "old pending glyph in {marks:?}");
@@ -2393,8 +2363,7 @@ mod tests {
 
     #[test]
     fn row_for_incoming_footer_is_the_time_alone() {
-        let (_, _, _, _, footer) =
-            row_for(&incoming_at("Alice", "hello", AUG13), &test_store(), Some(0));
+        let (_, _, _, _, footer) = row_for(&incoming_at("Alice", "hello", AUG13), &test_store(), Some(0));
         assert_eq!(footer.as_deref(), Some("14:32Z"), "incoming rows never carry marks");
     }
 
@@ -2772,8 +2741,7 @@ mod tests {
 
     #[test]
     fn hard_cap_flushes_everything_in_order_then_delivers() {
-        let mut q: VecDeque<Held> =
-            (0..HOLD_HARD_CAP as u64).map(|i| held_msg(1, 1, i, 5_000 + i)).collect();
+        let mut q: VecDeque<Held> = (0..HOLD_HARD_CAP as u64).map(|i| held_msg(1, 1, i, 5_000 + i)).collect();
         assert!(hold_decision(false, "Alice", false, false, true, q.len()));
         let drained = drain(&mut q, FlushCause::Capacity, 0);
         assert_eq!(drained, (0..HOLD_HARD_CAP as u64).collect::<Vec<_>>());
@@ -2875,11 +2843,7 @@ mod tests {
         let line2 = overview_line2(&d);
         assert_eq!(
             line2,
-            format!(
-                "  delivered\u{a0}Ping heard, pong{}{}",
-                "\u{a0}".repeat(5),
-                "\u{a0}".repeat(5)
-            )
+            format!("  delivered\u{a0}Ping heard, pong{}{}", "\u{a0}".repeat(5), "\u{a0}".repeat(5))
         );
         assert_eq!(line2.chars().count(), 38);
     }
@@ -2958,7 +2922,10 @@ mod tests {
 
     #[test]
     fn compose_status_text_home_conversation_list_with_unread_suffix() {
-        assert_eq!(compose_status_text("sigchat", None, None, "", 5), "sigchat: conversation list (5 unread)");
+        assert_eq!(
+            compose_status_text("sigchat", None, None, "", 5),
+            "sigchat: conversation list (5 unread)"
+        );
     }
 
     #[test]
@@ -2999,7 +2966,10 @@ mod tests {
     }
 
     fn compose_status_text_thread_says_conversation_with_the_peer() {
-        assert_eq!(compose_status_text("sigchat", Some("Alice"), None, "", 0), "sigchat: conversation with Alice");
+        assert_eq!(
+            compose_status_text("sigchat", Some("Alice"), None, "", 0),
+            "sigchat: conversation with Alice"
+        );
     }
 
     #[test]
