@@ -406,6 +406,7 @@ your test design around what UART can show.
 | `PI_UART_LOG` | `~/uart-logs/precursor-uart.log` | Pi-side path of the UART log |
 | `XOUS_CORE_DIR` | `../xous-core` | Path to your xous-core checkout |
 | `XOUS_TARGET` | `riscv32imac-unknown-xous-elf` | cargo target dir the bundled `xous.img` lands in |
+| `XOUS_EXTRA_LOCALES` | `locales/` of this repo | `build-and-bundle.sh`: translation directories |
 | `BUILD_LOG` | `/tmp/xous-build-$(date +%s).log` | Build stdout/stderr |
 | `FLASH_LOG` | `/tmp/flash-$(date +%s).log` | Flash stdout/stderr (Pi-side for `flash-via-pi.sh`) |
 | `FOLLOW` | `1` | `watch-uart.sh`: 1 = `tail -F`, 0 = last 200 lines |
