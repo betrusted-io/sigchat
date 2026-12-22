@@ -249,7 +249,6 @@ impl AppStub {
         self.overview_sel = None;
         self.held.clear();
         self.hold_attempted.clear();
-        self.reqs.wipe();
         self.screen = Screen::Menu;
         self.wipe_quit_pending = false;
     }
@@ -2107,6 +2106,7 @@ fn handle_worker_event(
             log::info!("sigchat/gam_app: LoggedOut — resetting App state");
             flush_holds(app, sigchat, FlushCause::Terminal);
             let wipe_quit = app.wipe_quit_pending;
+            app.reqs.wipe();
             app.reset_to_unlinked();
             app.clear_status();
             if wipe_quit {
