@@ -21,7 +21,7 @@ async-task = { git = "https://github.com/smol-rs/async-task", rev = "f98b30b" }
 async-executor = { git = "https://github.com/smol-rs/async-executor", rev = "543403e" }
 async-channel = { git = "https://github.com/smol-rs/async-channel", rev = "35a63c4" }
 async-lock = { git = "https://github.com/smol-rs/async-lock", rev = "29f0ff9" }
-event-listener = { git = "https://github.com/smol-rs/event-listener", rev = "2e9db21" }
+event-listener = { git = "https://github.com/smol-rs/event-listener", rev = "77004ac" }
 futures-lite = { git = "https://github.com/smol-rs/futures-lite", rev = "3dc587f" }
 futures-timer = { git = "https://github.com/async-rs/futures-timer", rev = "07dbe53" }
 
@@ -45,7 +45,7 @@ async-task = { git = "https://github.com/smol-rs/async-task", rev = "f98b30b" }
 async-executor = { git = "https://github.com/smol-rs/async-executor", rev = "543403e" }
 async-channel = { git = "https://github.com/smol-rs/async-channel", rev = "35a63c4" }
 async-lock = { git = "https://github.com/smol-rs/async-lock", rev = "29f0ff9" }
-event-listener = { git = "https://github.com/smol-rs/event-listener", rev = "2e9db21" }
+event-listener = { git = "https://github.com/smol-rs/event-listener", rev = "77004ac" }
 futures-lite = { git = "https://github.com/smol-rs/futures-lite", rev = "3dc587f" }
 futures-timer = { git = "https://github.com/async-rs/futures-timer", rev = "07dbe53" }
 

@@ -905,8 +905,8 @@ dependencies = [
 
 [[package]]
 name = "event-listener"
-version = "5.4.1"
-source = "git+https://github.com/smol-rs/event-listener?rev=2e9db21#2e9db2123c6936615d317c07064c0c7fdec21fee"
+version = "5.4.2"
+source = "git+https://github.com/smol-rs/event-listener?rev=77004ac#77004ac77dcef7884bf71a99c276a50f83a7fa4e"
 dependencies = [
  "parking",
  "pin-project-lite",
