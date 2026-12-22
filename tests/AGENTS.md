@@ -540,15 +540,16 @@ hardware beyond the preflight.
 
 ```text
 Read-only check that the rig is in a state where a flash or a test may
-start. It sends nothing to the device and writes nothing on the Pi. One
-ssh call asks: is the Precursor on USB (1209:5bf0), is the screen
+start. It sends nothing to the device and writes nothing on the Pi.
+One ssh call asks: is the Precursor on USB (1209:5bf0), is the screen
 session `uart` alive and its log recent, is no flash session running,
-is no stop file in $PI_CI_DIR, and do the last $UART_WINDOW lines of the
-UART log hold no PDDB.REQFMT and no panic. With EXPECT_IMG_SHA set, the
-staged xous.img on the Pi must have that sha256. UART text is never
-printed, only counted, because it can hold key echoes. If the Pi does
-not answer the script fails and does not look for it. A stop file is
-cleared by a person, never by a script.
+is no stop file in $PI_CI_DIR, does the whole UART log hold no
+PDDB.REQFMT and do its last $UART_WINDOW lines hold no panic. After a
+PDDB.REQFMT the check fails until a person starts a new log. With
+EXPECT_IMG_SHA set, the staged xous.img on the Pi must have that
+sha256. UART text is never printed, only counted, because it can hold
+key echoes. If the Pi does not answer the script fails and does not
+look for it. A stop file is cleared by a person, never by a script.
 Environment: PI_HOST (required), PI_UART_LOG, PI_FLASH_DIR, PI_CI_DIR,
 EXPECT_IMG_SHA, UART_WINDOW.
 ```
