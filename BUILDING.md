@@ -515,10 +515,12 @@ flash is recoverable over USB, loader or gateware flashes are not.
 ```sh
 cd ~/code/sigchat
 export PI_HOST=pi@<pi-address> XOUS_CORE_DIR=$HOME/code/xous-core
-bash tests/precursor/flash-via-pi.sh
+EXPECT_SHA256=<sha256> bash tests/precursor/flash-via-pi.sh
 ```
 
-The script copies the image, starts the flash in a detached screen
+`<sha256>` is the hash `build-and-bundle.sh` printed, or the one
+`sha256sum` gives right after a bundle made by hand. The script checks
+the file and the Pi's copy against it, starts the flash in a detached screen
 session on the Pi so a dropped SSH cannot interrupt it, polls every 30 s
 and never kills it. Four flashes finished `FLASH_RC=0` here: erase about
 55 s, and usb_update.py's own `Elapsed Time` for the write between 20 min

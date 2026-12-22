@@ -209,9 +209,10 @@ step requires a 25-minute flash:
 
 4. **Flash** (~25 minutes; do not unplug the Precursor):
 
-   With the Pi rig (laptop is free during the flash):
+   With the Pi rig (laptop is free during the flash), and the sha256
+   that `build-and-bundle.sh` printed:
    ```sh
-   bash tests/precursor/flash-via-pi.sh
+   EXPECT_SHA256=<sha256> bash tests/precursor/flash-via-pi.sh
    ```
 
    Direct from this host (ties up the laptop for the flash):
@@ -284,7 +285,7 @@ not opened" UART log. Future runs can diff against it:
 
 ```sh
 bash tests/precursor/build-and-bundle.sh
-bash tests/precursor/flash-via-pi.sh
+EXPECT_SHA256=<sha256> bash tests/precursor/flash-via-pi.sh
 # Let Precursor boot to launcher; don't open sigchat. Wait ~10s.
 ssh "$PI_HOST" 'cp ~/uart-logs/precursor-uart.log ~/uart-logs/baseline.log'
 
@@ -400,6 +401,7 @@ your test design around what UART can show.
 | Var | Default | Purpose |
 |---|---|---|
 | `PI_HOST` | (required for `flash-via-pi.sh` / `watch-uart.sh`) | `user@host` for SSH/SCP |
+| `EXPECT_SHA256` | (required for `flash-via-pi.sh`) | sha256 of the image to flash; the local file and the Pi's copy must both match |
 | `PI_FLASH_DIR` | `~/xous-flash` | Pi-side directory for `xous.img` + `usb_update.py` |
 | `PI_UART_LOG` | `~/uart-logs/precursor-uart.log` | Pi-side path of the UART log |
 | `XOUS_CORE_DIR` | `../xous-core` | Path to your xous-core checkout |
@@ -417,5 +419,5 @@ old name.)
 Override at the call site:
 
 ```sh
-PI_HOST=pi@<pi-address> bash tests/precursor/flash-via-pi.sh
+PI_HOST=pi@<pi-address> EXPECT_SHA256=<sha256> bash tests/precursor/flash-via-pi.sh
 ```

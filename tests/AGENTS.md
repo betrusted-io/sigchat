@@ -314,7 +314,8 @@ Prerequisites:
   - bash tests/precursor/build-and-bundle.sh has produced xous.img
 
 This script:
-  1. scp's xous.img to the Pi
+  1. Refuses an image that is not EXPECT_SHA256 or would reach the PDDB,
+     scp's xous.img to the Pi and checks the hash of that copy
   2. Launches `python3 usb_update.py -k xous.img --bounce` on the Pi
      inside a detached screen session, output to $FLASH_LOG, with an
      `echo FLASH_RC=$?` sentinel appended when the flash exits
@@ -333,6 +334,7 @@ SAFETY:
 
 Env vars (defaults shown):
   PI_HOST=          (required)
+  EXPECT_SHA256=    (required)
   PI_FLASH_DIR=~/xous-flash
   XOUS_CORE_DIR=../xous-core
   XOUS_TARGET=riscv32imac-unknown-xous-elf

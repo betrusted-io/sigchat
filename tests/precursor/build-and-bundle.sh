@@ -74,12 +74,13 @@ if [[ ! -f "$XOUS_IMG" ]]; then
     exit 1
 fi
 
-SHA="$(sha256sum "$XOUS_IMG" | cut -c1-12)"
+SHA="$(sha256sum "$XOUS_IMG" | cut -d' ' -f1)"
 SIZE="$(du -h "$XOUS_IMG" | cut -f1)"
 echo
 echo "==> Built kernel image:"
 echo "    path:    $XOUS_IMG"
 echo "    size:    $SIZE"
-echo "    sha256:  ${SHA}…"
+echo "    sha256:  $SHA"
 echo
-echo "Next: bash tests/precursor/flash-via-pi.sh   (or flash-direct.sh)"
+echo "Next: EXPECT_SHA256=$SHA bash tests/precursor/flash-via-pi.sh"
+echo "      (or flash-direct.sh)"

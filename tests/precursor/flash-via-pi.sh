@@ -10,16 +10,32 @@ FLASH_LOG="${FLASH_LOG:-$PI_FLASH_DIR/flash-$STAMP.log}"
 FLASH_TIMEOUT="${FLASH_TIMEOUT:-2700}"
 POLL_INTERVAL="${POLL_INTERVAL:-30}"
 SESSION="sigchat_flash_$STAMP"
+KERNEL_MAX=20967424
 
 if [[ -z "${PI_HOST:-}" ]]; then
     echo "ERROR: PI_HOST not set." >&2
     echo "  export PI_HOST=pi@10.0.0.42" >&2
     exit 1
 fi
+if [[ ! "${EXPECT_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "ERROR: EXPECT_SHA256 must be the full sha256 of the image to flash." >&2
+    echo "  tests/precursor/build-and-bundle.sh prints it." >&2
+    exit 1
+fi
 
 XOUS_IMG="$XOUS_CORE_DIR/target/$XOUS_TARGET/release/xous.img"
 if [[ ! -f "$XOUS_IMG" ]]; then
     echo "ERROR: $XOUS_IMG not found. Run tests/precursor/build-and-bundle.sh first." >&2
+    exit 1
+fi
+IMG_BYTES="$(stat -c %s "$XOUS_IMG")"
+if (( IMG_BYTES >= KERNEL_MAX )); then
+    echo "ERROR: image size $IMG_BYTES is not below $KERNEL_MAX bytes; it would run into the PDDB." >&2
+    exit 1
+fi
+IMG_SHA="$(sha256sum "$XOUS_IMG" | cut -d' ' -f1)"
+if [[ "$IMG_SHA" != "$EXPECT_SHA256" ]]; then
+    echo "ERROR: hash mismatch: $XOUS_IMG is $IMG_SHA, not EXPECT_SHA256." >&2
     exit 1
 fi
 
@@ -59,6 +75,11 @@ echo "    OK — none"
 
 echo "==> scp'ing xous.img to $PI_HOST:$PI_FLASH_DIR/"
 scp "$XOUS_IMG" "$PI_HOST:$PI_FLASH_DIR/xous.img"
+PI_SHA="$(ssh "$PI_HOST" "sha256sum $PI_FLASH_DIR/xous.img" | cut -d' ' -f1)" || true
+if [[ "$PI_SHA" != "$EXPECT_SHA256" ]]; then
+    echo "ERROR: hash mismatch: the Pi's copy is '${PI_SHA}', not EXPECT_SHA256. Nothing was flashed." >&2
+    exit 1
+fi
 
 echo "==> Launching detached kernel-only flash (-k --bounce)"
 echo "    session:   $SESSION"
