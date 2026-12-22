@@ -641,6 +641,7 @@ def main() -> int:
     cfg = state.cfg
     os.environ["DISPLAY"] = cfg.display
     atexit.register(cleanup_factory(state))
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     if run(["xdotool", "search", "--name", "Precursor"]).stdout.strip():
         die(1, "a window named Precursor is already open; the test's keys could go there. "
                "Close it first.")
