@@ -22,6 +22,13 @@ fn muffled(target: &str) -> bool {
     MUFFLED.iter().any(|c| target == *c || target.strip_prefix(*c).is_some_and(|rest| rest.starts_with("::")))
 }
 
+fn redacted(text: &str) -> String {
+    if cfg!(feature = "link-uri-uart") && text.contains("sgnl://linkdevice") {
+        return text.to_string();
+    }
+    presage_store_pddb::log_text(text)
+}
+
 #[cfg(target_os = "xous")]
 struct ArgsWriter<'a> {
     buf: &'a mut [u8],
@@ -77,7 +84,9 @@ impl log::Log for FilteredLogger {
 
         let mut writer = ArgsWriter { buf: &mut log_record.args, len: 0 };
         write!(writer, "{}", record.args()).ok();
-        log_record.args_length = writer.len as u32;
+        let written = writer.len;
+        let text = redacted(&String::from_utf8_lossy(&log_record.args[..written]));
+        log_record.args_length = copy_bounded(&mut log_record.args, text.as_bytes());
 
         let buf = unsafe {
             xous::MemoryRange::new(
@@ -107,7 +116,22 @@ pub fn init() -> Result<(), ()> {
 
 #[cfg(test)]
 mod tests {
-    use super::muffled;
+    use super::{muffled, redacted};
+
+    #[test]
+    fn shortens_an_identifier_inside_an_error_text() {
+        assert_eq!(
+            redacted("attempt 1 Err: Untrusted identity key with 84e2d5a0-1b2c-4d3e-9f00-aabbccddeeff.1"),
+            "attempt 1 Err: Untrusted identity key with ..eeff.1"
+        );
+    }
+
+    #[cfg(feature = "link-uri-uart")]
+    #[test]
+    fn leaves_the_link_uri_whole_for_automated_linking() {
+        let line = format!("link URL = sgnl://linkdevice?{}", "uuid=84e2d5a0-1b2c-4d3e-9f00-aabbccddeeff");
+        assert_eq!(redacted(&line), line);
+    }
 
     #[test]
     fn muffles_upstream_crates() {
