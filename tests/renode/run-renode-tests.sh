@@ -12,6 +12,7 @@ renode_bin="${RENODE:-renode-test}"
 
 export RENODE_CI_MODE="${RENODE_CI_MODE:-YES}"
 export XOUS_CORE_DIR="$xous_core_dir"
+export XOUS_EXTRA_LOCALES="${XOUS_EXTRA_LOCALES:-$repo_root/locales}"
 
 canonical_features="pddb-real,precursor"
 
@@ -49,6 +50,7 @@ environment:
   SIGCHAT_FEATURES    override the feature map (single robot only)
   SKIP_BUNDLE=1       boot the existing xous.img without rebuilding
   GIT_DESCRIBE, GIT_REV  version strings passed to the image build
+  XOUS_EXTRA_LOCALES  translation directories (default: locales/ of this repo)
 EOF
 }
 
