@@ -51,7 +51,7 @@ fn worker_main(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>)
                     let info = crate::cmd::AccountInfoData::from_manager(&manager);
                     log::info!(
                         "worker: load_registered OK — device={} aci={} phone={}",
-                        info.device_name,
+                        presage_store_pddb::log_private(&info.device_name),
                         presage_store_pddb::log_id(&info.aci),
                         presage_store_pddb::log_id(&info.phone)
                     );
@@ -350,7 +350,7 @@ async fn handle_link_device(
     use futures::channel::oneshot;
     use futures::future;
 
-    log::info!("worker/link: begin (device_name={:?})", device_name);
+    log::info!("worker/link: begin (device_name={})", presage_store_pddb::log_private(&device_name));
 
     let (url_tx, url_rx) = oneshot::channel::<url::Url>();
     let event_tx_for_url = event_tx.clone();
@@ -723,7 +723,7 @@ async fn manager_task(
                             name_str.chars().count(),
                             given_len,
                             family_len,
-                            presage_store_pddb::log_id(&name_str),
+                            presage_store_pddb::log_private(&name_str),
                         );
                         if name_str.is_empty() {
                             fetched_or_failed.remove(&aci_uuid);

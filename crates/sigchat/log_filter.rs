@@ -118,6 +118,7 @@ pub fn init() -> Result<(), ()> {
 mod tests {
     use super::{muffled, redacted};
 
+    #[cfg(not(feature = "verbose-pii"))]
     #[test]
     fn shortens_an_identifier_inside_an_error_text() {
         assert_eq!(

@@ -478,12 +478,18 @@ fn row_for(m: &ThreadMessage, store: &MessageStore, offset_ms: Option<i64>) -> T
 }
 
 fn log_thread_render(uuid: Uuid, ts: u64, header: Option<&str>, text: &str, footer: Option<&str>) {
+    let dir = match (header, footer) {
+        (Some(_), _) => "in",
+        (None, Some(_)) => "out",
+        (None, None) => "-",
+    };
     log::info!(
-        "sigchat/render: thread uuid={} ts={} header=\"{}\" text=\"{}\" footer=\"{}\"",
+        "sigchat/render: thread uuid={} ts={} dir={} header={} text={} footer=\"{}\"",
         presage_store_pddb::log_id(&uuid.to_string()),
         ts,
-        presage_store_pddb::log_text(header.unwrap_or("")).replace('\u{a0}', " ").replace('\n', "\\n"),
-        text.replace('\u{a0}', " ").replace('\n', "\\n"),
+        dir,
+        presage_store_pddb::log_private(header.unwrap_or("")),
+        presage_store_pddb::log_private(text),
         footer.unwrap_or("").replace('\u{a0}', " ").replace('\n', "\\n"),
     );
 }
@@ -815,9 +821,12 @@ fn show_overview(app: &mut AppStub, sigchat: &SigChat) {
     }
     for d in app.store.dialogues() {
         log::info!(
-            "sigchat/render: overview uuid={} line2=\"{}\"",
+            "sigchat/render: overview uuid={} ts={} state={:?} unread={} snippet={}",
             presage_store_pddb::log_id(&d.uuid.to_string()),
-            overview_line2(d).replace('\u{a0}', " "),
+            d.last_msg_ts,
+            if d.last_msg_outgoing { status_label(d.last_msg_status) } else { "received" },
+            d.unread_count,
+            presage_store_pddb::log_private(&d.last_msg_snippet),
         );
     }
     for (uuid, p) in app.reqs.pending_threads() {
@@ -1291,12 +1300,11 @@ fn flush_holds(app: &mut AppStub, sigchat: &SigChat, cause: FlushCause) {
     for _ in 0..n {
         let h = app.held.pop_front().expect("releasable prefix within queue");
         log::info!(
-            "sigchat/hold: released aci={} ts={} cause={} held_ms={} label=\"{}\"",
+            "sigchat/hold: released aci={} ts={} cause={} held_ms={}",
             presage_store_pddb::log_id(&h.aci.to_string()),
             h.m.timestamp,
             release_cause_label(cause, &h, now_ms),
             now_ms.saturating_sub(h.arrived_ms),
-            presage_store_pddb::log_text(&h.m.author_label),
         );
         deliver_message(app, sigchat, h.m);
     }
@@ -1847,7 +1855,7 @@ fn handle_worker_event(
         Event::LinkComplete { device_name, aci, phone } => {
             log::info!(
                 "sigchat/gam_app: LinkComplete device={} aci={} phone={}",
-                device_name,
+                presage_store_pddb::log_private(&device_name),
                 presage_store_pddb::log_id(&aci),
                 presage_store_pddb::log_id(&phone)
             );
@@ -1902,11 +1910,12 @@ fn handle_worker_event(
             let author_label =
                 sender_name.clone().or_else(|| sender_phone.clone()).unwrap_or_else(|| sender.clone());
             log::info!(
-                "sigchat/gam_app: {} message, peer {} ({} bytes) group={}",
+                "sigchat/gam_app: {} message, peer {} ({} bytes) group={} ts={}",
                 if outgoing { "sync-sent" } else { "inbound" },
-                presage_store_pddb::log_id(&author_label),
+                presage_store_pddb::log_id(&sender),
                 body.len(),
                 group_master_key.is_some(),
+                timestamp,
             );
             let sender_uuid = Uuid::parse_str(&sender).unwrap_or_else(|_| {
                 log::warn!(
@@ -2034,7 +2043,7 @@ fn handle_worker_event(
             app.account_query_pending = false;
             log::info!(
                 "sigchat/gam_app: AccountInfo OK device={} aci={} phone={}",
-                info.device_name,
+                presage_store_pddb::log_private(&info.device_name),
                 presage_store_pddb::log_id(&info.aci),
                 presage_store_pddb::log_id(&info.phone),
             );

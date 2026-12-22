@@ -36,6 +36,12 @@ pub fn log_text(s: &str) -> String { s.to_string() }
 #[cfg(not(feature = "verbose-pii"))]
 pub fn log_text(s: &str) -> String { redact_text(s) }
 
+#[cfg(feature = "verbose-pii")]
+pub fn log_private(s: &str) -> String { format!("\"{}\"", s.replace('\u{a0}', " ").replace('\n', "\\n")) }
+
+#[cfg(not(feature = "verbose-pii"))]
+pub fn log_private(s: &str) -> String { format!("<{} bytes>", s.len()) }
+
 fn id_len(b: &[u8]) -> usize {
     let hyphenated = b
         .iter()
@@ -133,5 +139,18 @@ mod tests {
     #[test]
     fn log_id_redacts_by_default() {
         assert_eq!(log_id("+15551234567"), "..4567");
+    }
+
+    #[cfg(not(feature = "verbose-pii"))]
+    #[test]
+    fn log_private_gives_only_the_length_by_default() {
+        assert_eq!(log_private("see you\nat café"), "<16 bytes>");
+        assert_eq!(log_private(""), "<0 bytes>");
+    }
+
+    #[cfg(feature = "verbose-pii")]
+    #[test]
+    fn log_private_gives_the_text_on_one_line_when_asked() {
+        assert_eq!(log_private("see\u{a0}you\nat café"), "\"see you\\nat café\"");
     }
 }

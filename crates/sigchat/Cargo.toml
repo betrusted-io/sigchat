@@ -39,6 +39,8 @@ pddb-real = ["presage-store-pddb/pddb-backend"]
 
 link-uri-uart = ["xous-signal-worker/link-uri-uart"]
 
+verbose-pii = ["xous-signal-worker/verbose-pii"]
+
 verbose-upstream-logs = []
 
 [dependencies]
