@@ -361,6 +361,9 @@ bash tests/renode/run-renode-tests.sh          # sigchat-smoke only
 bash tests/renode/run-renode-tests.sh --all    # every robot, summary table
 ```
 
+`.github/workflows/renode-ci.yml` runs `sigchat-smoke` only, weekly and
+on demand. It had not yet run on a GitHub runner when this was written.
+
 For each robot the wrapper builds the rv32 `sigchat` with that robot's
 feature set, re-bundles `xous.img` into `$XOUS_CORE_DIR` only when the
 (features, image features, ELF) triple changed, and runs `renode-test`
@@ -662,6 +665,13 @@ hosted`, with the extra apps.rs constants above) and is registered in
 add `sigchat:$HOME/code/sigchat/target/release/sigchat` to a `cargo xtask
 run` and remember the apps.rs rule: an image that lists an app it does
 not contain waits forever for that app to register.
+
+## Checks
+
+`tests/ci/run.sh` without arguments lists its tiers; `ci.yml` runs all
+but the hardware one. The `deny` tier checks advisories, bans and
+sources, not licences. It fetches the advisory database;
+`SIGCHAT_DENY_OFFLINE=1` makes it use the cached one.
 
 ## Troubleshooting
 
