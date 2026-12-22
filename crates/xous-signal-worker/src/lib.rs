@@ -51,7 +51,9 @@ fn worker_main(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>)
                     let info = crate::cmd::AccountInfoData::from_manager(&manager);
                     log::info!(
                         "worker: load_registered OK — device={} aci={} phone={}",
-                        info.device_name, info.aci, info.phone
+                        info.device_name,
+                        presage_store_pddb::log_id(&info.aci),
+                        presage_store_pddb::log_id(&info.phone)
                     );
                     cached_account_info = Some(info.clone());
                     let _ = event_tx
@@ -307,7 +309,7 @@ fn worker_main(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>)
                     }
                 }
                 Ok(Cmd::ResolveUsername(input)) => {
-                    log::info!("worker: Cmd::ResolveUsername({:?})", input);
+                    log::info!("worker: Cmd::ResolveUsername({:?})", presage_store_pddb::log_id(&input));
                     let Some(ops) = manager_ops.as_ref() else {
                         let _ = event_tx
                             .send(Event::UsernameResolveResult(Err(
@@ -674,7 +676,11 @@ async fn manager_task(
                 let cache_state = match store.forget_profile(aci_uuid, key) {
                     Ok(()) => "purged",
                     Err(e) => {
-                        log::warn!("worker/profile: cache purge failed for {}: {}", aci_uuid, e);
+                        log::warn!(
+                            "worker/profile: cache purge failed for {}: {}",
+                            presage_store_pddb::log_id(&aci_uuid.to_string()),
+                            e
+                        );
                         "purge-failed"
                     }
                 };
@@ -685,7 +691,7 @@ async fn manager_task(
                 };
                 log::info!(
                     "worker/profile: fetch start aci={} cache={} key_src=message key_matches_stored={}",
-                    aci_uuid,
+                    presage_store_pddb::log_id(&aci_uuid.to_string()),
                     cache_state,
                     key_matches_stored,
                 );
@@ -713,7 +719,7 @@ async fn manager_task(
                         log::info!(
                             "worker/profile: fetch done aci={} source=network name_len={} given_len={} \
                              family_len={} name={}",
-                            aci_uuid,
+                            presage_store_pddb::log_id(&aci_uuid.to_string()),
                             name_str.chars().count(),
                             given_len,
                             family_len,
@@ -725,12 +731,16 @@ async fn manager_task(
                         }
                         let ok =
                             event_tx.send(Event::ContactResolved { aci_uuid, name: name_str }).await.is_ok();
-                        log::info!("worker/profile: ContactResolved sent aci={} ok={}", aci_uuid, ok);
+                        log::info!(
+                            "worker/profile: ContactResolved sent aci={} ok={}",
+                            presage_store_pddb::log_id(&aci_uuid.to_string()),
+                            ok
+                        );
                     }
                     Err(e) => {
                         log::info!(
                             "worker/profile: {} fetch failed (will not retry this run): {}",
-                            aci_uuid,
+                            presage_store_pddb::log_id(&aci_uuid.to_string()),
                             e
                         );
                     }
@@ -1035,15 +1045,19 @@ async fn handle_resolve_username(
     let result = match manager.lookup_username(&input).await {
         Ok(Some(aci)) => {
             let uuid: presage::libsignal_service::prelude::Uuid = aci.into();
-            log::info!("worker/username: {:?} → {}", input, uuid);
+            log::info!(
+                "worker/username: {:?} → {}",
+                presage_store_pddb::log_id(&input),
+                presage_store_pddb::log_id(&uuid.to_string())
+            );
             Ok(Some(uuid))
         }
         Ok(None) => {
-            log::info!("worker/username: {:?} not found", input);
+            log::info!("worker/username: {:?} not found", presage_store_pddb::log_id(&input));
             Ok(None)
         }
         Err(e) => {
-            log::warn!("worker/username: {:?} err: {}", input, e);
+            log::warn!("worker/username: {:?} err: {}", presage_store_pddb::log_id(&input), e);
             Err(format!("{}", e))
         }
     };
@@ -1075,13 +1089,13 @@ async fn handle_send(
     log::info!("perf/send: handle_send entry ts={} body_len={}", timestamp, send.body.len());
     log::info!(
         "worker/send: handle_send entered; recipient_raw={:?} body_len={} ts={}",
-        send.recipient,
+        presage_store_pddb::log_id(&send.recipient),
         send.body.len(),
         timestamp,
     );
 
     let recipient = if let Ok(uuid) = Uuid::parse_str(send.recipient.trim()) {
-        log::info!("worker/send: recipient parsed as UUID={}", uuid);
+        log::info!("worker/send: recipient parsed as UUID={}", presage_store_pddb::log_id(&uuid.to_string()));
         ServiceId::Aci(Aci::from_uuid_bytes(uuid.into_bytes()))
     } else if send.recipient.trim().starts_with('+') {
         log::info!("worker/send: recipient is e164; consulting contacts");
@@ -1120,10 +1134,10 @@ async fn handle_send(
                 .await;
             return;
         };
-        log::info!("worker/send: e164 resolved -> uuid={}", uuid);
+        log::info!("worker/send: e164 resolved -> uuid={}", presage_store_pddb::log_id(&uuid.to_string()));
         ServiceId::Aci(Aci::from_uuid_bytes(uuid.into_bytes()))
     } else {
-        log::warn!("worker/send: recipient parse failed: {:?}", send.recipient);
+        log::warn!("worker/send: recipient parse failed: {:?}", presage_store_pddb::log_id(&send.recipient));
         let _ = event_tx
             .send(Event::SendError {
                 reason: format!("recipient must be ACI UUID or +e164 phone number; got {:?}", send.recipient),

@@ -159,7 +159,7 @@ impl ContentsStore for PddbStore {
             Some(_) => {
                 tracing::info!(
                     "store/profile: cached profile for {} has no name; treating as a cache miss",
-                    uuid,
+                    crate::redact::log_id(&uuid.to_string()),
                 );
                 Ok(None)
             }
