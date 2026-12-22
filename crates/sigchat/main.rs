@@ -2965,6 +2965,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn compose_status_text_thread_says_conversation_with_the_peer() {
         assert_eq!(
             compose_status_text("sigchat", Some("Alice"), None, "", 0),
