@@ -10,6 +10,15 @@ use num_traits::ToPrimitive;
 
 const MUFFLED: &[&str] = &["presage", "libsignal", "libsignal_service", "libsignal_protocol", "zkgroup"];
 
+// Lines of xous-core's chat library that hold typed keys or the text of a post.
+const CHAT_TEXT: &[&str] = &[
+    "got Chat UI RawKey",
+    "Forwarding msg to Chat App",
+    "Expected post at index",
+    "Height mismatch of drawn versus pre-computed text",
+    "No bounds computed for",
+];
+
 #[cfg(target_os = "xous")]
 static CONN: AtomicU32 = AtomicU32::new(0);
 #[cfg(target_os = "xous")]
@@ -22,7 +31,12 @@ fn muffled(target: &str) -> bool {
     MUFFLED.iter().any(|c| target == *c || target.strip_prefix(*c).is_some_and(|rest| rest.starts_with("::")))
 }
 
-fn redacted(text: &str) -> String {
+fn redacted(target: &str, text: &str) -> String {
+    if !cfg!(feature = "verbose-pii") && (target == "chat" || target.starts_with("chat::")) {
+        if let Some(start) = CHAT_TEXT.iter().find(|s| text.starts_with(**s)) {
+            return format!("{} <withheld>", start);
+        }
+    }
     if cfg!(feature = "link-uri-uart") && text.contains("sgnl://linkdevice") {
         return text.to_string();
     }
@@ -85,7 +99,7 @@ impl log::Log for FilteredLogger {
         let mut writer = ArgsWriter { buf: &mut log_record.args, len: 0 };
         write!(writer, "{}", record.args()).ok();
         let written = writer.len;
-        let text = redacted(&String::from_utf8_lossy(&log_record.args[..written]));
+        let text = redacted(record.target(), &String::from_utf8_lossy(&log_record.args[..written]));
         log_record.args_length = copy_bounded(&mut log_record.args, text.as_bytes());
 
         let buf = unsafe {
@@ -116,22 +130,58 @@ pub fn init() -> Result<(), ()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{muffled, redacted};
+    use super::{CHAT_TEXT, muffled, redacted};
 
     #[cfg(not(feature = "verbose-pii"))]
     #[test]
     fn shortens_an_identifier_inside_an_error_text() {
         assert_eq!(
-            redacted("attempt 1 Err: Untrusted identity key with 84e2d5a0-1b2c-4d3e-9f00-aabbccddeeff.1"),
+            redacted(
+                "xous_signal_worker",
+                "attempt 1 Err: Untrusted identity key with 84e2d5a0-1b2c-4d3e-9f00-aabbccddeeff.1"
+            ),
             "attempt 1 Err: Untrusted identity key with ..eeff.1"
         );
+    }
+
+    #[cfg(not(feature = "verbose-pii"))]
+    #[test]
+    fn withholds_typed_keys_and_post_text_of_the_chat_library() {
+        assert_eq!(redacted("chat", "got Chat UI RawKey :104:0:0:0:"), "got Chat UI RawKey <withheld>");
+        assert_eq!(
+            redacted(
+                "chat",
+                "Forwarding msg to Chat App: Envelope { body: Scalar(ScalarMessage { arg1: 104 }) }"
+            ),
+            "Forwarding msg to Chat App <withheld>"
+        );
+        assert_eq!(
+            redacted(
+                "chat::ui",
+                "Height mismatch of drawn versus pre-computed text (expected 9, got 8) for hi"
+            ),
+            "Height mismatch of drawn versus pre-computed text <withheld>"
+        );
+        assert_eq!(redacted("chat::ui", "Event Focus"), "Event Focus");
+        assert_eq!(redacted("chatter", "No bounds computed for hi"), "No bounds computed for hi");
+    }
+
+    #[test]
+    fn the_chat_library_still_uses_the_withheld_words() {
+        let source = concat!(
+            include_str!("../../../xous-core/libs/chat/src/lib.rs"),
+            include_str!("../../../xous-core/libs/chat/src/ui.rs")
+        );
+        for start in CHAT_TEXT {
+            assert!(source.contains(&format!("\"{}", start)), "{:?} is gone", start);
+        }
     }
 
     #[cfg(feature = "link-uri-uart")]
     #[test]
     fn leaves_the_link_uri_whole_for_automated_linking() {
         let line = format!("link URL = sgnl://linkdevice?{}", "uuid=84e2d5a0-1b2c-4d3e-9f00-aabbccddeeff");
-        assert_eq!(redacted(&line), line);
+        assert_eq!(redacted("sigchat", &line), line);
     }
 
     #[test]
