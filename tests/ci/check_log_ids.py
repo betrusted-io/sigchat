@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fail when a log call at info level or above prints an account id,
-a phone number, a username or a URL without log_id or log_text.
+a phone number, a username or a URL without log_id or log_text, or
+message text, a display name or a device name without log_private.
 
 It goes by the names of the arguments, so a value under another name,
 or inside a struct printed with {:?}, is not seen.
@@ -10,6 +11,8 @@ import subprocess
 import sys
 
 NAMES = r"\b(?:\w+_)?(?:aci|pni|uuid|phone|e164|recipient|sender|username|author_label)\b|\b(?:\w*url|input)\b"
+PRIVATE = r"\b(?:(?:\w+_)?(?:body|snippet|line2|label|title|header|name)|text|name_str)\b"
+LABELS = "status_label|release_cause_label"
 CALL = re.compile(r"\b(?:(?:log|tracing)::)?(?:info|warn|error)!\s*\(")
 STRING = re.compile(r'"(?:\\.|[^"\\])*"', re.S)
 EXEMPT = re.compile(r'#\[cfg\(feature = "link-uri-uart"\)\]\s*$')
@@ -36,9 +39,12 @@ def drop_calls(args, names):
 
 def exposed(args):
     captured = " ".join(re.findall(r"\{(\w+)[:}]", " ".join(STRING.findall(args))))
-    rest = drop_calls(args, "log_id|log_text|pending")
-    rest = re.sub(r"[\w.&]+(?:\(\))?\.(?:len|is_some|is_none)\(\)", "", STRING.sub("", rest))
-    return re.findall(NAMES, rest + " " + captured)
+    args = re.sub(r"\bmatch &?[\w.]+ \{", "{", STRING.sub("", args))
+    args = re.sub(r"[\w.&]+(?:\(\))?\.(?:len|is_some|is_none|chars\(\)\.count)\(\)", "", args)
+    args = re.sub(r"\baddress\.name\(\)", "address_uuid", args)
+    ids = drop_calls(args, "log_id|log_text|log_private|pending")
+    private = drop_calls(args, "log_private|" + LABELS)
+    return re.findall(NAMES, ids + " " + captured) + re.findall(PRIVATE, private + " " + captured)
 
 
 def main():
@@ -60,7 +66,7 @@ def main():
     if calls == 0:
         print("no log calls found; the check itself is broken")
         return 2
-    print(f"{calls} log calls checked, {bad} with an identifier in full")
+    print(f"{calls} log calls checked, {bad} with something private in full")
     return 1 if bad else 0
 
 

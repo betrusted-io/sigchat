@@ -6,7 +6,7 @@ usage() {
 usage: tests/ci/run.sh <tier>...
 
   t0            cargo metadata, rustfmt, trailing whitespace, shell syntax,
-                account ids in log calls
+                account ids and message text in log calls
   t1            hosted check and the unit tests of every crate
   t3            rv32 release build of the sigchat binary
   deny          cargo deny check of advisories, bans and sources
