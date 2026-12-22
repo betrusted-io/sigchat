@@ -25,7 +25,7 @@ pub use error::Error;
 pub use protocol::{IdentityType, PddbProtocolStore};
 #[cfg(feature = "pddb-backend")]
 pub use put_truncate_smoke::{SmokeResult, smoke_put_truncates};
-pub use redact::{log_id, redact_id};
+pub use redact::{log_id, log_text, redact_id, redact_text};
 
 pub trait KvBackend: Send + Sync + fmt::Debug {
     fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, Error>;

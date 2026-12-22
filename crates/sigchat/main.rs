@@ -482,7 +482,7 @@ fn log_thread_render(uuid: Uuid, ts: u64, header: Option<&str>, text: &str, foot
         "sigchat/render: thread uuid={} ts={} header=\"{}\" text=\"{}\" footer=\"{}\"",
         presage_store_pddb::log_id(&uuid.to_string()),
         ts,
-        header.unwrap_or("").replace('\u{a0}', " ").replace('\n', "\\n"),
+        presage_store_pddb::log_text(header.unwrap_or("")).replace('\u{a0}', " ").replace('\n', "\\n"),
         text.replace('\u{a0}', " ").replace('\n', "\\n"),
         footer.unwrap_or("").replace('\u{a0}', " ").replace('\n', "\\n"),
     );
@@ -1296,7 +1296,7 @@ fn flush_holds(app: &mut AppStub, sigchat: &SigChat, cause: FlushCause) {
             h.m.timestamp,
             release_cause_label(cause, &h, now_ms),
             now_ms.saturating_sub(h.arrived_ms),
-            h.m.author_label,
+            presage_store_pddb::log_text(&h.m.author_label),
         );
         deliver_message(app, sigchat, h.m);
     }
@@ -1909,7 +1909,10 @@ fn handle_worker_event(
                 group_master_key.is_some(),
             );
             let sender_uuid = Uuid::parse_str(&sender).unwrap_or_else(|_| {
-                log::warn!("sigchat/gam_app: sender {:?} doesn't parse as UUID; using nil", sender);
+                log::warn!(
+                    "sigchat/gam_app: sender {:?} doesn't parse as UUID; using nil",
+                    presage_store_pddb::log_id(&sender)
+                );
                 Uuid::nil()
             });
             let (uuid, group) = match &group_master_key {
@@ -2016,7 +2019,7 @@ fn handle_worker_event(
                 }
                 log::warn!(
                     "sigchat/gam_app: SendError reason={} ts={:?} with no matching row",
-                    reason,
+                    presage_store_pddb::log_text(&reason),
                     timestamp
                 );
             }
@@ -2095,7 +2098,7 @@ fn handle_worker_event(
             }
             log::info!(
                 "sigchat/gam_app: ContactResolved {} rows_updated={} reqs_updated={} surface={} reposted={}",
-                aci_uuid,
+                presage_store_pddb::log_id(&aci_uuid.to_string()),
                 rows_updated,
                 reqs_updated,
                 surface,
@@ -2141,7 +2144,10 @@ fn handle_worker_event(
             app.render(sigchat);
         }
         Event::UsernameResolveResult(result) => {
-            log::info!("sigchat/gam_app: UsernameResolveResult: {:?}", result);
+            log::info!(
+                "sigchat/gam_app: UsernameResolveResult: {}",
+                presage_store_pddb::log_text(&format!("{result:?}"))
+            );
             handle_username_resolve_result(app, result, sigchat);
         }
         Event::Pong | Event::Whoami(_) => {}

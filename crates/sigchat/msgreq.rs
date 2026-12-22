@@ -123,7 +123,10 @@ impl RequestStore {
             let uuid = match Uuid::parse_str(&k) {
                 Ok(u) => u,
                 Err(_) => {
-                    log::warn!("sigchat/msgreq: request_state key {:?} is not a uuid; ignored", k);
+                    log::warn!(
+                        "sigchat/msgreq: request_state key {:?} is not a uuid; ignored",
+                        presage_store_pddb::log_id(&k)
+                    );
                     continue;
                 }
             };
