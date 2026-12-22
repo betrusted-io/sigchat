@@ -120,34 +120,6 @@ jobs:
         working-directory: sigchat
         run: tests/ci/run.sh t0
 
-  trailing-whitespace:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out sigchat
-        uses: actions/checkout@v4
-        with:
-          path: sigchat
-
-      - name: Clone the pinned xous-core sibling (BUILDING.md §1)
-        run: |
-          git clone --depth 1 -b sigchat-integration https://github.com/tunnell/xous-core.git
-
-      - name: Install the pinned toolchain
-        run: rustup toolchain install "$SIGCHAT_TOOLCHAIN" --profile minimal
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: sigchat
-
-      - name: Install nightly rustfmt
-        run: |
-          rustup toolchain install nightly --profile minimal
-          rustup component add rustfmt --toolchain nightly
-
-      - name: Metadata, rustfmt, whitespace and shell syntax (t0)
-        working-directory: sigchat
-        run: tests/ci/run.sh t0
-
   supply-chain:
     runs-on: ubuntu-latest
     steps:
