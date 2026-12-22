@@ -318,7 +318,9 @@ This script:
      scp's xous.img to the Pi and checks the hash of that copy
   2. Launches `python3 usb_update.py -k xous.img --bounce` on the Pi
      inside a detached screen session, output to $FLASH_LOG, with an
-     `echo FLASH_RC=$?` sentinel appended when the flash exits
+     `echo FLASH_RC=$?` sentinel appended when the flash exits. The
+     session takes $PI_FLASH_DIR/flash.lock and checks the hash once
+     more; if either fails nothing is flashed and there is no sentinel
   3. Polls session liveness + log tail every $POLL_INTERVAL seconds
   4. Recovers the exit status from the FLASH_RC sentinel
 
@@ -341,7 +343,7 @@ Env vars (defaults shown):
   PI_FLASH_DIR=~/xous-flash
   XOUS_CORE_DIR=../xous-core
   XOUS_TARGET=riscv32imac-unknown-xous-elf
-  FLASH_LOG=$PI_FLASH_DIR/flash-$(date +%s).log   (on the Pi; /tmp is
+  FLASH_LOG=$PI_FLASH_DIR/flash-<time>_<pid>.log   (on the Pi; /tmp is
                     tmpfs on Raspberry Pi OS, logs there die on reboot)
   FLASH_TIMEOUT=2700   seconds to poll before giving up (flash keeps
                        running on the Pi regardless)

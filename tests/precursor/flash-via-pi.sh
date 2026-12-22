@@ -5,7 +5,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 XOUS_CORE_DIR="${XOUS_CORE_DIR:-$REPO_ROOT/../xous-core}"
 XOUS_TARGET="${XOUS_TARGET:-riscv32imac-unknown-xous-elf}"
 PI_FLASH_DIR="${PI_FLASH_DIR:-~/xous-flash}"
-STAMP="$(date +%s)"
+STAMP="$(date +%s)_$$"
 FLASH_LOG="${FLASH_LOG:-$PI_FLASH_DIR/flash-$STAMP.log}"
 FLASH_TIMEOUT="${FLASH_TIMEOUT:-2700}"
 POLL_INTERVAL="${POLL_INTERVAL:-30}"
@@ -95,7 +95,9 @@ echo "    session:   $SESSION"
 echo "    log on Pi: $FLASH_LOG"
 echo "    expect ~25 min; do not unplug the Precursor"
 echo
-ssh "$PI_HOST" "screen -dmS $SESSION bash -c 'cd $PI_FLASH_DIR && nohup python3 usb_update.py -k xous.img --bounce > $FLASH_LOG 2>&1; echo FLASH_RC=\$? >> $FLASH_LOG'"
+CHECK="echo $EXPECT_SHA256 \\*xous.img | sha256sum -c > $FLASH_LOG 2>&1"
+FLASH="nohup python3 usb_update.py -k xous.img --bounce > $FLASH_LOG 2>&1; echo FLASH_RC=\$? >> $FLASH_LOG"
+ssh "$PI_HOST" ": > $FLASH_LOG && screen -dmS $SESSION flock -n $PI_FLASH_DIR/flash.lock bash -c 'cd $PI_FLASH_DIR && $CHECK && { $FLASH; }'"
 
 if ! ssh "$PI_HOST" "screen -ls | grep -q '\.$SESSION'"; then
     if ! ssh "$PI_HOST" "grep -aq 'FLASH_RC=' $FLASH_LOG 2>/dev/null"; then
