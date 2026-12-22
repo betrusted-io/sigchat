@@ -46,10 +46,11 @@ The jobs call tests/ci/run.sh: rustfmt and trailing-whitespace both
 run t0 (both job names are kept, so the two jobs are the same),
 hosted-tests runs t1, rv32-build t3, and supply-chain installs
 cargo-deny and runs the deny tier. SIGCHAT_TOOLCHAIN in the workflow
-env is the one toolchain pin. cargo xtask install-toolkit needs a
-betrusted-io/rust release for that exact rustc; 1.98.1 has one
-(1.98.1.1) and is the version the rv32 build was checked with. Move
-the pin only to a version that has such a release.
+env is the one toolchain pin; renode-ci.yml repeats it. cargo xtask
+install-toolkit needs a betrusted-io/rust release for that exact
+rustc; 1.98.1 has one (1.98.1.1) and is the version the rv32 build
+was checked with. Move the pin only to a version that has such a
+release.
 ```
 
 ## .github/workflows/renode-ci.yml
@@ -59,9 +60,13 @@ Renode CI for sigchat: boots the CANONICAL image (sigchat ELF features
 pddb-real,precursor) under the CI-grade tests/renode/sigchat-ci.resc machine
 (headless SoC + EC pair, per-run 0xFF flash scratch file) and runs the
 smoke robot. Mirrors the proven two-job pattern of
-tunnell/xous-core's .github/workflows/pddb-renode-ci.yml: toolchain
-resolution against the latest betrusted-io/rust release, artifact handoff
-from a build job to an emulation job, and a PINNED portable Renode.
+tunnell/xous-core's .github/workflows/pddb-renode-ci.yml: artifact
+handoff from a build job to an emulation job and a PINNED portable
+Renode. The toolchain is the SIGCHAT_TOOLCHAIN pin of ci.yml, not the
+latest betrusted-io/rust release: from cargo 1.100 a build script's
+OUT_DIR sits one directory deeper, utralib writes SVD_PATH there, and
+xtask app-image-xip stops with NotFound because it reads
+target/<triple>/release/build/SVD_PATH.
 
 v1 scope: only sigchat-smoke, the robot that boots the canonical image.
 sigchat-pddb-unlock needs its own image bundle (image feature
@@ -513,6 +518,10 @@ a CI job shows why it failed. The exit status is non-zero on any FAIL.
 The whitespace step of t0 checks every tracked *.rs, *.toml, *.md,
 *.sh, *.py, *.robot, *.resc and *.yml file, so it covers at least what
 the trailing-whitespace job of ci.yml used to grep on its own.
+The shell-syntax step checks a *.sh file whose first line starts with
+#!/bin/sh with `sh -n` (dash on the GitHub runner) and every other
+*.sh file, including the sourced tests/hosted/test_helpers.sh, with
+`bash -n`.
 cargo runs with --locked, so a stale Cargo.lock fails t0. t3 needs the
 toolchain the xous toolkit is unpacked in. The deny tier runs
 `cargo deny check advisories bans sources` with deny.toml; it fetches
