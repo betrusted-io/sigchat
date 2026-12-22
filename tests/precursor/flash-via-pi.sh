@@ -14,7 +14,8 @@ KERNEL_MAX=20967424
 
 refuse_if_held() {
     local sessions held
-    if ! sessions="$(ssh "$PI_HOST" 'screen -ls 2>&1; true')"; then
+    if ! sessions="$(ssh "$PI_HOST" 'screen -ls 2>&1; true')" \
+            || ! grep -qE '^(There (is a|are) screens? on|No Sockets found)' <<<"$sessions"; then
         echo "ERROR: could not list the screen sessions on the Pi." >&2
         exit 1
     fi
