@@ -58,7 +58,7 @@ for tier in "$@"; do
         step t0-metadata cargo metadata --locked --format-version 1
         step t0-rustfmt env RUSTUP_TOOLCHAIN="$fmt_toolchain" cargo fmt --check \
             -p xous-signal-worker -p xous-net-bridge \
-            -p xous-pddb-ipc -p presage-store-pddb
+            -p xous-pddb-ipc -p presage-store-pddb -p sigchat
         step t0-whitespace whitespace
         step t0-shell-syntax shell_syntax
         step t0-log-ids python3 tests/ci/check_log_ids.py
