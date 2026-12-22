@@ -74,6 +74,33 @@ sigchat_verify_linked_device() {
     return 2
 }
 
+sigchat_other_devices() {
+    local out
+    out="$(signal-cli -a "$1" listDevices 2>/dev/null)" || return 1
+    grep -qE '^- Device [0-9]+ \(this device\)' <<<"$out" || return 1
+    sed -nE '/^- Device [0-9]+ \(this device\)/d; s/^- Device ([0-9]+).*/\1/p' <<<"$out"
+}
+
+sigchat_remove_added_device() {
+    local account="$1" before="$2" after added
+    if ! after="$(sigchat_other_devices "$account")"; then
+        echo "ERROR: could not list the linked devices; the one this test added may remain" >&2
+        return 1
+    fi
+    added="$(grep -vxF -f <(printf '%s\n' "$before") <<<"$after")"
+    if [[ -z "$added" ]]; then
+        return 0
+    fi
+    if [[ ! "$added" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: more than one new linked device, none removed:" $added >&2
+        return 1
+    fi
+    if ! signal-cli -a "$account" removeDevice -d "$added" >/dev/null 2>&1; then
+        echo "ERROR: could not remove linked device $added, which this test added" >&2
+        return 1
+    fi
+}
+
 sigchat_clear_signal_cli_sessions() {
     local sender="$1"
     local target="$2"

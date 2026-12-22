@@ -82,6 +82,7 @@ class State:
     summary: list[StepResult] = field(default_factory=list)
     kernel_proc: subprocess.Popen | None = None
     win_id: int | None = None
+    devices_before: set[int] | None = None
 
 def die(code: int, msg: str) -> "_NoReturn":
     print(f"FAIL: {msg}", file=sys.stderr)
@@ -267,25 +268,25 @@ def signal_cli(account: str, *args: str, log: Path | None = None) -> subprocess.
             append_log(log, cp.stderr)
     return cp
 
-def remove_all_linked_devices(account: str, log: Path) -> int:
-    """Per maintainer: at launch, clear ANY pre-existing linked devices
-    on the sigchat primary so device IDs don't pile up across runs. Returns
-    the number of devices removed."""
+def other_devices(account: str, log: Path) -> set[int] | None:
+    """Ids of the devices linked to account besides signal-cli itself,
+    or None if they could not be listed."""
     cp = signal_cli(account, "listDevices", log=log)
-    if cp.returncode != 0:
-        return -1
-    removed = 0
-    for m in re.finditer(r"^- Device (\d+)(.*)$", cp.stdout, re.M):
-        dev_id, tail = int(m.group(1)), m.group(2)
-        if "(this device)" in tail:
-            continue
-        rc = signal_cli(account, "removeDevice", "-d", str(dev_id), log=log)
-        if rc.returncode == 0:
-            removed += 1
-        else:
-            print(f"  warning: removeDevice -d {dev_id} returned {rc.returncode}",
-                  file=sys.stderr)
-    return removed
+    found = re.findall(r"^- Device (\d+)( \(this device\))?", cp.stdout, re.M)
+    if cp.returncode != 0 or not any(this for _, this in found):
+        return None
+    return {int(dev_id) for dev_id, this in found if not this}
+
+def remove_added_device(account: str, before: set[int], log: Path) -> None:
+    after = other_devices(account, log)
+    if after is None:
+        raise RuntimeError("could not list the linked devices; the one this test added may remain")
+    added = after - before
+    if len(added) > 1:
+        raise RuntimeError(f"more than one new linked device, none removed: {sorted(added)}")
+    for dev_id in added:
+        if signal_cli(account, "removeDevice", "-d", str(dev_id), log=log).returncode != 0:
+            raise RuntimeError(f"could not remove linked device {dev_id}, which this test added")
 
 def clear_peer_session_db(peer_account: str, target_account: str, log: Path) -> None:
     """A fresh sigchat link gets new identity keys; without clearing the
@@ -421,6 +422,10 @@ def phase1_link(state: State) -> int:
     qr_emit_ms = url_match[0]
     link_url = url_match[1].replace("&amp;", "&")
 
+    state.devices_before = other_devices(cfg.sigchat_number, cfg.signal_cli_log)
+    if state.devices_before is None:
+        state.summary.append(StepResult("Phase 1 (link)", "FAIL", "listDevices failed"))
+        return 3
     cp = signal_cli(cfg.sigchat_number, "addDevice", "--uri", link_url, log=cfg.signal_cli_log)
     if cp.returncode != 0:
         state.summary.append(StepResult("Phase 1 (link)", "FAIL", "addDevice rejected"))
@@ -620,18 +625,13 @@ def setup(args) -> State:
 
 def cleanup_factory(state: State):
     def _cleanup():
-        try:
-            removed = remove_all_linked_devices(
-                state.cfg.sigchat_number, state.cfg.signal_cli_log
-            )
-            if removed > 0:
-                print(f"\nAtexit: removed {removed} linked device(s) "
-                      f"from sigchat primary", file=sys.stderr)
-        except Exception as e:
-            print(f"\nAtexit: removeDevice sweep failed (non-fatal): {e}",
-                  file=sys.stderr)
-
         kill_kernel(state.kernel_proc)
+        if state.devices_before is not None:
+            try:
+                remove_added_device(state.cfg.sigchat_number, state.devices_before,
+                                    state.cfg.signal_cli_log)
+            except Exception as e:
+                print(f"\nERROR: {e}", file=sys.stderr)
         for pat in ("test_sigchat_round_trip", "xous-core/target/release/xous-kernel",
                     "target/debug/xtask run"):
             subprocess.run(["pkill", "-KILL", "-f", pat], capture_output=True)
@@ -675,11 +675,12 @@ def main() -> int:
     print(f"    DISPLAY={cfg.display}")
     print(f"    LOG_DIR={cfg.log_dir}")
 
-    print("\n==> removing leftover linked devices on sigchat primary")
-    removed = remove_all_linked_devices(cfg.sigchat_number, cfg.signal_cli_log)
-    if removed < 0:
+    others = other_devices(cfg.sigchat_number, cfg.signal_cli_log)
+    if others is None:
         die(1, "could not list devices on sigchat primary")
-    print(f"    removed {removed} stale device(s)")
+    if others and os.environ.get("ALLOW_OTHER_LINKED_DEVICES") != "1":
+        die(1, f"TEST_SIGCHAT_NUMBER has linked devices this test did not add: {sorted(others)}\n"
+               "      ALLOW_OTHER_LINKED_DEVICES=1 runs anyway and leaves them linked.")
 
     signal_cli(cfg.sigchat_number, "receive", "--timeout", "2", log=cfg.signal_cli_log)
     signal_cli(cfg.peer_number, "receive", "--timeout", "2", log=cfg.signal_cli_log)

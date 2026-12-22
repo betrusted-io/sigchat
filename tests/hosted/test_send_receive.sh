@@ -22,6 +22,7 @@ KERNEL_LOG="$LOG_DIR/xous-kernel.log"
 PCAP="$LOG_DIR/signal.pcap"
 SIGNAL_CLI_LOG="$LOG_DIR/signal-cli.log"
 SUMMARY="$LOG_DIR/summary.txt"
+LINK_ATTEMPTED=0
 
 record_phase() {
     local name="$1" status="$2" detail="$3"
@@ -29,6 +30,7 @@ record_phase() {
 }
 
 cleanup() {
+    local rc=$?
     pkill -f "xous-kernel" 2>/dev/null || true
     pkill -f "cargo xtask run" 2>/dev/null || true
     pkill -x tcpdump 2>/dev/null || true
@@ -37,6 +39,11 @@ cleanup() {
         printf '%s\n' "--- summary ---" "$(cat "$SUMMARY" 2>/dev/null || echo '(empty)')" >&2
     else
         rm -rf "$LOG_DIR"
+    fi
+    if [ "$LINK_ATTEMPTED" -eq 1 ] \
+            && ! sigchat_remove_added_device "$TEST_SIGCHAT_NUMBER" "$DEVICES_BEFORE" \
+            && [ "$rc" -eq 0 ]; then
+        exit 1
     fi
 }
 trap cleanup EXIT
@@ -70,9 +77,14 @@ if ! signal-cli -a "$TEST_PEER_NUMBER" listDevices >/dev/null 2>&1; then
     echo "ERROR: signal-cli not registered on TEST_PEER_NUMBER=$TEST_PEER_NUMBER" >&2
     exit 1
 fi
-if ! signal-cli -a "$TEST_SIGCHAT_NUMBER" listDevices >/dev/null 2>&1; then
+if ! DEVICES_BEFORE="$(sigchat_other_devices "$TEST_SIGCHAT_NUMBER")"; then
     echo "ERROR: signal-cli not registered on TEST_SIGCHAT_NUMBER=$TEST_SIGCHAT_NUMBER" >&2
     echo "       (need signal-cli to play 'primary' so addDevice can approve sigchat's link)" >&2
+    exit 1
+fi
+if [ -n "$DEVICES_BEFORE" ] && [ "${ALLOW_OTHER_LINKED_DEVICES:-0}" != "1" ]; then
+    echo "ERROR: TEST_SIGCHAT_NUMBER has linked devices this test did not add:" $DEVICES_BEFORE >&2
+    echo "       ALLOW_OTHER_LINKED_DEVICES=1 runs anyway and leaves them linked." >&2
     exit 1
 fi
 
@@ -218,6 +230,12 @@ fi
 LINK_URL="${LINK_URL//&amp;/&}"
 
 echo "    approving link via signal-cli addDevice"
+if ! DEVICES_BEFORE="$(sigchat_other_devices "$TEST_SIGCHAT_NUMBER")"; then
+    echo "FAIL: Phase 1: could not list linked devices before addDevice" >&2
+    record_phase "Phase 1 (link)" "FAIL" "listDevices failed"
+    exit 3
+fi
+LINK_ATTEMPTED=1
 if ! signal-cli -a "$TEST_SIGCHAT_NUMBER" addDevice --uri "$LINK_URL" \
         >>"$SIGNAL_CLI_LOG" 2>&1; then
     echo "FAIL: Phase 1 — signal-cli addDevice rejected the URL" >&2
