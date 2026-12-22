@@ -160,6 +160,7 @@ struct AppStub {
     hold_tx: Sender<u64>,
     reqs: RequestStore,
     wipe_quit_pending: bool,
+    link_refused: bool,
 }
 
 impl AppStub {
@@ -195,6 +196,7 @@ impl AppStub {
             hold_tx,
             reqs: RequestStore::new(kv_backend),
             wipe_quit_pending: false,
+            link_refused: false,
         }
     }
 
@@ -251,6 +253,7 @@ impl AppStub {
         self.hold_attempted.clear();
         self.screen = Screen::Menu;
         self.wipe_quit_pending = false;
+        self.link_refused = false;
     }
 
     fn status_base(&self) -> &'static str {
@@ -984,7 +987,7 @@ aci:    {}",
         Some(2) => sigchat.notify(SERVER_ADDRESS_TEXT),
         Some(3) => sigchat.notify(SWITCH_ACCOUNT_TEXT),
         Some(4) => sigchat.notify(STRANGER_DANGER_TEXT),
-        Some(5) => wipe_and_quit(app, sigchat, cmd_tx),
+        Some(5) => wipe_and_quit(app, sigchat, cmd_tx, WIPE_CONFIRM_QUERY),
         _ => {}
     }
 }
@@ -1038,6 +1041,10 @@ fn show_help(sigchat: &SigChat) {
 }
 
 fn start_link(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
+    if app.link_refused {
+        wipe_and_quit(app, sigchat, cmd_tx, RELINK_CONFIRM_QUERY);
+        return;
+    }
     if app.linked {
         sigchat.notify("Already linked.");
         return;
@@ -1056,10 +1063,14 @@ fn start_link(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
     }
 }
 
+const LINK_REFUSED_TEXT: &str = "sigchat: Signal refuses this device.\n\nOn your phone, open Signal > Settings > Linked devices. If this device is still listed, wait: sigchat keeps trying.\n\nIf it is not listed, link again: press F1 and pick 'Link new account'.\n\nNothing stored here has been deleted.";
+
+const RELINK_CONFIRM_QUERY: &str = "Link again?\n\nOnly if your phone no longer lists this device. This deletes the old account, keys, contacts and messages from this device and cannot be undone.\n\nThen restart the device and pick 'Link new account' again.";
+
 const WIPE_CONFIRM_QUERY: &str = "Wipe and quit?\n\nThis permanently deletes your\nlinked account, keys, contacts,\nprofiles and message history\nfrom this device, then closes\nsigchat. This cannot be undone.";
 
-fn wipe_and_quit(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
-    match sigchat.confirm_no_first(WIPE_CONFIRM_QUERY) {
+fn wipe_and_quit(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, query: &str) {
+    match sigchat.confirm_no_first(query) {
         Some(true) => {
             app.screen = Screen::Wiping;
             app.wipe_quit_pending = true;
@@ -1957,6 +1968,11 @@ fn handle_worker_event(
         }
         Event::ReceiveStarted => {
             log::info!("sigchat/gam_app: receive loop established");
+            if app.link_refused {
+                app.link_refused = false;
+                app.set_persistent_status("Signal accepts this device again");
+                app.render(sigchat);
+            }
             if matches!(app.screen, Screen::Boot) {
                 if let Some(ts) = app.boot_servers_ts {
                     boot_update(sigchat, ts, &boot_line("signal status", "connected"));
@@ -2118,12 +2134,10 @@ fn handle_worker_event(
         Event::SignalAuthExpired(reason) => {
             log::warn!("sigchat/gam_app: SignalAuthExpired: {}", reason);
             flush_holds(app, sigchat, FlushCause::Terminal);
-            app.reset_to_unlinked();
-            app.set_persistent_status(format!(
-                "Signal authentication expired:\n{}\n\nPlease re-link.",
-                reason
-            ));
+            app.link_refused = true;
+            app.set_persistent_status("Signal refuses this device");
             app.render(sigchat);
+            sigchat.notify(LINK_REFUSED_TEXT);
         }
         Event::SignalConflictingDevice(reason) => {
             log::warn!("sigchat/gam_app: SignalConflictingDevice: {}", reason);
@@ -3152,6 +3166,8 @@ mod tests {
             ("HELP_TIME_AND_MARKS", HELP_TIME_AND_MARKS),
             ("MSGREQ_INSTRUCTION_BAR", MSGREQ_INSTRUCTION_BAR),
             ("WIPE_CONFIRM_QUERY", WIPE_CONFIRM_QUERY),
+            ("LINK_REFUSED_TEXT", LINK_REFUSED_TEXT),
+            ("RELINK_CONFIRM_QUERY", RELINK_CONFIRM_QUERY),
         ] {
             let rows = estimated_modal_lines(text);
             assert!(
@@ -3399,6 +3415,22 @@ mod tests {
         assert!(HELP_TIME_AND_MARKS.contains("One check"));
         assert!(HELP_TIME_AND_MARKS.contains("Two checks"));
         assert!(HELP_TIME_AND_MARKS.contains("not sent"));
+    }
+
+    #[test]
+    fn link_refused_text_checks_the_phone_first_and_never_says_wipe() {
+        let phone = LINK_REFUSED_TEXT.find("Linked devices").unwrap();
+        let link = LINK_REFUSED_TEXT.find(account_menu_labels()[1].as_str()).unwrap();
+        let kept = LINK_REFUSED_TEXT.find("Nothing stored here has been deleted").unwrap();
+        assert!(phone < link && link < kept);
+        assert!(!LINK_REFUSED_TEXT.to_lowercase().contains("wipe"));
+    }
+
+    #[test]
+    fn relink_confirm_query_names_the_consequence() {
+        assert!(RELINK_CONFIRM_QUERY.contains("no longer lists this device"));
+        assert!(RELINK_CONFIRM_QUERY.contains("deletes the old account"));
+        assert!(RELINK_CONFIRM_QUERY.contains("cannot be undone"));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 mod cmd;
+mod refusal;
 
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -12,6 +13,7 @@ use presage::libsignal_service::configuration::SignalServers;
 use presage::libsignal_service::transport;
 use presage::manager::Registered;
 use presage_store_pddb::PddbStore;
+use refusal::RefusalWatch;
 use xous_net_bridge::{SyncHttpClient, signal_production_roots};
 
 const WORKER_STACK_BYTES: usize = 2 * 1024 * 1024;
@@ -444,7 +446,7 @@ async fn manager_task(
 
     let mut consecutive_failures: u32 = 0;
 
-    let mut consecutive_reauth_403s: u32 = 0;
+    let mut refusals = RefusalWatch::default();
 
     let mut pending_profile_fetches: Vec<(presage::libsignal_service::prelude::Uuid, [u8; 32])> = Vec::new();
     let mut fetched_or_failed: std::collections::HashSet<presage::libsignal_service::prelude::Uuid> =
@@ -456,7 +458,7 @@ async fn manager_task(
 
     const MAX_CONSECUTIVE_FAILURES: u32 = 20;
 
-    const MAX_REAUTH_403S: u32 = 3;
+    const REFUSED_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(600);
 
     const REAUTH_SETTLING_DELAY_MS: u64 = 10_000;
 
@@ -497,7 +499,27 @@ async fn manager_task(
             continue 'outer;
         }
 
-        if consecutive_failures > 0 {
+        if refusals.reported() {
+            sweep_expired_pending_sends(&mut pending_unconfirmed_sends, &event_tx).await;
+            let op = select! {
+                op = op_rx.recv().fuse() => Some(op),
+                _ = futures_timer::Delay::new(REFUSED_RETRY_DELAY).fuse() => None,
+            };
+            match op {
+                Some(Ok(op)) => {
+                    run_manager_op(
+                        &mut manager,
+                        op,
+                        &event_tx,
+                        &mut pending_unconfirmed_sends,
+                        PENDING_RECEIPT_GRACE,
+                    )
+                    .await;
+                }
+                Some(Err(_)) => break 'outer,
+                None => {}
+            }
+        } else if consecutive_failures > 0 {
             let base_backoff_ms =
                 (1000.0 * 1.5_f64.powi(consecutive_failures as i32 - 1)).min(30_000.0) as u64;
 
@@ -518,7 +540,7 @@ async fn manager_task(
                 extra_delay_ms,
             );
             futures_timer::Delay::new(std::time::Duration::from_millis(backoff_ms)).await;
-            if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
+            if consecutive_failures >= MAX_CONSECUTIVE_FAILURES && refusals.count() == 0 {
                 log::error!(
                     "worker: manager_task — gave up after {} consecutive failures",
                     consecutive_failures,
@@ -537,6 +559,10 @@ async fn manager_task(
         let mut stream = match manager.receive_messages().await {
             Ok(s) => {
                 log::info!("worker: manager_task — receive_messages OK");
+                if refusals.reported() {
+                    consecutive_failures = 0;
+                }
+                refusals.accepted();
                 Box::pin(s)
             }
             Err(e) => {
@@ -567,30 +593,15 @@ async fn manager_task(
                     return;
                 }
 
-                if matches!(prev_close, Some(4401)) && err_str.contains("403 Forbidden") {
-                    consecutive_reauth_403s = consecutive_reauth_403s.saturating_add(1);
-                    log::warn!(
-                        "worker: manager_task — 4401-then-403 #{}/{} (issue #13 Bug B)",
-                        consecutive_reauth_403s,
-                        MAX_REAUTH_403S,
+                if refusals.should_report(&err_str, std::time::Instant::now()) {
+                    log::error!(
+                        "worker: manager_task: device refused {} times in a row; \
+                         emitting Event::SignalAuthExpired",
+                        refusals.count(),
                     );
-                    if consecutive_reauth_403s >= MAX_REAUTH_403S {
-                        log::error!(
-                            "worker: manager_task — Signal auth permanently expired \
-                             (close code 4401 followed by {} consecutive 403s); \
-                             emitting Event::SignalAuthExpired",
-                            consecutive_reauth_403s,
-                        );
-                        let _ = event_tx
-                            .send(Event::SignalAuthExpired(format!(
-                                "Server requested reauthentication (code 4401); \
-                                 refreshed handshake rejected with HTTP 403 after \
-                                 {} retries.",
-                                consecutive_reauth_403s,
-                            )))
-                            .await;
-                        return;
-                    }
+                    announced = false;
+                    let _ = event_tx.send(Event::SignalAuthExpired(err_str)).await;
+                    continue 'outer;
                 }
 
                 if consecutive_failures == 1 {
@@ -617,7 +628,6 @@ async fn manager_task(
                         Some(item) => {
                             log::info!("worker: stream item received");
                             consecutive_failures = 0;
-                            consecutive_reauth_403s = 0;
                             if !process_received(
                                 item,
                                 &store,
