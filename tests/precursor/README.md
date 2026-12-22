@@ -114,7 +114,7 @@ scp /path/to/xous-core/tools/usb_update.py "$PI_HOST":"$PI_FLASH_DIR/usb_update.
 Start the long-running UART capture (re-run after Pi reboots):
 
 ```sh
-ssh "$PI_HOST" 'screen -dmS uart -L -Logfile ~/uart-logs/precursor-uart.log /dev/ttyAMA0 115200'
+ssh "$PI_HOST" 'screen -dmS uart -L -Logfile ~/uart-logs/precursor-uart.log /dev/ttyAMA0 115200,cs8,-ixon,-ixoff'
 ```
 
 (Some Pi/HAT combinations route UART to `/dev/ttyS0` or
@@ -136,7 +136,7 @@ After=network.target
 Type=forking
 User=pi
 ExecStart=/usr/bin/screen -dmS uart -L \
-    -Logfile %h/uart-logs/precursor-uart.log /dev/ttyAMA0 115200
+    -Logfile %h/uart-logs/precursor-uart.log /dev/ttyAMA0 115200,cs8,-ixon,-ixoff
 Restart=on-failure
 [Install]
 WantedBy=multi-user.target

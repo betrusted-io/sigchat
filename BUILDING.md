@@ -469,7 +469,7 @@ the build host:
 ```sh
 mkdir -p ~/xous-flash ~/uart-logs
 python3 -c "import usb.core, progressbar.bar, Crypto.Cipher"   # must succeed
-screen -dmS uart -L -Logfile ~/uart-logs/precursor-uart.log /dev/ttyAMA0 115200
+screen -dmS uart -L -Logfile ~/uart-logs/precursor-uart.log /dev/ttyAMA0 115200,cs8,-ixon,-ixoff
 
 scp ~/code/xous-core/tools/usb_update.py ~/code/sigchat/tests/precursor/read_gitrev.py pi@<pi-address>:~/xous-flash/
 ```

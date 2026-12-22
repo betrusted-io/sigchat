@@ -359,7 +359,7 @@ Prerequisites:
     the UART tty (e.g., /dev/ttyAMA0) writing to $PI_UART_LOG.
     Set this up once on the Pi:
       mkdir -p ~/uart-logs
-      screen -dmS uart -L -Logfile ~/uart-logs/precursor-uart.log /dev/ttyAMA0 115200
+      screen -dmS uart -L -Logfile ~/uart-logs/precursor-uart.log /dev/ttyAMA0 115200,cs8,-ixon,-ixoff
 
 Env vars (defaults shown):
   PI_HOST=         (required)
