@@ -3,6 +3,9 @@
 set -u
 set -o pipefail
 
+# shellcheck source=test_helpers.sh
+source "$(dirname "${BASH_SOURCE[0]}")/test_helpers.sh"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 XOUS_CORE_DIR="${XOUS_CORE_DIR:-$REPO_ROOT/../xous-core}"
 SIGCHAT_BIN_PATH="${SIGCHAT_BIN_PATH:-$REPO_ROOT/target/release/sigchat}"
@@ -14,9 +17,9 @@ LOG_DIR="$(mktemp -d -t sigchat-hosted-test.XXXXXX)"
 KERNEL_LOG="$LOG_DIR/xous-kernel.log"
 DRIVE_LOG="$LOG_DIR/drive.log"
 
+XOUS_BG_PID=""
 cleanup() {
-    pkill -f "xous-kernel" 2>/dev/null || true
-    pkill -f "cargo xtask run" 2>/dev/null || true
+    [ -z "$XOUS_BG_PID" ] || sigchat_stop_group "$XOUS_BG_PID"
     if [ "${KEEP_LOGS:-0}" = "1" ]; then
         echo "Logs preserved: $LOG_DIR" >&2
     else
@@ -39,10 +42,7 @@ if ! xset q >/dev/null 2>&1; then
     echo "ERROR: X server not reachable on $DISPLAY" >&2
     exit 1
 fi
-
-pkill -f "xous-kernel" 2>/dev/null || true
-pkill -f "cargo xtask run" 2>/dev/null || true
-sleep 1
+sigchat_require_no_window || exit 1
 
 PDDB_HOSTED_BIN="${PDDB_HOSTED_BIN:-$XOUS_CORE_DIR/tools/pddb-images/hosted.bin}"
 PDDB_BACKUP_BIN="${PDDB_BACKUP_BIN:-$XOUS_CORE_DIR/tools/pddb-images/hosted_backup.bin}"
@@ -53,8 +53,8 @@ fi
 
 echo "==> launching hosted Xous"
 (
-    cd "$XOUS_CORE_DIR"
-    cargo xtask run "sigchat:$SIGCHAT_BIN_PATH" >"$KERNEL_LOG" 2>&1
+    cd "$XOUS_CORE_DIR" || exit 1
+    exec setsid cargo xtask run "sigchat:$SIGCHAT_BIN_PATH" >"$KERNEL_LOG" 2>&1
 ) &
 XOUS_BG_PID=$!
 

@@ -45,6 +45,11 @@ refuse to start when the account already lists other linked devices;
 linked. If a run could not remove its device it says so, and the next
 run refuses until you have looked.
 
+The tests stop only the processes they started. They refuse to start
+while a window named Precursor is open, because their keys could land in
+it. If a test was killed hard, stop the hosted Xous it left behind
+yourself.
+
 ## Running the headless link smoke test
 
 ```sh

@@ -326,17 +326,12 @@ def start_kernel(cfg: Config, env_overrides: dict[str, str] | None = None) -> su
 def kill_kernel(proc: subprocess.Popen | None) -> None:
     if proc is None:
         return
-    try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
-    for pat in ("xous-core/target/release/xous-kernel",
-                "target/debug/xtask run"):
-        subprocess.run(["pkill", "-f", pat], capture_output=True)
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        pass
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+            proc.wait(timeout=5)
+        except (ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
+            pass
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _DRIVE_LINK = _SCRIPT_DIR / "drive_link.py"
@@ -632,42 +627,21 @@ def cleanup_factory(state: State):
                                     state.cfg.signal_cli_log)
             except Exception as e:
                 print(f"\nERROR: {e}", file=sys.stderr)
-        for pat in ("test_sigchat_round_trip", "xous-core/target/release/xous-kernel",
-                    "target/debug/xtask run"):
-            subprocess.run(["pkill", "-KILL", "-f", pat], capture_output=True)
         if KEEP_LOGS:
             print(f"\nLogs preserved: {state.cfg.log_dir}", file=sys.stderr)
         else:
             shutil.rmtree(state.cfg.log_dir, ignore_errors=True)
     return _cleanup
 
-def kill_stale_sigchat_processes() -> None:
-    """Pre-test cleanup: orphan xous-kernels from prior failed runs
-    hold UDP ports (DNS bind conflicts), IPC sockets, and X11 windows.
-    Also closes leftover Precursor windows — minifb sometimes orphans
-    them when the kernel is hard-killed, and xdotool will then return
-    a dead window-ID, sending the test's keystrokes into the void."""
-    for pat in (
-        "xous-core/target/release/xous-kernel",
-        "target/debug/xtask run",
-        "target/release/sigchat$",
-    ):
-        subprocess.run(["pkill", "-KILL", "-f", pat], capture_output=True)
-    time.sleep(2)
-    cp = subprocess.run(["xdotool", "search", "--name", "Precursor"],
-                        capture_output=True, text=True)
-    for w in cp.stdout.split():
-        if w.strip().isdigit():
-            subprocess.run(["xdotool", "windowkill", w], capture_output=True)
-    time.sleep(0.5)
-
 def main() -> int:
     args = parse_args()
     state = setup(args)
     cfg = state.cfg
     os.environ["DISPLAY"] = cfg.display
-    kill_stale_sigchat_processes()
     atexit.register(cleanup_factory(state))
+    if run(["xdotool", "search", "--name", "Precursor"]).stdout.strip():
+        die(1, "a window named Precursor is already open; the test's keys could go there. "
+               "Close it first.")
 
     print("==> tests/hosted/test_sigchat_round_trip.py")
     print(f"    XOUS_CORE_DIR={cfg.xous_core}")

@@ -74,6 +74,23 @@ sigchat_verify_linked_device() {
     return 2
 }
 
+sigchat_require_no_window() {
+    if [[ -n "$(xdotool search --name "Precursor" 2>/dev/null)" ]]; then
+        echo "ERROR: a window named Precursor is already open; the test's keys could go there. Close it first." >&2
+        return 2
+    fi
+}
+
+sigchat_stop_group() {
+    local pgid="$1" i
+    kill -TERM -- "-$pgid" 2>/dev/null || return 0
+    for i in {1..10}; do
+        kill -0 -- "-$pgid" 2>/dev/null || return 0
+        sleep 0.5
+    done
+    kill -KILL -- "-$pgid" 2>/dev/null || true
+}
+
 sigchat_other_devices() {
     local out
     out="$(signal-cli -a "$1" listDevices 2>/dev/null)" || return 1

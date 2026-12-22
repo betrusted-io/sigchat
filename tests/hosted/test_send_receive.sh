@@ -23,6 +23,7 @@ PCAP="$LOG_DIR/signal.pcap"
 SIGNAL_CLI_LOG="$LOG_DIR/signal-cli.log"
 SUMMARY="$LOG_DIR/summary.txt"
 LINK_ATTEMPTED=0
+APP_PID=""
 
 record_phase() {
     local name="$1" status="$2" detail="$3"
@@ -31,8 +32,7 @@ record_phase() {
 
 cleanup() {
     local rc=$?
-    pkill -f "xous-kernel" 2>/dev/null || true
-    pkill -f "cargo xtask run" 2>/dev/null || true
+    [ -z "$APP_PID" ] || sigchat_stop_group "$APP_PID"
     pkill -x tcpdump 2>/dev/null || true
     if [ "${KEEP_LOGS:-0}" = "1" ]; then
         echo "Logs preserved: $LOG_DIR" >&2
@@ -72,6 +72,7 @@ if ! xset q >/dev/null 2>&1; then
     echo "ERROR: X server not reachable on $DISPLAY" >&2
     exit 1
 fi
+sigchat_require_no_window || exit 1
 
 if ! signal-cli -a "$TEST_PEER_NUMBER" listDevices >/dev/null 2>&1; then
     echo "ERROR: signal-cli not registered on TEST_PEER_NUMBER=$TEST_PEER_NUMBER" >&2
@@ -91,16 +92,13 @@ fi
 echo
 echo "==> Phase 2: PDDB put-truncate guard (refs #14)"
 
-pkill -f "xous-kernel" 2>/dev/null || true
-pkill -f "cargo xtask run" 2>/dev/null || true
-sleep 1
-
 (
-    cd "$XOUS_CORE_DIR"
-    env SIGCHAT_PDDB_TRUNCATE_TEST=1 cargo xtask run "sigchat:$SIGCHAT_BIN_PATH" \
+    cd "$XOUS_CORE_DIR" || exit 1
+    exec setsid env SIGCHAT_PDDB_TRUNCATE_TEST=1 cargo xtask run "sigchat:$SIGCHAT_BIN_PATH" \
         >"$LOG_DIR/phase2-kernel.log" 2>&1
 ) &
 PHASE2_PID=$!
+APP_PID=$PHASE2_PID
 
 WAIT=0
 while [ $WAIT -lt $PDDB_TRUNCATE_TIMEOUT ]; do
@@ -115,10 +113,9 @@ done
 PHASE2_LINE="$(grep -oE 'SIGCHAT_PDDB_TRUNCATE_TEST: [^$]*' \
     "$LOG_DIR/phase2-kernel.log" 2>/dev/null | head -1)"
 
-pkill -f "xous-kernel" 2>/dev/null || true
-pkill -f "cargo xtask run" 2>/dev/null || true
+sigchat_stop_group "$PHASE2_PID"
 wait "$PHASE2_PID" 2>/dev/null || true
-sleep 1
+APP_PID=""
 
 if [ -z "$PHASE2_LINE" ]; then
     echo "FAIL: Phase 2 — SIGCHAT_PDDB_TRUNCATE_TEST did not emit a result within ${PDDB_TRUNCATE_TIMEOUT}s" >&2
@@ -170,10 +167,11 @@ else
 fi
 
 (
-    cd "$XOUS_CORE_DIR"
-    cargo xtask run "sigchat:$SIGCHAT_BIN_PATH" >"$KERNEL_LOG" 2>&1
+    cd "$XOUS_CORE_DIR" || exit 1
+    exec setsid cargo xtask run "sigchat:$SIGCHAT_BIN_PATH" >"$KERNEL_LOG" 2>&1
 ) &
 XOUS_BG_PID=$!
+APP_PID=$XOUS_BG_PID
 echo "    Xous bg PID=$XOUS_BG_PID"
 
 echo "    waiting up to ${BOOT_TIMEOUT}s for boot"
