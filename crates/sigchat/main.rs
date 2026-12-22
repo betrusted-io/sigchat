@@ -2,6 +2,8 @@
 #![cfg_attr(target_os = "none", no_main)]
 
 mod api;
+#[cfg(any(target_os = "xous", test))]
+mod clock;
 mod convert;
 mod dialogue;
 #[cfg(any(target_os = "xous", test))]
@@ -1663,6 +1665,8 @@ fn wrapped_main() -> ! {
 
     let mut app = AppStub::new(hold_tx, kv_backend);
     app.refresh_tz_offset(true);
+    #[cfg(target_os = "xous")]
+    clock::spawn(self_cid);
     seed_mock_messages_if_requested(&mut app);
 
     let modals_xns = xous_names::XousNames::new().unwrap();
@@ -1763,6 +1767,10 @@ fn wrapped_main() -> ! {
             Some(SigchatOp::Rawkeys) => log::info!("got sigchat rawkeys"),
             Some(SigchatOp::HoldExpired) => {
                 flush_holds(&mut app, &sigchat, FlushCause::Deadline);
+            }
+            Some(SigchatOp::ClockSet) => {
+                app.refresh_tz_offset(false);
+                flush_holds(&mut app, &sigchat, FlushCause::Terminal);
             }
             Some(SigchatOp::Quit) => {
                 log::error!("got Quit");

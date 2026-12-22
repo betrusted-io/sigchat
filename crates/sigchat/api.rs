@@ -11,6 +11,7 @@ pub enum SigchatOp {
     Rawkeys,
     Quit,
     HoldExpired,
+    ClockSet,
 }
 
 #[derive(Debug, num_derive::FromPrimitive, num_derive::ToPrimitive)]

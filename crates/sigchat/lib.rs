@@ -8,7 +8,7 @@ use modals::Modals;
 pub const SIGCHAT_ACCOUNT: &str = "sigchat.account";
 pub const SIGCHAT_DIALOGUE: &str = "sigchat.dialogue";
 
-fn no_first_yes_no_labels() -> [&'static str; 2] {
+pub fn no_first_yes_no_labels() -> [&'static str; 2] {
     [t!("sigchat.no", locales::LANG), t!("sigchat.yes", locales::LANG)]
 }
 
