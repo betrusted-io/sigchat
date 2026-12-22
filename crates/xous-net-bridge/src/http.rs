@@ -66,12 +66,12 @@ fn sync_execute(
         None => req.url.path().to_string(),
     };
     let _perf_method = req.method.as_str().to_string();
-    let _perf_url = format!("{}", req.url);
+    let _perf_endpoint = loggable_url(&req.url);
     let _perf_body_len = req.body.as_deref().map(|b| b.len()).unwrap_or(0);
     tracing::info!(
         "perf/net: http_req entry method={} url={} body_len={}",
         _perf_method,
-        _perf_url,
+        _perf_endpoint,
         _perf_body_len
     );
 
@@ -135,7 +135,7 @@ fn sync_execute(
     tracing::info!(
         "perf/net: http_req exit method={} url={} req_body_len={} status={} resp_body_len={} tls_ms={} write_ms={} read_ms={} total_ms={}",
         _perf_method,
-        _perf_url,
+        _perf_endpoint,
         _perf_body_len,
         _perf_status,
         _perf_resp_body_len,
@@ -145,6 +145,14 @@ fn sync_execute(
         _perf_start.elapsed().as_millis()
     );
     resp
+}
+
+fn loggable_url(url: &url::Url) -> String {
+    let host = url.host_str().unwrap_or("");
+    let mut segments = url.path_segments().into_iter().flatten();
+    let kept: Vec<&str> = segments.by_ref().take(2).collect();
+    let more = if segments.next().is_some() { "/.." } else { "" };
+    format!("{host}/{}{more}", kept.join("/"))
 }
 
 fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, HttpError> {
@@ -195,3 +203,18 @@ fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, HttpError> {
 }
 
 fn find_header_end(raw: &[u8]) -> Option<usize> { raw.windows(4).position(|w| w == b"\r\n\r\n") }
+
+#[cfg(test)]
+mod tests {
+    use super::loggable_url;
+
+    #[test]
+    fn logged_url_leaves_out_account_and_query() {
+        let shown = |u: &str| loggable_url(&url::Url::parse(u).unwrap());
+        assert_eq!(
+            shown("https://chat.signal.org/v1/profile/84e2d5a0-1b2c-4d3e-9f00-aabbccddeeff/0a1b"),
+            "chat.signal.org/v1/profile/.."
+        );
+        assert_eq!(shown("https://chat.signal.org/v2/keys?identity=aci"), "chat.signal.org/v2/keys");
+    }
+}
