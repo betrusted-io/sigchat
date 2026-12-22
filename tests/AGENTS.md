@@ -532,7 +532,9 @@ The shell-syntax step checks a *.sh file whose first line starts with
 cargo runs with --locked, so a stale Cargo.lock fails t0. t3 needs the
 toolchain the xous toolkit is unpacked in. The deny tier runs
 `cargo deny check advisories bans sources` with deny.toml; it fetches
-the advisory database, so it needs the network. When `cargo deny` does
+the advisory database, so it needs the network. With
+SIGCHAT_DENY_OFFLINE set (to anything) it passes `--offline` and uses
+the cached database, which must already exist. When `cargo deny` does
 not run at all it prints one SKIP line and does not fail. Not covered
 yet: the hosted link test, the Renode robots, hosted send and receive,
 hardware beyond the preflight.

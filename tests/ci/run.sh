@@ -16,6 +16,7 @@ environment:
   SIGCHAT_TOOLCHAIN      toolchain for cargo (default: the active one)
   SIGCHAT_FMT_TOOLCHAIN  toolchain for rustfmt (default: nightly)
   SIGCHAT_CI_LOG         directory for step logs (default: target/ci)
+  SIGCHAT_DENY_OFFLINE   set to 1 to run deny on the cached advisory database
 TXT
 }
 cd "$(dirname "$0")/../.." || exit 2
@@ -74,7 +75,7 @@ for tier in "$@"; do
         ;;
     deny)
         if cargo deny --version > /dev/null 2>&1; then
-            step deny cargo deny check advisories bans sources
+            step deny cargo deny ${SIGCHAT_DENY_OFFLINE:+--offline} check advisories bans sources
         else
             echo "SKIP deny: cargo-deny not installed"
         fi
