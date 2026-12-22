@@ -12,6 +12,20 @@ POLL_INTERVAL="${POLL_INTERVAL:-30}"
 SESSION="sigchat_flash_$STAMP"
 KERNEL_MAX=20967424
 
+refuse_if_held() {
+    local sessions held
+    if ! sessions="$(ssh "$PI_HOST" 'screen -ls 2>&1; true')"; then
+        echo "ERROR: could not list the screen sessions on the Pi." >&2
+        exit 1
+    fi
+    held="$(grep -E '\.(sigchat|xas)_flash_' <<<"$sessions")" || return 0
+    echo "ERROR: a flash session or a hold is alive on the Pi:" >&2
+    echo "$held" >&2
+    echo "  If (and only if) you are certain it is not a live flash, end it with:" >&2
+    echo "    ssh $PI_HOST 'screen -S <name> -X quit'" >&2
+    exit 1
+}
+
 if [[ -z "${PI_HOST:-}" ]]; then
     echo "ERROR: PI_HOST not set." >&2
     echo "  export PI_HOST=pi@10.0.0.42" >&2
@@ -64,13 +78,7 @@ echo "    OK"
 
 echo "==> Checking for live flash sessions on the Pi"
 ssh "$PI_HOST" 'screen -wipe >/dev/null 2>&1 || true'
-if ssh "$PI_HOST" 'screen -ls 2>/dev/null | grep -q "\.sigchat_flash_"'; then
-    echo "ERROR: a previous sigchat_flash_* screen session is still alive on the Pi:" >&2
-    ssh "$PI_HOST" 'screen -ls | grep "\.sigchat_flash_"' >&2
-    echo "  If (and only if) you are certain it is not a live flash, end it with:" >&2
-    echo "    ssh $PI_HOST 'screen -S <name> -X quit'" >&2
-    exit 1
-fi
+refuse_if_held
 echo "    OK — none"
 
 echo "==> scp'ing xous.img to $PI_HOST:$PI_FLASH_DIR/"
@@ -80,6 +88,7 @@ if [[ "$PI_SHA" != "$EXPECT_SHA256" ]]; then
     echo "ERROR: hash mismatch: the Pi's copy is '${PI_SHA}', not EXPECT_SHA256. Nothing was flashed." >&2
     exit 1
 fi
+refuse_if_held
 
 echo "==> Launching detached kernel-only flash (-k --bounce)"
 echo "    session:   $SESSION"

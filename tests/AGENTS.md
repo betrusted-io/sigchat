@@ -330,7 +330,10 @@ SAFETY:
   - This script NEVER kills a flash session, not on timeout, not on
     poll failure. Interrupting a mid-write flash leaves the device
     unbootable until reflashed. If a previous flash session is still
-    alive, the script refuses to start (it does not reap it).
+    alive, the script refuses to start (it does not reap it). Any session
+    named sigchat_flash_* or xas_flash_* counts, so a person can hold the
+    device with `screen -dmS sigchat_flash_hold sleep 100000`. The check
+    runs before the copy and again before the launch.
 
 Env vars (defaults shown):
   PI_HOST=          (required)

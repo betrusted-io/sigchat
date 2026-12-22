@@ -14,7 +14,7 @@ fi
 state=$(ssh -o ConnectTimeout=10 "$PI_HOST" "
     echo usb=\$(lsusb | grep -c '1209:5bf0')
     echo uart=\$(screen -ls 2>/dev/null | grep -c '\.uart')
-    echo flashing=\$(screen -ls 2>/dev/null | grep -c '\.sigchat_flash_')
+    echo flashing=\$(screen -ls 2>/dev/null | grep -cE '\.(sigchat|xas)_flash_')
     echo stop=\$(ls $PI_CI_DIR/stop* 2>/dev/null | wc -l)
     echo reqfmt=\$(tail -n $UART_WINDOW $PI_UART_LOG 2>/dev/null | grep -c 'PDDB.REQFMT')
     echo panic=\$(tail -n $UART_WINDOW $PI_UART_LOG 2>/dev/null | grep -ci 'panicked at')
@@ -31,7 +31,7 @@ check() {
 
 check device-on-usb   '[[ $(get usb) -ge 1 ]]'      "no 1209:5bf0 on the Pi's USB"
 check uart-capture    '[[ $(get uart) -ge 1 ]]'     "no screen session named uart"
-check no-flash-running '[[ $(get flashing) -eq 0 ]]' "a sigchat_flash_ session is alive"
+check no-flash-running '[[ $(get flashing) -eq 0 ]]' "a sigchat_flash_ or xas_flash_ session is alive"
 check no-stop-file    '[[ $(get stop) -eq 0 ]]'     "a stop file is present; a person clears it"
 check no-reqfmt       '[[ $(get reqfmt) -eq 0 ]]'   "PDDB.REQFMT in the UART log: hard stop, never answer it"
 check no-panic        '[[ $(get panic) -eq 0 ]]'    "$(get panic) panic lines in the last $UART_WINDOW UART lines"
