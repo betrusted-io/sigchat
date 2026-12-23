@@ -261,7 +261,8 @@ impl AppStub {
         if self.account_unreadable {
             return "sigchat (account error)";
         }
-        status_base_text(self.linked, self.account_query_pending, self.account_phone.is_some())
+        let looking_up = self.username_lookup_pending.is_some();
+        status_base_text(self.linked, self.account_query_pending, self.account_phone.is_some(), looking_up)
     }
 
     fn peer_label(&self, uuid: Uuid) -> Option<String> {
@@ -330,8 +331,8 @@ fn compose_status_text(
     status
 }
 
-fn status_base_text(linked: bool, query_pending: bool, phone_loaded: bool) -> &'static str {
-    if linked && phone_loaded {
+fn status_base_text(linked: bool, query_pending: bool, phone_loaded: bool, looking_up: bool) -> &'static str {
+    if (linked && phone_loaded) || looking_up {
         "sigchat"
     } else if query_pending || linked {
         "sigchat (linking...)"
@@ -3014,23 +3015,30 @@ mod tests {
 
     #[test]
     fn status_base_linked_is_the_bare_app_title() {
-        assert_eq!(status_base_text(true, false, true), "sigchat");
+        assert_eq!(status_base_text(true, false, true, false), "sigchat");
     }
 
     #[test]
     fn status_base_unlinked_after_a_negative_lookup() {
-        assert_eq!(status_base_text(false, false, false), "sigchat (unlinked)");
+        assert_eq!(status_base_text(false, false, false, false), "sigchat (unlinked)");
     }
 
     #[test]
     fn status_base_linking_while_pending_or_fields_not_loaded() {
-        assert_eq!(status_base_text(false, true, false), "sigchat (linking...)");
-        assert_eq!(status_base_text(true, false, false), "sigchat (linking...)");
+        assert_eq!(status_base_text(false, true, false, false), "sigchat (linking...)");
+        assert_eq!(status_base_text(true, false, false, false), "sigchat (linking...)");
+    }
+
+    #[test]
+    fn status_base_never_says_linking_during_a_username_lookup() {
+        for (linked, query_pending) in [(false, false), (false, true), (true, false)] {
+            assert_eq!(status_base_text(linked, query_pending, false, true), "sigchat");
+        }
     }
 
     #[test]
     fn status_base_linked_wins_over_a_lookup_still_in_flight() {
-        assert_eq!(status_base_text(true, true, true), "sigchat");
+        assert_eq!(status_base_text(true, true, true, false), "sigchat");
     }
 
     #[test]
@@ -3122,9 +3130,9 @@ mod tests {
     #[test]
     fn compose_status_text_always_starts_with_sigchat() {
         for base in [
-            status_base_text(true, false, true),
-            status_base_text(false, false, false),
-            status_base_text(false, true, false),
+            status_base_text(true, false, true, false),
+            status_base_text(false, false, false, false),
+            status_base_text(false, true, false, false),
         ] {
             for peer in [None, Some("Alice")] {
                 for hint in ["", "looking up username ..."] {
