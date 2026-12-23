@@ -26,6 +26,16 @@ const REFUSED_RETRY_DELAY: Duration = Duration::from_secs(600);
 const MAX_RESTART_DELAY: Duration = Duration::from_secs(300);
 const SESSION_WRITE_RETRY: Duration = Duration::from_secs(60);
 
+const NOT_LINKED: &str = "not linked yet";
+const STOPPED: &str = "Signal has stopped, restart the device";
+const NOT_CONNECTED: &str = "not connected to Signal, trying again";
+const CONNECTION_ENDED: &str = "the connection ended, trying again";
+const LOOKUP_FAILED: &str = "no answer from Signal, try again later";
+const INVALID_USERNAME: &str = "this is not a valid username";
+const NOT_AN_ACCOUNT: &str = "this is not an account identifier";
+const SEND_FAILED: &str = "the message could not be sent";
+const SEND_UNCONFIRMED: &str = "not confirmed, it may not have arrived";
+
 pub fn run_signal_worker(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>) -> JoinHandle<()> {
     thread::Builder::new()
         .name(WORKER_THREAD.into())
@@ -272,16 +282,14 @@ fn worker_main(
                     let Some(ops) = manager_ops.as_ref() else {
                         log::warn!("worker: StartReceive — not linked");
                         let _ = event_tx
-                            .send(Event::ReceiveError(
-                                "not linked yet — send Cmd::LinkDevice first".to_string(),
-                            ))
+                            .send(Event::ReceiveError(NOT_LINKED.to_string()))
                             .await;
                         continue;
                     };
                     if ops.send(WorkerOp::StartReceive).await.is_err() {
                         manager_ops = None;
                         let _ = event_tx
-                            .send(Event::ReceiveError("manager task died".to_string()))
+                            .send(Event::ReceiveError(STOPPED.to_string()))
                             .await;
                     }
                 }
@@ -289,8 +297,7 @@ fn worker_main(
                     let Some(ops) = manager_ops.as_ref() else {
                         let _ = event_tx
                             .send(Event::SendError {
-                                reason: "not linked yet — send Cmd::LinkDevice first"
-                                    .to_string(),
+                                reason: NOT_LINKED.to_string(),
                                 timestamp: Some(timestamp),
                             })
                             .await;
@@ -304,7 +311,7 @@ fn worker_main(
                         manager_ops = None;
                         let _ = event_tx
                             .send(Event::SendError {
-                                reason: "manager task died".to_string(),
+                                reason: STOPPED.to_string(),
                                 timestamp: Some(timestamp),
                             })
                             .await;
@@ -339,7 +346,7 @@ fn worker_main(
                         let _ = event_tx
                             .send(Event::UsernameResolveResult {
                                 username: input,
-                                result: Err("not linked yet — send Cmd::LinkDevice first".to_string()),
+                                result: Err(NOT_LINKED.to_string()),
                             })
                             .await;
                         continue;
@@ -349,7 +356,7 @@ fn worker_main(
                         let _ = event_tx
                             .send(Event::UsernameResolveResult {
                                 username: input,
-                                result: Err("manager task died".to_string()),
+                                result: Err(STOPPED.to_string()),
                             })
                             .await;
                     }
@@ -704,7 +711,7 @@ async fn manager_task(
 
                 if announced || consecutive_failures == 1 {
                     announced = false;
-                    let _ = event_tx.send(Event::ReceiveError(format!("receive_messages: {e}"))).await;
+                    let _ = event_tx.send(Event::ReceiveError(NOT_CONNECTED.to_string())).await;
                 }
                 continue 'outer;
             }
@@ -892,7 +899,7 @@ async fn manager_task(
                 announced = false;
                 let text = match manager.last_identified_close_code().await {
                     Some(4409) => "this device's link was used elsewhere, still trying".to_string(),
-                    _ => format!("receive {} (auto-retrying)", reason),
+                    _ => CONNECTION_ENDED.to_string(),
                 };
                 let _ = event_tx.send(Event::ReceiveError(text)).await;
             }
@@ -1119,12 +1126,7 @@ async fn sweep_expired_pending_sends(
             ts,
         );
         let _ = event_tx
-            .send(Event::SendError {
-                reason: "WebSocket closed during send and no delivery receipt arrived within \
-                         the grace window — recipient probably did not receive this message"
-                    .to_string(),
-                timestamp: Some(ts),
-            })
+            .send(Event::SendError { reason: SEND_UNCONFIRMED.to_string(), timestamp: Some(ts) })
             .await;
     }
 }
@@ -1180,7 +1182,11 @@ async fn handle_resolve_username(
         }
         Err(e) => {
             log::warn!("worker/username: {:?} err: {}", presage_store_pddb::log_id(&input), e);
-            Err(format!("{}", e))
+            Err(match e {
+                presage::Error::InvalidUsername(_) => INVALID_USERNAME,
+                _ => LOOKUP_FAILED,
+            }
+            .to_string())
         }
     };
     let _ = event_tx.send(Event::UsernameResolveResult { username: input, result }).await;
@@ -1261,10 +1267,7 @@ async fn handle_send(
     } else {
         log::warn!("worker/send: recipient parse failed: {:?}", presage_store_pddb::log_id(&send.recipient));
         let _ = event_tx
-            .send(Event::SendError {
-                reason: format!("recipient must be ACI UUID or +e164 phone number; got {:?}", send.recipient),
-                timestamp: Some(timestamp),
-            })
+            .send(Event::SendError { reason: NOT_AN_ACCOUNT.to_string(), timestamp: Some(timestamp) })
             .await;
         return;
     };
@@ -1298,10 +1301,7 @@ async fn handle_send(
             Err(e) => {
                 log::error!("worker/send: begin_send_batch failed: {}", e);
                 let _ = event_tx
-                    .send(Event::SendError {
-                        reason: format!("internal: begin_send_batch: {e}"),
-                        timestamp: Some(timestamp),
-                    })
+                    .send(Event::SendError { reason: SEND_FAILED.to_string(), timestamp: Some(timestamp) })
                     .await;
                 return;
             }
@@ -1416,7 +1416,9 @@ async fn handle_send(
                     let _ = last_err.replace(msg);
                     return;
                 }
-                let _ = event_tx.send(Event::SendError { reason: msg, timestamp: Some(timestamp) }).await;
+                let _ = event_tx
+                    .send(Event::SendError { reason: SEND_FAILED.to_string(), timestamp: Some(timestamp) })
+                    .await;
                 return;
             }
             Err(panic_payload) => {
@@ -1429,10 +1431,7 @@ async fn handle_send(
                 };
                 log::error!("worker/send: PANIC inside manager.send_message attempt {}: {}", attempt, msg,);
                 let _ = event_tx
-                    .send(Event::SendError {
-                        reason: format!("panic in send: {msg}"),
-                        timestamp: Some(timestamp),
-                    })
+                    .send(Event::SendError { reason: SEND_FAILED.to_string(), timestamp: Some(timestamp) })
                     .await;
                 return;
             }
@@ -1551,7 +1550,7 @@ mod tests {
             .unwrap();
         match event_rx.recv_blocking().unwrap() {
             Event::SendError { reason, timestamp } => {
-                assert!(reason.contains("not linked"), "reason: {reason}");
+                assert_eq!(reason, "not linked yet");
                 assert_eq!(timestamp, Some(42));
             }
             other => panic!("unexpected event: {other:?}"),
@@ -1560,7 +1559,7 @@ mod tests {
         cmd_tx.send_blocking(Cmd::StartReceive).unwrap();
         match event_rx.recv_blocking().unwrap() {
             Event::ReceiveError(reason) => {
-                assert!(reason.contains("not linked"), "reason: {reason}")
+                assert_eq!(reason, "not linked yet")
             }
             other => panic!("unexpected event: {other:?}"),
         }
@@ -1577,7 +1576,7 @@ mod tests {
         match event_rx.recv_blocking().unwrap() {
             Event::UsernameResolveResult { username, result: Err(reason) } => {
                 assert_eq!(username, "alice.42");
-                assert!(reason.contains("not linked"), "reason: {reason}")
+                assert_eq!(reason, "not linked yet")
             }
             other => panic!("unexpected event: {other:?}"),
         }
