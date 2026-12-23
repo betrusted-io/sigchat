@@ -205,7 +205,8 @@ impl MessageStore {
 
     fn evict_if_full(&mut self) {
         if self.messages.len() >= self.capacity {
-            self.messages.remove(0);
+            let settled = self.messages.iter().position(|m| m.status != SendStatus::Pending);
+            self.messages.remove(settled.unwrap_or(0));
         }
     }
 
@@ -331,6 +332,27 @@ mod tests {
         }
         s.push_outgoing_pending(uuid_b(), "reply".into(), 999);
         assert_eq!(s.thread_messages(uuid_a()).count() + s.thread_messages(uuid_b()).count(), CAP);
+    }
+
+    #[test]
+    fn eviction_spares_a_row_that_is_still_sending() {
+        let mut s = store();
+        s.push_outgoing_pending(uuid_a(), "slow".into(), 1);
+        for i in 0..CAP as u64 {
+            s.push_incoming(uuid_b(), "Bob".into(), format!("m{}", i), 100 + i, false);
+        }
+        assert!(s.mark_send_failed(1), "the result of the send finds its row");
+        assert_eq!(s.thread_messages(uuid_b()).count(), CAP - 1);
+    }
+
+    #[test]
+    fn eviction_still_holds_the_limit_when_every_row_is_sending() {
+        let mut s = store();
+        for i in 0..=CAP as u64 {
+            s.push_outgoing_pending(uuid_a(), format!("m{}", i), i);
+        }
+        let kept: Vec<_> = s.thread_messages(uuid_a()).map(|m| m.timestamp).collect();
+        assert_eq!(kept, [1, 2, 3, 4, 5]);
     }
 
     #[test]
@@ -693,6 +715,7 @@ mod tests {
     fn self_initiated_survives_eviction_of_the_outgoing_row() {
         let mut s = store();
         s.push_outgoing_pending(uuid_a(), "first".into(), 1);
+        s.mark_send_sent(1);
         for i in 0..CAP as u64 {
             s.push_incoming(uuid_b(), "Bob".into(), format!("m{}", i), 100 + i, false);
         }
