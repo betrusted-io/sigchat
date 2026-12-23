@@ -114,7 +114,7 @@ while (( ELAPSED < FLASH_TIMEOUT )); do
     if OUT=$(ssh -o ConnectTimeout=10 "$PI_HOST" "screen -ls 2>/dev/null; echo '---'; tail -c 300 $FLASH_LOG 2>/dev/null | tr -d '\0' | tail -c 120" 2>/dev/null); then
         MISS=0
         printf '    [%4ds] %s\n' "$ELAPSED" "$(echo "$OUT" | tail -1)"
-        if ! echo "$OUT" | grep -q "\.$SESSION"; then
+        if ! grep -q "\.$SESSION" <<<"$OUT"; then
             break
         fi
     else
