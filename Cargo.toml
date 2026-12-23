@@ -73,7 +73,7 @@ curve25519-dalek-derive = { git = "https://github.com/tunnell/curve25519-dalek",
 libsignal-service = { git = "https://github.com/tunnell/libsignal-service-rs", rev = "96bcdf8eb69bd25d3f9770295535222540b6f491" }
 
 [patch."https://github.com/whisperfish/presage"]
-presage = { git = "https://github.com/tunnell/presage", rev = "7b63a451f4089011830302538c854d6860f74ecc" }
+presage = { git = "https://github.com/tunnell/presage", rev = "e8eaee58063a73947ee4753b3f8dfa0e5dd60302" }
 
 [patch.crates-io.getrandom]
 git = "https://github.com/betrusted-io/xous-core"

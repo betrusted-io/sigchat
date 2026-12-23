@@ -2743,7 +2743,7 @@ version = "0.1.0"
 [[package]]
 name = "presage"
 version = "0.8.0-dev"
-source = "git+https://github.com/tunnell/presage?rev=7b63a451f4089011830302538c854d6860f74ecc#7b63a451f4089011830302538c854d6860f74ecc"
+source = "git+https://github.com/tunnell/presage?rev=e8eaee58063a73947ee4753b3f8dfa0e5dd60302#e8eaee58063a73947ee4753b3f8dfa0e5dd60302"
 dependencies = [
  "async-executor",
  "async-lock",

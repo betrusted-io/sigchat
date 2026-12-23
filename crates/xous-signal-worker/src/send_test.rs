@@ -8,8 +8,8 @@ use presage::libsignal_service::prelude::{ProfileKey, ProtobufMessage};
 use presage::libsignal_service::profile_cipher::ProfileCipher;
 use presage::libsignal_service::profile_name::ProfileName;
 use presage::libsignal_service::proto::{
-    Content, DataMessage, Envelope, GroupContextV2, WebSocketMessage, WebSocketRequestMessage,
-    WebSocketResponseMessage, envelope, web_socket_message::Type,
+    Content, DataMessage, Envelope, GroupContextV2, SyncMessage, WebSocketMessage, WebSocketRequestMessage,
+    WebSocketResponseMessage, envelope, sync_message, web_socket_message::Type,
 };
 use presage::libsignal_service::protocol::{
     DeviceId, GenericSignedPreKey, IdentityKeyPair, IdentityKeyStore, InMemSignalProtocolStore, KeyPair,
@@ -377,6 +377,42 @@ fn the_pause_before_a_restart_grows_to_a_limit() {
 }
 
 #[test]
+fn a_linked_device_leaves_the_account_settings_alone() { on_big_stack(no_attributes); }
+
+async fn no_attributes(executor: &'static LocalExecutor<'static>) {
+    let (log, _ops, _events) = start(executor, linked_store().await, vec![]).await;
+    wait_for(&log, "GET /v2/keys?", 2).await;
+
+    println!("{}", log.lock().unwrap().join("\n"));
+    assert_eq!(count(&log, "GET /v2/keys?"), 2, "the prekeys are looked after");
+    assert_eq!(count(&log, "/v1/accounts/attributes"), 0, "no account attributes");
+}
+
+#[test]
+fn a_linked_device_answers_no_sync_request() { on_big_stack(sync_requests); }
+
+async fn sync_requests(executor: &'static LocalExecutor<'static>) {
+    use sync_message::request::Type::{Blocked, Contacts, Keys};
+
+    let store = linked_store().await;
+    let mut envelopes = Vec::new();
+    for (key_id, kind) in [(2, Contacts), (3, Keys), (4, Blocked)] {
+        let request = sync_message::Request { r#type: Some(kind.into()) };
+        let sync = SyncMessage { request: Some(request), ..Default::default() };
+        let content = Content { sync_message: Some(sync), ..Default::default() };
+        envelopes.push(message_from(&store, OWN, key_id, content).await);
+    }
+    envelopes.push(message_from_peer(&store).await);
+    let (log, _ops, events) = start(executor, store, vec![envelopes]).await;
+    assert!(matches!(next_event(&events).await, Event::Message { .. }));
+    assert!(matches!(next_event(&events).await, Event::ContactResolved { .. }));
+
+    println!("{}", log.lock().unwrap().join("\n"));
+    assert_eq!(count(&log, "attachments"), 0, "no contact list is uploaded");
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{OWN}")), 0, "nothing is sent to the other devices");
+}
+
+#[test]
 fn a_new_session_is_written_once_when_the_stream_goes_quiet() { on_big_stack(quiet_stream); }
 
 async fn quiet_stream(executor: &'static LocalExecutor<'static>) {
@@ -400,4 +436,41 @@ async fn quiet_stream(executor: &'static LocalExecutor<'static>) {
     backend.delete_dict(SESSIONS).unwrap();
     futures_timer::Delay::new(Duration::from_millis(2500)).await;
     assert!(backend.list_keys(SESSIONS).unwrap().is_empty(), "an unchanged session is not written again");
+}
+
+#[test]
+fn a_bad_group_key_is_refused_without_a_panic() { on_big_stack(bad_group_key); }
+
+async fn bad_group_key(executor: &'static LocalExecutor<'static>) {
+    let store = linked_store().await;
+    let envelopes = vec![group_message(&store, 2, vec![7]).await, message_from_peer(&store).await];
+    let (log, _ops, events) = start(executor, store, vec![envelopes]).await;
+    for expected in ["group", "hi"] {
+        match next_event(&events).await {
+            Event::Message { body, .. } => assert_eq!(body, expected),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert_eq!(count(&log, "signed-in open"), 1, "one connection");
+}
+
+#[test]
+fn a_linked_device_downloads_no_sticker_pack() { on_big_stack(sticker_pack); }
+
+async fn sticker_pack(executor: &'static LocalExecutor<'static>) {
+    let store = linked_store().await;
+    let install = sync_message::StickerPackOperation {
+        pack_id: Some(vec![1; 16]),
+        pack_key: Some(vec![1; 32]),
+        r#type: Some(sync_message::sticker_pack_operation::Type::Install.into()),
+    };
+    let sync = SyncMessage { sticker_pack_operation: vec![install], ..Default::default() };
+    let content = Content { sync_message: Some(sync), ..Default::default() };
+    let envelopes = vec![message_from(&store, OWN, 2, content).await, message_from_peer(&store).await];
+    let (log, _ops, events) = start(executor, store, vec![envelopes]).await;
+    assert!(matches!(next_event(&events).await, Event::Message { .. }));
+    assert!(matches!(next_event(&events).await, Event::ContactResolved { .. }));
+
+    println!("{}", log.lock().unwrap().join("\n"));
+    assert_eq!(count(&log, "/stickers/"), 0, "no pack is requested");
 }
