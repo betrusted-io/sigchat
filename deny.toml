@@ -1,5 +1,5 @@
 [graph]
-all-features = false
+all-features = true
 
 [advisories]
 version = 2
@@ -56,7 +56,9 @@ allow-git = [
   "https://github.com/betrusted-io/engine25519-as",
   "https://github.com/betrusted-io/hashes",
   "https://github.com/betrusted-io/ring-xous",
+  "https://github.com/betrusted-io/usb-device",
   "https://github.com/betrusted-io/xous-core",
+  "https://github.com/betrusted-io/xous-usb-hid",
   "https://github.com/signalapp/libsignal",
   "https://github.com/signalapp/SparsePostQuantumRatchet",
   "https://github.com/smol-rs/async-channel",
