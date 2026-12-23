@@ -11,12 +11,15 @@ usage: tests/ci/run.sh <tier>...
   t3            rv32 release build of the sigchat binary
   deny          cargo deny check of advisories, bans and sources
   hw-preflight  read-only check of the Pi rig (needs PI_HOST)
+  hw-device     flash the built image through the Pi and test it on the
+                device (needs PI_HOST, PIN_FILE and EXPECT_SHA256)
 
 environment:
   SIGCHAT_TOOLCHAIN      toolchain for cargo (default: the active one)
   SIGCHAT_FMT_TOOLCHAIN  toolchain for rustfmt (default: nightly-2026-09-07)
   SIGCHAT_CI_LOG         directory for step logs (default: target/ci)
   SIGCHAT_DENY_OFFLINE   set to 1 to run deny on the cached advisory database
+  SIGCHAT_DEVICE_ARGS    options for hw-device, --no-flash or --talk
 TXT
 }
 cd "$(dirname "$0")/../.." || exit 2
@@ -82,6 +85,12 @@ for tier in "$@"; do
         ;;
     hw-preflight)
         tests/precursor/preflight.sh || fail=1
+        ;;
+    hw-device)
+        tests/precursor/device-test.sh ${SIGCHAT_DEVICE_ARGS:-}
+        rc=$?
+        [ $rc -ne 5 ] || exit 5
+        [ $rc -eq 0 ] || fail=1
         ;;
     *)
         echo "FAIL $tier: unknown tier"; fail=1 ;;
