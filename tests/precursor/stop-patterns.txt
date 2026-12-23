@@ -1,0 +1,18 @@
+# <matching lines that make it a stop> <kind> <could the previous image help> <pattern>, read by serial.sh.
+# boots+1: one more than STOP_BOOTS (default 1), the boots that belong to the run.
+1 storage yes PDDB[.]REQFMT
+1 unlock no PDDB[.]BADPW
+1 boot yes Signature check failed
+boots+1 boot yes Signature check passed
+1 panic yes PANIC in PID
+1 panic yes panicked at
+1 storage yes store=mock
+1 storage yes falling back to mock
+1 link yes not registered yet
+1 link yes gave up after 10 retries
+3 link no 403 Forbidden
+1 link no SignalAuthExpired
+1 link no SignalConflictingDevice
+1 link no StaleStoreDetected
+1 link no LoggedOut
+1 link no link URL
