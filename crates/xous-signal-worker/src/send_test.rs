@@ -474,3 +474,31 @@ async fn sticker_pack(executor: &'static LocalExecutor<'static>) {
     println!("{}", log.lock().unwrap().join("\n"));
     assert_eq!(count(&log, "/stickers/"), 0, "no pack is requested");
 }
+
+#[test]
+fn a_logout_in_the_pause_after_a_panic_is_answered() { on_big_stack(logout_in_the_pause); }
+
+async fn logout_in_the_pause(_: &'static LocalExecutor<'static>) {
+    let store = linked_store().await;
+    let envelopes = vec![vec![group_message(&store, 2, vec![7; 32]).await]];
+    let (cmds, cmd_rx) = async_channel::bounded(16);
+    let (event_tx, events) = async_channel::bounded(16);
+    let http =
+        Arc::new(FakeServer { log: Log::default(), envelopes: Arc::new(Mutex::new(envelopes.into())) });
+    let run = move || worker_main(store, http, cmd_rx, event_tx);
+    let worker = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(run).unwrap();
+    assert!(matches!(next_event(&events).await, Event::LinkComplete { .. }));
+    cmds.send(Cmd::StartReceive).await.unwrap();
+    loop {
+        match next_event(&events).await {
+            Event::ReceiveError(t) if t.starts_with("Signal stopped") => break,
+            Event::ReceiveStarted => {}
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    let asked = Instant::now();
+    cmds.send(Cmd::Logout).await.unwrap();
+    assert!(matches!(next_event(&events).await, Event::LoggedOut));
+    worker.join().unwrap();
+    assert!(asked.elapsed() < Duration::from_secs(1), "the pause was waited for");
+}
