@@ -449,7 +449,6 @@ async fn manager_task(
     use futures::select;
 
     enum PumpExit {
-        Op(WorkerOp),
         Reopen { reason: String },
         Shutdown,
         DrainProfiles,
@@ -644,7 +643,17 @@ async fn manager_task(
                         Ok(WorkerOp::StartReceive) => {
                             log::info!("worker: StartReceive — already running, idempotent drop");
                         }
-                        Ok(op) => break PumpExit::Op(op),
+                        Ok(op) => {
+                            log::info!("worker: manager_task: running op, receive stream kept");
+                            run_manager_op(
+                                &mut manager,
+                                op,
+                                &event_tx,
+                                &mut pending_unconfirmed_sends,
+                                PENDING_RECEIPT_GRACE,
+                            )
+                            .await;
+                        }
                         Err(_) => {
                             break PumpExit::Shutdown;
                         }
@@ -663,7 +672,7 @@ async fn manager_task(
             }
         };
 
-        log::info!("worker: manager_task — dropping receive stream to free &mut manager borrow");
+        log::info!("worker: manager_task — dropping receive stream");
         drop(stream);
 
         if !pending_profile_fetches.is_empty() {
@@ -753,18 +762,6 @@ async fn manager_task(
         }
 
         match exit {
-            PumpExit::Op(op) => {
-                log::info!("worker: manager_task — running op between stream iterations");
-                run_manager_op(
-                    &mut manager,
-                    op,
-                    &event_tx,
-                    &mut pending_unconfirmed_sends,
-                    PENDING_RECEIPT_GRACE,
-                )
-                .await;
-                log::info!("worker: manager_task — op done, re-opening stream");
-            }
             PumpExit::Reopen { reason } => {
                 consecutive_failures = consecutive_failures.saturating_add(1);
                 log::warn!(
@@ -1344,6 +1341,9 @@ async fn handle_whoami(store: PddbStore) -> Result<String, String> {
         Err(e) => Err(format!("{e}")),
     }
 }
+
+#[cfg(test)]
+mod send_test;
 
 #[cfg(test)]
 mod tests {
