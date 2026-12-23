@@ -58,6 +58,8 @@ jobs:
 
       - name: Install RISC-V toolkit
         working-directory: xous-core
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: cargo xtask install-toolkit --force --no-verify
 
       - name: Clean out old xous-core target directory (in case of libstd change)

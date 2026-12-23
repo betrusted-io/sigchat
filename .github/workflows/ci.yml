@@ -87,6 +87,7 @@ jobs:
         working-directory: xous-core
         env:
           RUSTUP_TOOLCHAIN: ${{ env.SIGCHAT_TOOLCHAIN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: cargo xtask install-toolkit
 
       - name: Cross-build for riscv32imac-unknown-xous-elf (t3)
