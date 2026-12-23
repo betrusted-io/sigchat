@@ -1435,7 +1435,7 @@ fn deliver_message(app: &mut AppStub, sigchat: &SigChat, m: InboundMessage) {
                 app.store.push_incoming(uuid, author_label, body, timestamp, group);
             }
             GateOutcome::GatePending => {
-                app.reqs.buffer_pending(
+                let dropped = app.reqs.buffer_pending(
                     uuid,
                     PendingMsg { author_label, body, timestamp, group },
                     sender_phone,
@@ -1450,7 +1450,9 @@ fn deliver_message(app: &mut AppStub, sigchat: &SigChat, m: InboundMessage) {
                 }
                 if matches!(app.screen, Screen::Thread { uuid: current } if current == uuid) {
                     open_pending_thread(app, sigchat, uuid);
-                } else if matches!(app.screen, Screen::Home) {
+                } else if matches!(app.screen, Screen::Home)
+                    || matches!(app.screen, Screen::Thread { uuid: current } if dropped == Some(current))
+                {
                     show_overview(app, sigchat);
                 }
                 return;

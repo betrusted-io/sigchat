@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use presage_store_pddb::KvBackend;
@@ -9,6 +9,8 @@ use crate::dialogue::{SendStatus, ThreadMessage};
 pub const DICT_REQUEST_STATE: &str = "signal.request_state";
 
 pub const PENDING_BUFFER_CAP: usize = crate::INBOX_CAPACITY;
+
+const PENDING_REQUESTS_MAX: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestState {
@@ -98,12 +100,19 @@ pub struct RequestStore {
     backend: Arc<dyn KvBackend>,
     states: HashMap<Uuid, RequestState>,
     pending: HashMap<Uuid, PendingRequest>,
+    arrivals: VecDeque<Uuid>,
     loaded: bool,
 }
 
 impl RequestStore {
     pub fn new(backend: Arc<dyn KvBackend>) -> Self {
-        Self { backend, states: HashMap::new(), pending: HashMap::new(), loaded: false }
+        Self {
+            backend,
+            states: HashMap::new(),
+            pending: HashMap::new(),
+            arrivals: VecDeque::new(),
+            loaded: false,
+        }
     }
 
     fn ensure_loaded(&mut self) {
@@ -130,8 +139,9 @@ impl RequestStore {
             };
             match self.backend.get(DICT_REQUEST_STATE, &k) {
                 Ok(Some(v)) => match RequestState::from_bytes(&v) {
+                    Some(RequestState::Pending) => {}
                     Some(s) => {
-                        self.states.insert(uuid, s);
+                        self.states.entry(uuid).or_insert(s);
                     }
                     None => log::warn!(
                         "sigchat/msgreq: request_state value for {} unrecognized; treated as absent",
@@ -185,7 +195,7 @@ impl RequestStore {
         }
     }
 
-    pub fn buffer_pending(&mut self, uuid: Uuid, mut msg: PendingMsg, phone: Option<String>) {
+    pub fn buffer_pending(&mut self, uuid: Uuid, mut msg: PendingMsg, phone: Option<String>) -> Option<Uuid> {
         self.ensure_loaded();
         if crate::dialogue::looks_like_raw_uuid(&msg.author_label) {
             if let Some(known) = self.pending.get(&uuid).and_then(|p| {
@@ -198,8 +208,18 @@ impl RequestStore {
                 msg.author_label = known;
             }
         }
-        if self.states.get(&uuid) != Some(&RequestState::Pending) {
-            self.persist(uuid, RequestState::Pending);
+        self.states.insert(uuid, RequestState::Pending);
+        let mut dropped = None;
+        if !self.pending.contains_key(&uuid) {
+            if self.arrivals.len() >= PENDING_REQUESTS_MAX {
+                dropped = self.arrivals.pop_front();
+            }
+            if let Some(oldest) = dropped {
+                self.pending.remove(&oldest);
+                self.states.remove(&oldest);
+                log::warn!("sigchat/msgreq: request list full; dropped the oldest request");
+            }
+            self.arrivals.push_back(uuid);
         }
         let entry = self.pending.entry(uuid).or_insert_with(|| PendingRequest {
             msgs: Vec::new(),
@@ -215,17 +235,20 @@ impl RequestStore {
             entry.msgs.remove(0);
         }
         entry.msgs.push(msg);
+        dropped
     }
 
     pub fn accept(&mut self, uuid: Uuid) -> Vec<PendingMsg> {
         self.ensure_loaded();
         self.persist(uuid, RequestState::Accepted);
+        self.arrivals.retain(|u| *u != uuid);
         self.pending.remove(&uuid).map(|p| p.msgs).unwrap_or_default()
     }
 
     pub fn reject(&mut self, uuid: Uuid) {
         self.ensure_loaded();
         self.persist(uuid, RequestState::Rejected);
+        self.arrivals.retain(|u| *u != uuid);
         self.pending.remove(&uuid);
     }
 
@@ -250,6 +273,7 @@ impl RequestStore {
     pub fn wipe(&mut self) {
         self.states.clear();
         self.pending.clear();
+        self.arrivals.clear();
         if let Err(e) = self.backend.delete_dict(DICT_REQUEST_STATE) {
             log::warn!("sigchat/msgreq: request_state wipe failed ({})", e);
         }
@@ -410,6 +434,41 @@ mod tests {
     }
 
     #[test]
+    fn a_flood_of_requests_keeps_the_newest_and_stores_none() {
+        let backend = Arc::new(MockBackend::new());
+        let mut s = store_over(&backend);
+        s.note_exempt(uuid_a(), "test");
+        for i in 0..5_000u64 {
+            s.buffer_pending(Uuid::from_u128(1_000 + i as u128), msg("spam", 9_000 - i), None);
+        }
+        assert_eq!(s.pending_threads().count(), PENDING_REQUESTS_MAX);
+        assert_eq!(s.states.len(), PENDING_REQUESTS_MAX + 1);
+        assert_eq!(s.arrivals.len(), PENDING_REQUESTS_MAX);
+        assert!(s.is_pending(Uuid::from_u128(5_999)), "the last to arrive is kept");
+        assert!(!s.is_pending(Uuid::from_u128(1_000)), "the first to arrive is gone");
+        assert_eq!(s.state(uuid_a()), Some(RequestState::Accepted));
+        assert_eq!(backend.list_keys(DICT_REQUEST_STATE).unwrap(), vec![uuid_a().simple().to_string()]);
+    }
+
+    #[test]
+    fn an_answered_request_makes_room_and_a_full_list_names_what_it_drops() {
+        let mut s = fresh();
+        let id = |i: usize| Uuid::from_u128(i as u128 + 1);
+        for i in 0..PENDING_REQUESTS_MAX {
+            assert_eq!(s.buffer_pending(id(i), msg("hi", 1), None), None);
+        }
+        assert_eq!(s.buffer_pending(id(0), msg("again", 2), None), None, "a known request needs no room");
+        s.accept(id(0));
+        s.reject(id(1));
+        assert_eq!(s.buffer_pending(id(100), msg("hi", 3), None), None);
+        assert_eq!(s.buffer_pending(id(101), msg("hi", 4), None), None);
+        assert_eq!(s.buffer_pending(id(102), msg("hi", 5), None), Some(id(2)));
+        assert_eq!(s.state(id(0)), Some(RequestState::Accepted));
+        assert_eq!(s.state(id(1)), Some(RequestState::Rejected));
+        assert_eq!(s.state(id(2)), None);
+    }
+
+    #[test]
     fn first_phone_seen_is_kept() {
         let mut s = fresh();
         s.buffer_pending(uuid_a(), msg("a", 1), None);
@@ -452,8 +511,7 @@ mod tests {
         a.buffer_pending(uuid_b(), msg("spam", 200), None);
         let mut b = store_over(&backend);
         assert_eq!(b.state(uuid_a()), Some(RequestState::Accepted));
-        assert_eq!(b.state(uuid_b()), Some(RequestState::Pending));
-        assert!(b.pending(uuid_b()).is_none(), "preview buffer is RAM-only (decision 8)");
+        assert_eq!(b.state(uuid_b()), None, "an unanswered request is kept in memory only");
         assert_eq!(gate_decision(b.state(uuid_a()), false), GateOutcome::Deliver);
         assert_eq!(gate_decision(b.state(uuid_b()), false), GateOutcome::GatePending);
     }
@@ -484,6 +542,15 @@ mod tests {
         backend.put(DICT_REQUEST_STATE, &uuid_a().simple().to_string(), b"X").unwrap();
         let mut s = store_over(&backend);
         assert_eq!(s.state(uuid_a()), None, "junk value never blocks or accepts anyone");
+    }
+
+    #[test]
+    fn a_pending_state_stored_by_an_older_build_is_ignored() {
+        let backend = Arc::new(MockBackend::new());
+        backend.put(DICT_REQUEST_STATE, &uuid_a().simple().to_string(), b"P").unwrap();
+        let mut s = store_over(&backend);
+        assert_eq!(s.state(uuid_a()), None);
+        assert!(s.note_exempt(uuid_a(), "test"));
     }
 
     #[test]
