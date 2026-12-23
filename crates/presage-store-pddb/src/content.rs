@@ -76,6 +76,7 @@ struct StoredMessage {
 }
 
 impl StoredMessage {
+    #[cfg(test)]
     fn from_content(content: Content) -> Self {
         let Content { metadata, body } = content;
         let body_proto = body.into_proto().encode_to_vec();
@@ -118,6 +119,13 @@ impl StoredMessage {
 
         Content::from_proto(proto, metadata).map_err(|e| Error::Decode(format!("Content::from_proto: {e:?}")))
     }
+}
+
+#[cfg(test)]
+pub(crate) fn store_like_an_earlier_build(store: &PddbStore, thread: &Thread, message: Content) {
+    let key = message_key(message.metadata.timestamp);
+    let stored = StoredMessage::from_content(message);
+    backend_put_json(&*store.backend, &thread_dict_name(thread), &key, &stored).unwrap();
 }
 
 fn serialize_profile_key(pk: &ProfileKey) -> Result<Vec<u8>, Error> {
@@ -287,10 +295,7 @@ impl ContentsStore for PddbStore {
         Ok(())
     }
 
-    async fn add_sticker_pack(&mut self, pack: &StickerPack) -> Result<(), Error> {
-        let dict_key = sticker_pack_key(&pack.id);
-        backend_put_json(&*self.backend, DICT_STICKER_PACKS, &dict_key, pack)
-    }
+    async fn add_sticker_pack(&mut self, _pack: &StickerPack) -> Result<(), Error> { Ok(()) }
 
     async fn sticker_pack(&self, id: &[u8]) -> Result<Option<StickerPack>, Error> {
         let dict_key = sticker_pack_key(id);
@@ -318,12 +323,7 @@ impl ContentsStore for PddbStore {
         Ok(items.into_iter())
     }
 
-    async fn save_message(&self, thread: &Thread, message: Content) -> Result<(), Error> {
-        let dict = thread_dict_name(thread);
-        let key = message_key(message.metadata.timestamp);
-        let stored = StoredMessage::from_content(message);
-        backend_put_json(&*self.backend, &dict, &key, &stored)
-    }
+    async fn save_message(&self, _thread: &Thread, _message: Content) -> Result<(), Error> { Ok(()) }
 
     async fn delete_message(&mut self, thread: &Thread, timestamp: u64) -> Result<bool, Error> {
         let dict = thread_dict_name(thread);

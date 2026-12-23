@@ -772,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn sticker_pack_round_trip() {
+    fn a_sticker_pack_is_not_stored_and_an_old_one_can_still_be_removed() {
         let mut store = PddbStore::with_mock_backend();
         let pack = presage::store::StickerPack {
             id: vec![1, 2, 3, 4],
@@ -786,6 +786,10 @@ mod tests {
         };
         block_on(async {
             store.add_sticker_pack(&pack).await.unwrap();
+            assert!(store.sticker_pack(&pack.id).await.unwrap().is_none());
+            assert!(!store.remove_sticker_pack(&pack.id).await.unwrap());
+
+            backend_put_json(&*store.backend, "signal.sticker_packs", "01020304", &pack).unwrap();
             let loaded = store.sticker_pack(&[1, 2, 3, 4]).await.unwrap().unwrap();
             assert_eq!(loaded.manifest.title, "Test");
 
@@ -798,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn message_round_trip_and_range() {
+    fn a_message_is_not_stored_and_old_ones_can_still_be_read() {
         use presage::libsignal_service::content::{Content, ContentBody, Metadata};
         use presage::libsignal_service::proto;
         use presage::libsignal_service::protocol::DeviceId;
@@ -830,8 +834,14 @@ mod tests {
         }
 
         block_on(async {
+            store.save_message(&thread, build_content(ServiceId::Aci(aci), 100)).await.unwrap();
+            assert!(store.message(&thread, 100).await.unwrap().is_none());
+            assert_eq!(store.messages(&thread, ..).await.unwrap().count(), 0);
+            assert!(!store.delete_message(&thread, 100).await.unwrap());
+
             for ts in [100u64, 200, 300] {
-                store.save_message(&thread, build_content(ServiceId::Aci(aci), ts)).await.unwrap();
+                let message = build_content(ServiceId::Aci(aci), ts);
+                content::store_like_an_earlier_build(&store, &thread, message);
             }
 
             let msg = store.message(&thread, 200).await.unwrap().unwrap();
