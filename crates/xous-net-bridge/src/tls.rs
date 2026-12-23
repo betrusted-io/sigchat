@@ -83,16 +83,9 @@ pub fn build_tls_config(roots: RootCertStore, alpn: &[&[u8]]) -> Arc<ClientConfi
     Arc::new(config)
 }
 
-pub fn webpki_roots() -> RootCertStore { RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() } }
-
 pub fn signal_production_roots() -> RootCertStore {
     parse_pem_roots(include_bytes!("../certs/signal-production.pem"))
         .expect("Signal production root CA bundled at build time should parse")
-}
-
-pub fn signal_staging_roots() -> RootCertStore {
-    parse_pem_roots(include_bytes!("../certs/signal-staging.pem"))
-        .expect("Signal staging root CA bundled at build time should parse")
 }
 
 fn parse_pem_roots(pem: &[u8]) -> io::Result<RootCertStore> {
@@ -193,10 +186,6 @@ pub fn tls_connect_with_config(host: &str, port: u16, config: Arc<ClientConfig>)
     Ok(stream)
 }
 
-pub fn tls_connect(host: &str, port: u16, roots: RootCertStore, alpn: &[&[u8]]) -> io::Result<RustlsStream> {
-    tls_connect_with_config(host, port, build_tls_config(roots, alpn))
-}
-
 #[cfg(test)]
 mod counting_store_tests {
     use rustls::pki_types::ServerName;
@@ -219,7 +208,7 @@ mod counting_store_tests {
 
     #[test]
     fn build_tls_config_reuses_the_active_counter() {
-        let roots = webpki_roots();
+        let roots = signal_production_roots();
         let _c1 = build_tls_config(roots.clone(), &[]);
         let _c2 = build_tls_config(roots, &[]);
         let counter = active_counter_for_tests().expect("counter installed");

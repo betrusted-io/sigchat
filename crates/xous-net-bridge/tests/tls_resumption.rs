@@ -10,7 +10,7 @@ use rustls::client::{ClientSessionStore, Resumption, Tls12ClientSessionValue, Tl
 use rustls::pki_types::{PrivatePkcs8KeyDer, ServerName};
 use rustls::server::ServerConnection;
 use rustls::{ClientConfig, NamedGroup, RootCertStore, ServerConfig};
-use xous_net_bridge::{RustlsStream, tls_connect_with_config};
+use xous_net_bridge::{RustlsStream, build_tls_config, tls_connect_with_config};
 
 struct CountingStore {
     tls13: Mutex<Vec<(ServerName<'static>, Tls13ClientSessionValue)>>,
@@ -159,7 +159,22 @@ fn shared_arc_clientconfig_enables_session_resumption() {
     assert!(
         takes >= 1,
         "expected second handshake to consume a ticket from cache (inserts={inserts}, takes={takes}). \
-         If this fails, Stage 0's shared-Arc invariant is broken — the second handshake's ClientConfig \
-         is not the one that received the first handshake's ticket.",
+         If this fails, the second handshake's ClientConfig is not the one that received the first \
+         handshake's ticket.",
     );
+}
+
+#[test]
+fn a_config_built_for_each_call_connects_every_time() {
+    let (_cert, cert_der, key_der, roots) = mint_self_signed();
+    let port = pick_port();
+    let server = run_server(port, 2, build_test_server_config(cert_der, key_der));
+    thread::sleep(Duration::from_millis(50));
+
+    for _ in 0..2 {
+        let config = build_tls_config(roots.clone(), &[]);
+        let mut stream = tls_connect_with_config("localhost", port, config).expect("connect");
+        drive_client_handshake(&mut stream);
+    }
+    server.join().expect("server thread");
 }
