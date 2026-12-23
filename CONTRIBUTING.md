@@ -1,179 +1,141 @@
 # Contributing
 
-The merged pull requests are this project's history. The code says
-what it does now; only the PR log says why it got that way, what was
-tried and abandoned, and what was measured on real hardware. Someone
-reading it in a year — or an agent opening its first PR here — should
-be able to reconstruct the reasoning without asking anyone.
+The merged pull requests are this project's history. The code says what
+it does now; the pull requests say why it got that way, what was tried
+and dropped, and what was measured on real hardware. Someone reading
+them in a year should be able to follow the reasoning without asking
+anyone.
 
-That is the whole reason for this file. Everything below serves it.
+[BUILDING.md](BUILDING.md) gets you to a working build, and
+[tests/README.md](tests/README.md) says which tests a change needs.
 
 ## What a pull request says
 
-Write it for a person. The reader might be you in a year, or someone
-who just unboxed a Precursor and wants to know why sending was slow.
-They do not have your last three weeks in their head, and they do not
-know what a `BufferingBackend` is. Say enough that they don't have to
-open the diff to follow you.
+Write it for a person: yourself in a year, or someone who just unboxed a
+Precursor and wants to know why sending was slow. They have not followed
+your last three weeks, and they do not know what a `BufferingBackend`
+is. Say enough that they need not open the diff to follow you.
 
-Four beats, in prose. Most PRs here fit in one to three paragraphs.
+Four things, in prose, usually in one to three paragraphs:
 
-1. **What someone would notice** — the symptom, in plain words.
-2. **Why it happened** — the mechanism, and the number that proves it.
-3. **What you changed.**
-4. **What is still broken**, what you did not test, and `Closes #N`.
+1. What someone would notice: the symptom, in plain words.
+2. Why it happened: the mechanism, and the number that proves it.
+3. What you changed.
+4. What is still broken, what you did not test, and `Closes #N`.
 
 Start where the reader is. "Wiping settings looks like the device has
-crashed" lands before any sentence about flash sector counts does.
-Then earn it — the mechanism is what turns the first sentence from a
-complaint into a finding.
+crashed" comes before any sentence about flash sectors. Dense material
+belongs in the commit messages, and there you can go as deep as you
+like.
 
-The dense material belongs in the commit messages, and there you can
-go as deep as you like. A PR body is the human-facing summary of a
-branch; `git log` is where the reasoning lives in full.
+An example, adapted from a fix to the build instructions:
 
-A whole PR body, for a one-line fix to the build instructions:
-
-> Follow our USB setup instructions on Arch and the flashing tool
-> still can't open the device. The rule file was named
-> `99-precursor.rules`, and systemd hands out the permission from
-> `73-seat-late.rules` — so by the time our rule ran, the thing that
-> reads it had already finished. Renamed to `70-precursor.rules`,
-> with a line saying why the number matters.
+> Follow our USB setup instructions on Arch and the flashing tool still
+> can't open the device. The rule file was named `99-precursor.rules`,
+> and systemd hands out the permission from `73-seat-late.rules`, so by
+> the time our rule ran, the thing that reads it had already finished.
+> Renamed to `70-precursor.rules`, with a line saying why the number
+> matters.
 >
-> The troubleshooting table further down had the same problem twice
-> over: it still carried the old pre-`uaccess` recipe, which fails on
-> Arch and Fedora for a different reason, so anyone who skipped to it
-> got advice contradicting the setup section. It now points back at
-> that section instead of repeating a second recipe.
+> The troubleshooting table had the same problem, and an older recipe
+> that fails on Arch and Fedora for a different reason. It now points
+> back at the setup section instead of repeating a second recipe.
 >
-> Not tested on Fedora or Debian — only Arch, where it was reported.
+> Not tested on Fedora or Debian, only on Arch, where it was reported.
 >
-> Closes #77 — reported by @nworbnhoj, who found the systemd issue
-> that explains the ordering.
+> Closes #N, reported by @name, who found the systemd issue that
+> explains the ordering.
 
-Symptom, cause, fix, what wasn't checked, credit. No headings, no
-summary of its own diff, nothing a reader takes on faith. Someone who
-has never heard of udev still learns what broke and why.
+Symptom, cause, fix, what was not checked, credit.
 
-
-**Titles** follow xous-core: a lowercase plain-English subject, with
-an optional component in front (`pddb: ...`, `docs: ...`) and no
-`fix(scope):` or `feat:` prefix. We merge with merge commits rather
-than squashing, so the title is not itself recorded in git; it is
-what people scan the PR list by, which is reason enough to make it
-say something. No trailing period, under about 72 characters. A
-title should name the effect, not the file touched: "a wipe takes
+**Write titles as xous-core does.** That means a lowercase plain-English
+subject, with an optional component in front (`pddb: ...`, `docs: ...`)
+and no `fix(scope):` or `feat:` prefix. No trailing period, under about
+72 characters. Name the effect, not the file touched: "a wipe takes
 minutes, not a minute" beats "update modal string".
 
-**One concern per PR.** Bug fixes, refactors, and doc updates go in
-separate PRs even when they touch the same file. If a change needs
-headings to stay navigable, it needs splitting instead.
+**One concern per pull request.** Bug fixes, refactors and documentation
+go in separate ones, even when they touch the same file. If a change
+needs headings to stay navigable, split it.
 
-**Claims need their evidence inline.** Don't write "much faster" —
-write the number and where it came from. `#73` earns its conclusion
-in one sentence: "~25 flash sector operations per 17 KiB record, at
-~100 ms each on PVT2." A reader can check that. "Significantly
-improves wipe performance" is not checkable and is not worth typing.
+**Claims need their evidence inline.** Don't write "much faster"; write
+the number and where it came from. "About 25 flash sector operations per
+17 KiB record, at about 100 ms each on a PVT2" can be checked.
+"Significantly improves wipe performance" cannot. If a claim rests on
+something you did not run, say so. The honest form is "hardware-verified
+2026-07-31, send round-trip 10.7 s"; the dishonest form is a ticked
+checkbox next to a test nobody ran.
 
-If a claim rests on something you did not run, say so. The honest
-form is "hardware-verified 2026-07-31, send round-trip 10.7 s"; the
-dishonest form is a ticked checkbox next to a test nobody ran.
+**Say what you don't know.** Name the remaining risk, the hang you
+couldn't reproduce, the part you didn't test. Unqualified confidence in a
+security-relevant change is a defect.
 
-**Say what you don't know.** Name the residual risk, the hang you
-couldn't reproduce, the part you didn't test. Upstream this is the
-house habit — bunnie merges a TOCTOU fix saying "This should finally
-thoroughly eliminate the TOCTOU risk on swap, I hope", and elsewhere
-records that a fix he shipped was not the bug he was chasing. Write
-that way here. Unqualified confidence in a security-relevant change
-is a defect, not a style choice.
+**Every link must resolve for a stranger.** A path in your private notes
+is a dead end that looks like evidence. Quote the three relevant lines of
+the log instead, or leave it out. A serial log holds identifiers and
+typed keys: pass the lines through `tests/precursor/mask.sh` and read
+the result first ([The serial log](docs/ARCHITECTURE.md#the-serial-log)).
 
-**Every link must resolve for a stranger.** Several older PRs cite
-paths under a maintainer-private `notes/` workspace. To any other
-reader those are dead ends that look like evidence. Quote the three
-relevant lines of UART instead, or leave it out.
-
-**Name sections, don't number them.** Write "the USB access step in
-BUILDING.md", not "BUILDING.md §0". The `§` reads like a statute, and
-section numbers rot the moment anyone inserts a heading — a name
-still finds the right place after the document moves around. Link to
-the heading where you can.
+**Name sections, don't number them.** Write "the clone section of
+BUILDING.md", not "BUILDING.md section 1". Numbers go wrong as soon as
+someone inserts a heading. Link to the heading where you can.
 
 ## What an issue says
 
-Issues take plain descriptive titles — they name a symptom, not a
-change type. Lead with where the
-problem came from and what is concretely broken, with file cites.
-Then the shape of a fix as a short list, then sequencing. `#40` is
-the model: provenance, the defect with `lib.rs` cites, four bullets
-of intended shape, then "Sequencing: before any retry-loop rework."
-
-State effort if you know it. Don't design the fix in the issue; that
-is what the PR is for.
+Give it a plain title that names the symptom. Lead with where the problem
+came from and what is broken, with file and line. Then the shape of a fix
+as a short list, then what has to happen before or after it, and the
+effort if you know it. Don't design the fix in the issue; that is what
+the pull request is for.
 
 ## Commit messages
 
-Same style as PR titles: lowercase, plain English, no trailing period.
-Body only when the subject can't carry it — and then explain why,
-not what. `git blame` and the diff already cover what.
+Same style as titles: lowercase, plain English, no trailing period. Add a
+body only when the subject can't carry it, and then explain why, not
+what; the diff already shows what. Wrap bodies at 72 columns.
 
-Wrap bodies at 72 columns so `git log` stays readable indented.
+`Closes #N` goes in the pull request description, not in the commit
+message: every time a commit that names an issue is rebased, the issue is
+notified again.
 
-`Closes #N` goes in the PR description, not the commit message. On a
-rebase, an issue number in a commit re-notifies the issue every time
-— rust-lang/rust avoids it for exactly this reason.
-
-One logical change per commit. A PR whose commits each need a
-paragraph of explanation is usually several PRs.
+One logical change per commit. A pull request whose commits each need a
+paragraph of explanation is usually several pull requests.
 
 ## Release notes
 
-Written for someone deciding whether to flash the thing. Lead with
-what now works and what it was verified against, then fixes as cause
-and consequence, then limits plainly stated. The v0.3 notes are the
-template — including the closing line that says "1:1 text only — no
-group chats, no attachments," which is the most useful sentence in
-them.
+Written for someone deciding whether to flash the thing. Lead with what
+now works and what it was verified against, then fixes as cause and
+consequence, then the limits. The
+[v0.3 notes](https://github.com/tunnell/xous-app-signal/releases/tag/v0.3)
+in the earlier repository are the template, including the line that says
+"1:1 text only", which is the most useful sentence in them.
+[RELEASING.md](RELEASING.md#publish) says what the notes must name.
 
 ## Security-relevant changes
 
-This is a messaging client on a device people are asked to trust, so
-the language around security carries weight. Four rules, each lifted
-from a project that does this well.
-
 **Say what an attacker gained before and does not gain now.** If you
-can't write that sentence, you have a bug fix, not a security fix —
-call it a bug fix. "Fixed a security issue" tells a reader nothing
-they can act on.
+can't write that sentence, you have a bug fix, so call it one. "Fixed a
+security issue" tells a reader nothing they can act on.
 
-**Name who is not affected.** rustls does this in nearly every
-advisory: "Callers which do not call `complete_io()` are not
-affected." Here that usually means which pins, which firmware
-revision, or whether the device has to be unlocked already.
+**Name who is not affected.** Here that usually means which dependency
+pins, which firmware revision, or whether the device has to be unlocked
+already.
 
-**Bound the compromise in the same sentence that admits it.** From
-WireGuard's known-limitations page: a traffic log plus a key
-compromise "would enable an attacker to figure out who has sent
-handshakes, but not what data is inside of them." Admitting the
-weakness and scoping it are one act, not two.
+**Bound the compromise in the same sentence that admits it.** Next to
+what an attacker learns, say what stays out of reach.
 
-**Severity comes from specificity, not adjectives.** OpenSSH writes
-"requires on average 6-8 hours of continuous connections" rather than
-"hard to exploit." Sequoia writes "low-severity as Rust correctly
-detects the out of bounds access and panics" rather than "minor."
+**Show severity with specifics, not adjectives.** Say what an attack
+needs, not "hard to exploit", and what it leads to, not "minor".
 
-And when a change is security-shaped but fixes nothing exploitable,
-say so plainly. rustls merged one whose entire body was: "It is a
-logic error to verify a signature with an unidentified key. This is a
-structural robustness improvement, with no runtime effect."
+When a change looks like a security fix but closes nothing exploitable,
+say so.
 
-Vulnerabilities do not go in a PR. Use GitHub's private
-vulnerability reporting on this repository (Security → Report a
-vulnerability); if that is unavailable, open an issue saying only
-"security contact requested" and nothing else. Never put
-reproduction details, captured traffic, or account identifiers in a
-public issue — a PCAP of real Signal traffic carries phone numbers
-and ACIs.
+Vulnerabilities do not go in a pull request. Use "Report a vulnerability"
+on the Security tab of this repository; if that is not available, open an
+issue saying only "security contact requested" and nothing else. Never
+put reproduction details, captured traffic or account identifiers in a
+public issue. A capture of real Signal traffic can identify the people in
+it.
 
 ## AI-assisted work
 
@@ -201,44 +163,35 @@ it came to be belong in the commit message. Notes meant for agents
 go in an `AGENTS.md` beside the code they describe.
 
 You vouch for every line you submit. "The agent wrote it" is not a
-defence of a diff you did not read. The rule about prose is
-BurntSushi's `AI_POLICY.md`, since copied into rustls: "I'm totally
-fine with coding via AI. I just don't want to be talking with one
-when I expect to be speaking with a human."
+defence of a diff you did not read.
 
 ## What we don't do
 
-Every item here appeared in this repo's own history and was dropped
-for a reason. This is a guide for writing, not a detector for
-rejecting people — surface style is a poor proxy for effort, and
-penalising it hits non-native English speakers and anyone using a
-translation tool hardest. Judge whether a contributor can explain
-their change, not whether their prose pattern-matches.
+This is a guide for writing, not a detector for rejecting people. Surface
+style says little about effort, and penalising it hits non-native English
+speakers and users of translation tools hardest. Judge whether a
+contributor can explain the change.
 
-- **Section scaffolding.** `## Summary` / `## Changes` / `## Test
-  plan` / `## Notes` on a change that fits in a paragraph. Thirteen
-  early PRs did this; the later ones don't, and they read better.
-- **Checkbox test plans.** `#31` merged with three boxes unticked.
-  Boxes invite that. Say what you ran, in past tense, in a sentence.
-- **Emoji as status markers.** ✅ / ⏸️ / ⏭️ instead of a clause.
-- **Restating the diff in prose.** GitHub renders the diff already.
-- **Tables summarising other PRs.** Link them.
-- **Copying BUILDING.md into a PR body.** Link the section.
-- **Adjective inflation.** "Comprehensive", "robust", "seamless",
-  "dramatically" standing in for a fact. If the number is good, give
-  the number. Comparative and scoped uses are fine — bunnie's
-  "slightly less hardened than your typical key" says something.
-- **Length as evidence of effort.** Median PR body here was 4,292
-  characters through `#34` and is 463 since `#49`, for changes of
-  comparable weight. The short ones are the better ones. Upstream
-  in xous-core, bunnie's median merged-PR body is 161 characters.
+- Section scaffolding: `## Summary`, `## Changes`, `## Test plan` on a
+  change that fits in a paragraph.
+- Checkbox test plans. They get merged with boxes unticked. Say what you
+  ran, in the past tense, in a sentence.
+- Emoji as status markers.
+- Restating the diff in prose. GitHub shows the diff already.
+- Tables summarising other pull requests. Link them.
+- Copying BUILDING.md into a description. Link the section.
+- Inflated words such as "dramatically" standing in for a fact. If the
+  number is good, give the number. Comparisons are fine if they say
+  something.
+- Length as evidence of effort. The short descriptions are the better
+  ones.
 
 ## Review and branches
 
-PRs target `dev`. `main` moves only by release merge, so a `Closes
-#N` on a `dev` PR won't shut the issue until that release lands —
-that is expected, not a bug.
+Pull requests go to `main`, the only branch that development uses. They
+are merged with a merge commit, not squashed, so each of your commits
+stays in the history.
 
-CI must be green before merge, `rustfmt` included; it runs under the
-nightly that `tests/ci/run.sh` pins, matching `rustfmt.toml`. See
-[BUILDING.md](BUILDING.md) for the build.
+CI must be green before merge. It runs `tests/ci/run.sh`, which you can
+run yourself first; [tests/README.md](tests/README.md) lists what it
+checks and which toolchains it needs.
