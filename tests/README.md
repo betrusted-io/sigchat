@@ -1,132 +1,137 @@
-# tests — choosing how to test a change
+# Testing sigchat
 
-Three testing approaches are available for sigchat, plus pure unit
-tests. Each has a different cost / coverage tradeoff. This file
-helps you pick. Detailed how-to lives in the per-approach docs
-linked below.
+There are four ways to test a change. They differ in how long they take
+and how much of the real system they include.
 
-```
-tests/
-├── hosted/      ← Xous kernel running as a Linux process
-├── renode/      ← rv32 SoC emulator harnesses
-└── precursor/   ← real Precursor PVT2 hardware (manual, UART-observed)
-```
-
-Plus the in-repo unit-test suite (`cargo test --features hosted
--p sigchat`): those live alongside the code
-they exercise, not under `tests/`.
-
----
-
-## At a glance
-
-| Approach | Cost / cycle | What it covers | What it misses |
+| | What runs | Time | What it does not show |
 |---|---|---|---|
-| **Unit tests** (`cargo test --features hosted -p sigchat`) | seconds | Pure data modules (dialogue summarization, read-state aggregation, name fallback ordering) | Anything touching IPC, network, GAM, PDDB |
-| **Hosted** ([`tests/hosted/`](hosted/)) | seconds-to-minutes | Full Xous kernel + services + sigchat, real Wi-Fi via host kernel, real Signal-server round-trips, GAM rendered to a window | rv32 net stack bugs, WF200 SPI bugs, FPGA gateware bugs, real-PDDB-encryption interactions |
-| **Renode** ([`tests/renode/`](renode/)) | minutes (slow emulator) | rv32 instruction-level fidelity, real loader, real kernel, almost-real net stack | WF200 SPI (no peripheral model), real Signal-server (no internet from inside the emulator without proxy work), wall-clock timing bugs |
-| **Precursor** ([`tests/precursor/`](precursor/)) | ~30 min/cycle (build + flash) | Everything: rv32 net stack, WF200 SPI, FPGA gateware, real PDDB, real timing, real RF | Slow iteration; no breakpoints (UART only) |
+| Unit tests | the logic of the crates, as ordinary Rust tests on your computer | seconds, once built | anything between processes: the screen, the PDDB (the Precursor's encrypted storage), linking |
+| [Hosted mode](hosted/README.md) | Xous, its services and sigchat as Linux programs, with the screen in a window and the real Signal servers | minutes | the Precursor's processor, Wi-Fi chip, network code and timing |
+| Renode | an image like the device's, in an emulator | minutes | the network: the robots, as test scripts for Renode are called, do not use it |
+| [Precursor](precursor/README.md) | the device itself, watched over its serial port | about 30 minutes to build and flash, and you need a Precursor | the inside of the running program: there is no debugger, so you see the screen and, through a Raspberry Pi, the serial log |
 
----
+Setting up each of them is described in [BUILDING.md](../BUILDING.md).
 
-## Pros / cons
+## The checks: `tests/ci/run.sh`
 
-### Unit tests
+One script runs the checks that need no screen, emulator or Signal
+account, and two that need a Precursor. CI calls the same script. It
+takes one or more tiers and needs the xous-core checkout beside this
+repository.
 
-**Pros:** instantaneous feedback. No external dependencies (no
-Wi-Fi, no Signal account, no hardware, no X11). The right test
-to run on every commit. The right smoke check for a fresh
-contributor's toolchain.
+```sh
+tests/ci/run.sh t0 t1
+```
 
-**Cons:** only covers pure-data modules. Anything that goes
-through Xous IPC, the network stack, GAM, or PDDB is out of
-scope.
+| Tier | What it does |
+|---|---|
+| `t0` | `cargo metadata --locked`, rustfmt on all five crates, trailing whitespace, shell syntax, and a check that no log call prints an account identifier or message text in full |
+| `t1` | `cargo check` and the unit tests of every crate, with the feature `hosted` |
+| `t3` | release build of sigchat for the device; needs the [Xous library](../BUILDING.md#pin-the-rust-toolchain) |
+| `deny` | `cargo deny` on advisories, bans and sources, but not licences; skipped with a message if cargo-deny is not installed |
+| `hw-preflight` | read-only look at the rig, a Raspberry Pi that carries the Precursor's debug board: is the device there, is the serial log running and free of panics, is nothing being flashed; needs `PI_HOST` |
+| `hw-device` | flashes, through the rig, the image you built and runs the [device test](precursor/README.md#the-device-test); needs a device that is already linked, `PI_HOST`, `PIN_FILE` and `EXPECT_SHA256` |
 
-**Run:** `cargo test --features hosted -p sigchat`
+Without arguments the script lists the tiers and the variables it reads.
+There is no `t2`. Each step prints one line, `PASS` or `FAIL`; the steps
+of the first four tiers leave their logs in `target/ci/`.
 
-### Hosted
+`t0` checks the format with a dated nightly, because `rustfmt.toml` sets
+options that stable rustfmt does not have. To install it:
 
-**Pros:** the workhorse. Boots in seconds, exercises the same
-Signal-protocol code paths as hardware, uses your real Wi-Fi
-via the host kernel, talks to the real Signal server, renders
-the real GAM UI to a minifb window labelled "Precursor". Right
-place for UI iteration and most logic-bug fixes.
+```sh
+rustup toolchain install nightly-2026-09-07 --profile minimal
+rustup component add rustfmt --toolchain nightly-2026-09-07
+```
 
-**Cons:** doesn't catch rv32-specific issues — the std-side net
-encoding bugs we hit on hardware were invisible here because
-Linux's std net path is correct. Doesn't exercise the WF200
-Wi-Fi chip, FPGA gateware, or real PDDB encryption code paths.
+On GitHub, `ci.yml` runs `t0`, `t1`, `t3` and `deny` for every pull
+request and every push to `main`. Two more workflows run weekly and on
+demand. `renode-ci.yml` builds an image and runs the smoke robot, which
+checks only that the image boots and sigchat starts.
+`capability-parity.yml` compares the capabilities that Signal's server
+knows, the features a device can say it supports, with those sigchat
+sends when it links.
 
-**Run:** see [`tests/hosted/README.md`](hosted/README.md). Cheapest
-end-to-end is `bash tests/hosted/test_link_qr.sh` (boots
-hosted, drives launcher to the QR screen, gates on the
-provisioning URL appearing in kernel log).
+## Hosted mode
 
-### Renode
+This is where most work on the user interface and the logic is done.
+[hosted/README.md](hosted/README.md) describes the scripts. The simplest
+needs no Signal account: it starts sigchat and checks that the link
+address, the text inside the QR code, reaches the screen. No hosted test
+sends a message from sigchat; only the device test does.
 
-**Pros:** rv32 instruction-level fidelity. Catches some bugs
-that hosted misses (anything sensitive to the rv32 ABI or
-loader) without burning a 30-minute hardware flash cycle.
+A pass here is not proof for the device. The network code underneath is
+Linux's, and some bugs of the device's own network code could not be seen
+in hosted mode. Slow connections, idle websockets and memory allocation
+behave differently too.
 
-**Cons:** slow. No WF200 peripheral model — anything Wi-Fi-
-adjacent doesn't repro. Reaching the real Signal server from
-inside the emulator requires proxy plumbing we haven't set up.
-Has historically not caught the bugs that bit us in production
-(those were all timing-, scheduling-, or net-encoding-related).
-**Not actively used in this project's day-to-day workflow.**
+## Renode
 
-**Run:** `tests/renode/run-renode-tests.sh` — documented in
-BUILDING.md step 2.7. Reach for it only when
-you have a bug that repros on rv32 but not in hosted, and you
-don't have a Precursor handy.
+```sh
+bash tests/renode/run-renode-tests.sh          # the smoke robot
+bash tests/renode/run-renode-tests.sh --all    # both robots
+```
 
-### Precursor (real hardware)
+The script builds sigchat, bundles an image and starts it in the
+emulator. [BUILDING.md](../BUILDING.md#renode) says how to install the
+right version of Renode.
 
-**Pros:** the only path that catches the full set of bugs that
-matter for shipping. rv32 net stack, WF200 SPI, FPGA gateware,
-real PDDB encryption, real RF timing — all live. UART log
-captures every kernel message. Indispensable for the final
-signoff before a release.
+- `sigchat-smoke` waits until sigchat and its worker thread have started
+  and Xous asks for the unlock PIN.
+- `sigchat-pddb-unlock` goes on from there: it lets Xous format the
+  storage, sets an unlock PIN, types it and waits until the storage is
+  open. Its image has a storage area of 8 MiB, so that this takes less
+  time.
 
-**Cons:** ~30 min per cycle (build + flash). No breakpoints —
-debugging is via UART log analysis. Hardware can be bricked by
-careless flashing (gateware/loader flashes need JTAG to
-recover); always default to kernel-only (`-k`) flashes.
+Both fail if any process panics. Neither opens sigchat's screen or links
+an account.
 
-**Run:** see [`precursor/README.md`](precursor/README.md).
-**Read its "Brick prevention" section before running any flash
-command.**
+The serial logs are in `target/sigchat-ci/`, two for each test:
+`<test>-console.log`, which is the one to read, and `<test>-kernel.log`.
+Beside them is a file of 128 MiB for each test, the emulated flash
+memory, which you can delete. The test reports are in
+`tests/renode/renode-results/`.
 
----
+A pass says that this source starts, not that a certain image file does.
+The script writes its images to the place of the device image. After a
+Renode run, always build the device image again before you flash.
 
-## Branch convention (`main` vs `dev`)
+## Precursor
 
-| Branch | Purpose | What's allowed in |
-|---|---|---|
-| `main` | Released code. State of `main` is what an outside contributor following BUILDING.md will get. | Only commits that have come through `dev` and survived the release-cycle checks below. |
-| `dev` | Active development. | Everything: feature branches, half-finished work, commits whose tests haven't landed yet. |
+Only the device shows everything: its network code, the Wi-Fi chip, the
+full PDDB and the real timing. Read
+[Before you flash](../BUILDING.md#before-you-flash) and
+[Flashing](../BUILDING.md#flashing) in BUILDING.md first. With the rig,
+`tests/precursor/device-test.sh` flashes an image and exchanges messages
+with it; [precursor/README.md](precursor/README.md) describes it.
 
-**All new development happens on `dev` (or feature branches off
-`dev`).** `main` only moves when a release cycle completes:
+## What a change needs
 
-1. Unit tests pass on `dev`
-2. Hosted link smoke test runs clean
-3. **A blind walk-through of [`../BUILDING.md`](../BUILDING.md)
-   succeeds against the current `dev` tip** (catches "I changed
-   the build flow and forgot to update the doc" regressions)
-4. Hardware smoke test on a real Precursor — link, send,
-   receive — passes
-5. `dev` is fast-forward-merged to `main` and pushed
+- Every change: `t0` and `t1`.
+- Dependencies or build settings: also `t3` and `deny`.
+- The user interface or the link flow: also a run in hosted mode.
+- The network layer, the storage backend or the xous-core tag: also
+  Renode, and a run on the device if you have one. Renode does not cover
+  the network.
 
-If a release-cycle check fails, fix on `dev` and re-run — don't
-merge a partial release to `main`.
+Say in the pull request what you ran and on which of these. If you have
+no Precursor, say that; it is no obstacle to opening one.
 
-## Verification norms
+## What a release has to pass
 
-Hosted PASS is a sanity check, not a ship gate. Real verification
-for kernel-, net-, or transport-affecting changes is **rv32
-hardware** (Pi rig flash + UART tail, [`tests/precursor/`](precursor/))
-or **Renode** (`tests/renode/run-renode-tests.sh`): cold-path
-timing, WS idle-close behavior, and the Xous custom allocator all
-diverge from hosted x86_64. When framing a fix as ready, name the
-target it was verified on.
+All of these, on the commit that is to be released:
+
+1. The tiers `t0`, `t1`, `t3` and `deny`.
+2. Both Renode robots.
+3. The hosted link test, `tests/hosted/test_link_qr.sh`.
+4. [BUILDING.md](../BUILDING.md), followed from an empty directory by
+   someone who uses nothing but its text. This finds the steps that
+   changed without the document.
+5. On a Precursor, with an image built that way: link, receive a message,
+   send a message. Linking is done by hand; the
+   [device test](precursor/README.md#the-device-test) can do the other two.
+
+Say in the release notes which of these the release passed, and what was
+left out.
+
+[RELEASING.md](../RELEASING.md) has the rest of the procedure.
