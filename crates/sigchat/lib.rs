@@ -144,7 +144,6 @@ impl<'a> SigChat<'a> {
     }
 
     pub fn link_error(&self) {
-        self.chat.set_busy_state(false);
         self.modals
             .show_notification(t!("sigchat.account.link.fail", locales::LANG), None)
             .expect("notification failed");

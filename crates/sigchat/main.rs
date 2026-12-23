@@ -1877,6 +1877,10 @@ fn wrapped_main() -> ! {
 
 const RECEIVE_STATUS: &str = "Receive: ";
 
+fn ends_link_attempt(event: &Event) -> bool {
+    matches!(event, Event::LinkComplete { .. } | Event::LinkError(_) | Event::StaleStoreDetected)
+}
+
 fn handle_worker_event(
     app: &mut AppStub,
     event: Event,
@@ -1884,6 +1888,9 @@ fn handle_worker_event(
     modals_xns: &xous_names::XousNames,
     sigchat: &SigChat,
 ) {
+    if ends_link_attempt(&event) {
+        sigchat.set_busy_state(false);
+    }
     match event {
         Event::LinkUrl(url) => {
             #[cfg(feature = "link-uri-uart")]
@@ -1919,7 +1926,6 @@ fn handle_worker_event(
             app.account_unreadable = false;
             let resume = !app.linking_in_progress;
             app.linking_in_progress = false;
-            sigchat.set_busy_state(false);
             app.clear_status();
             app.account_device_name = Some(device_name);
             app.account_aci = Some(aci);
@@ -3341,6 +3347,15 @@ mod tests {
             let elsewhere = lookup_outcome(&Screen::Home, result);
             assert!(matches!(elsewhere, LookupOutcome::Hint(_)), "{:?}", elsewhere);
         }
+    }
+
+    #[test]
+    fn every_end_of_a_link_attempt_stops_the_busy_animation() {
+        let done = Event::LinkComplete { device_name: "x".into(), aci: "x".into(), phone: "x".into() };
+        for event in [done, Event::LinkError("x".into()), Event::StaleStoreDetected] {
+            assert!(ends_link_attempt(&event), "{:?}", event);
+        }
+        assert!(!ends_link_attempt(&Event::LinkUrl("x".into())));
     }
 
     fn regular_px(s: &str) -> usize {
