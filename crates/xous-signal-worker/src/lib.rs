@@ -17,15 +17,17 @@ use presage_store_pddb::PddbStore;
 use refusal::RefusalWatch;
 use xous_net_bridge::{SyncHttpClient, signal_production_roots};
 
+const WORKER_THREAD: &str = "signal-worker";
 const WORKER_STACK_BYTES: usize = 2 * 1024 * 1024;
 
 const FAILURES_UNTIL_OFFLINE: u32 = 20;
 const OFFLINE_RETRY_DELAY: Duration = Duration::from_secs(120);
 const REFUSED_RETRY_DELAY: Duration = Duration::from_secs(600);
+const MAX_RESTART_DELAY: Duration = Duration::from_secs(300);
 
 pub fn run_signal_worker(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>) -> JoinHandle<()> {
     thread::Builder::new()
-        .name("signal-worker".into())
+        .name(WORKER_THREAD.into())
         .stack_size(WORKER_STACK_BYTES)
         .spawn(move || worker_main(store, cmd_rx, event_tx))
         .expect("spawn signal-worker thread")
@@ -424,8 +426,77 @@ fn spawn_manager_task(
     event_tx: Sender<Event>,
 ) -> Sender<WorkerOp> {
     let (op_tx, op_rx) = async_channel::bounded::<WorkerOp>(8);
-    executor.spawn(manager_task(manager, store, event_tx, op_rx)).detach();
+    keep_panics_off_the_screen();
+    executor.spawn(restart_after_panic(manager, store, event_tx, op_rx)).detach();
     op_tx
+}
+
+// On Xous the default hook draws a box over the screen that stays until a reboot, even if the
+// panic is caught, and prints the message, which can hold data chosen by a sender.
+fn keep_panics_off_the_screen() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let default = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| match info.location() {
+            Some(at) if thread::current().name() == Some(WORKER_THREAD) => {
+                log::error!("worker: panicked at {}:{}", at.file(), at.line());
+            }
+            _ => default(info),
+        }));
+    });
+}
+
+#[derive(Default)]
+struct KeptState {
+    receiving: bool,
+    fetched_or_failed: std::collections::HashSet<presage::libsignal_service::prelude::Uuid>,
+    pending_unconfirmed_sends: std::collections::HashMap<u64, std::time::Instant>,
+}
+
+fn restart_delay(panics: u32) -> Duration { Duration::from_secs(1 << panics.min(16)).min(MAX_RESTART_DELAY) }
+
+async fn restart_after_panic(
+    manager: Manager<PddbStore, Registered>,
+    store: PddbStore,
+    event_tx: Sender<Event>,
+    op_rx: Receiver<WorkerOp>,
+) {
+    use futures::FutureExt;
+
+    let mut kept = KeptState::default();
+    let mut panics = 0;
+    loop {
+        let started = std::time::Instant::now();
+        let task = manager_task(manager.clone(), store.clone(), event_tx.clone(), op_rx.clone(), &mut kept);
+        if std::panic::AssertUnwindSafe(task).catch_unwind().await.is_ok() {
+            return;
+        }
+        panics = if started.elapsed() > MAX_RESTART_DELAY { 1 } else { panics + 1 };
+        let delay = restart_delay(panics);
+        log::error!("worker: manager_task panicked (panic #{}), restart in {:?}", panics, delay);
+        let text = format!("Signal stopped, starting it again in {} s", delay.as_secs());
+        let _ = event_tx.send(Event::ReceiveError(text)).await;
+
+        let mut pause = futures_timer::Delay::new(delay).fuse();
+        loop {
+            let op = futures::select! {
+                op = op_rx.recv().fuse() => op,
+                _ = pause => break,
+            };
+            let reason = "Signal is starting again, try once more".to_string();
+            let answer = match op {
+                Ok(WorkerOp::StartReceive) => {
+                    kept.receiving = true;
+                    continue;
+                }
+                Ok(WorkerOp::Send(send)) => Event::SendError { reason, timestamp: Some(send.timestamp) },
+                Ok(WorkerOp::SyncContacts) => Event::SyncError(reason),
+                Ok(WorkerOp::ResolveUsername(_)) => Event::UsernameResolveResult(Err(reason)),
+                Err(_) => return,
+            };
+            let _ = event_tx.send(answer).await;
+        }
+    }
 }
 
 fn slow_retry_delay(failures: u32, refusals: &RefusalWatch) -> Option<Duration> {
@@ -443,6 +514,7 @@ async fn manager_task(
     store: PddbStore,
     event_tx: Sender<Event>,
     op_rx: Receiver<WorkerOp>,
+    kept: &mut KeptState,
 ) {
     use futures::FutureExt;
     use futures::StreamExt;
@@ -456,8 +528,6 @@ async fn manager_task(
 
     let mut announced = false;
 
-    let mut receiving = false;
-
     let mut consecutive_failures: u32 = 0;
 
     let mut refusals = RefusalWatch::default();
@@ -467,11 +537,7 @@ async fn manager_task(
     let mut kept_stream = None;
 
     let mut pending_profile_fetches: Vec<(presage::libsignal_service::prelude::Uuid, [u8; 32])> = Vec::new();
-    let mut fetched_or_failed: std::collections::HashSet<presage::libsignal_service::prelude::Uuid> =
-        std::collections::HashSet::new();
 
-    let mut pending_unconfirmed_sends: std::collections::HashMap<u64, std::time::Instant> =
-        std::collections::HashMap::new();
     const PENDING_RECEIPT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
     const REAUTH_SETTLING_DELAY_MS: u64 = 10_000;
@@ -481,9 +547,9 @@ async fn manager_task(
     log::info!("worker: manager_task entered");
 
     'outer: loop {
-        if !receiving {
-            sweep_expired_pending_sends(&mut pending_unconfirmed_sends, &event_tx).await;
-            let op = if pending_unconfirmed_sends.is_empty() {
+        if !kept.receiving {
+            sweep_expired_pending_sends(&mut kept.pending_unconfirmed_sends, &event_tx).await;
+            let op = if kept.pending_unconfirmed_sends.is_empty() {
                 op_rx.recv().await
             } else {
                 select! {
@@ -496,14 +562,14 @@ async fn manager_task(
             match op {
                 Ok(WorkerOp::StartReceive) => {
                     log::info!("worker: manager_task — StartReceive, opening stream");
-                    receiving = true;
+                    kept.receiving = true;
                 }
                 Ok(op) => {
                     run_manager_op(
                         &mut manager,
                         op,
                         &event_tx,
-                        &mut pending_unconfirmed_sends,
+                        &mut kept.pending_unconfirmed_sends,
                         PENDING_RECEIPT_GRACE,
                     )
                     .await;
@@ -525,7 +591,7 @@ async fn manager_task(
                     .send(Event::ReceiveError("no connection to Signal, still trying".to_string()))
                     .await;
             }
-            sweep_expired_pending_sends(&mut pending_unconfirmed_sends, &event_tx).await;
+            sweep_expired_pending_sends(&mut kept.pending_unconfirmed_sends, &event_tx).await;
             let op = select! {
                 op = op_rx.recv().fuse() => Some(op),
                 _ = futures_timer::Delay::new(delay).fuse() => None,
@@ -536,7 +602,7 @@ async fn manager_task(
                         &mut manager,
                         op,
                         &event_tx,
-                        &mut pending_unconfirmed_sends,
+                        &mut kept.pending_unconfirmed_sends,
                         PENDING_RECEIPT_GRACE,
                     )
                     .await;
@@ -624,7 +690,7 @@ async fn manager_task(
         }
 
         let exit: PumpExit = loop {
-            sweep_expired_pending_sends(&mut pending_unconfirmed_sends, &event_tx).await;
+            sweep_expired_pending_sends(&mut kept.pending_unconfirmed_sends, &event_tx).await;
 
             select! {
                 item = stream.next().fuse() => {
@@ -637,7 +703,7 @@ async fn manager_task(
                                 &store,
                                 &event_tx,
                                 &mut pending_profile_fetches,
-                                &mut pending_unconfirmed_sends,
+                                &mut kept.pending_unconfirmed_sends,
                             ).await {
                                 return;
                             }
@@ -660,7 +726,7 @@ async fn manager_task(
                                 &mut manager,
                                 op,
                                 &event_tx,
-                                &mut pending_unconfirmed_sends,
+                                &mut kept.pending_unconfirmed_sends,
                                 PENDING_RECEIPT_GRACE,
                             )
                             .await;
@@ -696,7 +762,7 @@ async fn manager_task(
             use presage::store::ContentsStore;
             let drained: Vec<_> = pending_profile_fetches.drain(..).collect();
             for (aci_uuid, key_bytes) in drained {
-                if !fetched_or_failed.insert(aci_uuid) {
+                if !kept.fetched_or_failed.insert(aci_uuid) {
                     continue;
                 }
                 let key = ProfileKey::create(key_bytes);
@@ -754,7 +820,7 @@ async fn manager_task(
                             presage_store_pddb::log_private(&name_str),
                         );
                         if name_str.is_empty() {
-                            fetched_or_failed.remove(&aci_uuid);
+                            kept.fetched_or_failed.remove(&aci_uuid);
                             continue;
                         }
                         let ok =
