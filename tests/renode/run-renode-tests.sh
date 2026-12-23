@@ -99,8 +99,6 @@ if [ ! -d "$xous_core_dir" ]; then
 fi
 
 elf="$repo_root/target/riscv32imac-unknown-xous-elf/release/sigchat"
-image_dir="$xous_core_dir/target/riscv32imac-unknown-xous-elf/release"
-stamp="$xous_core_dir/target/sigchat-ci-bundle.stamp"
 
 ensure_image() {
     local features="$1" image_features="${2:-}"
@@ -111,13 +109,6 @@ ensure_image() {
     echo "==> building sigchat (rv32, --features $features)"
     ( cd "$repo_root" && cargo build --target riscv32imac-unknown-xous-elf --release \
         -p sigchat --features "$features" )
-    local sig
-    sig="app-image-xip $features [$image_features] $(sha256sum "$elf" | awk '{print $1}')"
-    if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$sig" ] \
-        && [ -f "$image_dir/xous.img" ] && [ -f "$image_dir/loader.bin" ]; then
-        echo "==> image already bundled for [$features]; skipping re-bundle"
-        return 0
-    fi
     local apps_rs="$xous_core_dir/services/gam/src/apps.rs"
     if [ ! -f "$apps_rs" ] || ! grep -q '\bAPP_NAME_SIGCHAT\b' "$apps_rs"; then
         echo "error: $apps_rs missing or lacks APP_NAME_SIGCHAT." >&2
@@ -137,7 +128,6 @@ ensure_image() {
         "${extra_args[@]}" \
         --git-describe "$git_describe" \
         --git-rev "$git_rev" )
-    printf '%s' "$sig" > "$stamp"
 }
 
 overall_rc=0
