@@ -65,7 +65,6 @@ modals = { path = "../../../xous-core/services/modals" }
 
 xous-signal-worker = { path = "../xous-signal-worker" }
 presage-store-pddb = { path = "../presage-store-pddb" }
-presage = { git = "https://github.com/whisperfish/presage", rev = "600c4ed" }
 async-channel = { workspace = true }
 uuid = { version = "1", default-features = false, features = ["std", "v5"] }
 
@@ -73,6 +72,3 @@ uuid = { version = "1", default-features = false, features = ["std", "v5"] }
 getrandom = { version = "0.3", default-features = false }
 
 trng = { path = "../../../xous-core/services/trng" }
-xous-api-susres = { path = "../../../xous-core/api/xous-api-susres" }
-flatipc = { path = "../../../xous-core/libs/flatipc" }
-flatipc-derive = { path = "../../../xous-core/libs/flatipc-derive" }

@@ -45,12 +45,6 @@ impl<'a> SigChat<'a> {
             .unwrap_or_else(|e| log::warn!("post_add failed: {e:?}"));
     }
 
-    pub fn post_add_with_header(&self, author: &str, timestamp: u64, text: &str, header: Option<&str>) {
-        self.chat
-            .post_add_with_header(author, timestamp, text, header, None)
-            .unwrap_or_else(|e| log::warn!("post_add_with_header failed: {e:?}"));
-    }
-
     pub fn post_add_full(
         &self,
         author: &str,

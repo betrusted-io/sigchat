@@ -9,7 +9,6 @@ pub enum SigchatOp {
     Post,
     WorkerEvent,
     Rawkeys,
-    Quit,
     HoldExpired,
     ClockSet,
 }
@@ -19,12 +18,4 @@ pub enum MenuOp {
     Noop,
     Threads,
     Link,
-}
-
-#[allow(dead_code)]
-pub struct Msg {
-    pub type_: String,
-    pub body: Option<String>,
-    pub sender: Option<String>,
-    pub ts: Option<u64>,
 }

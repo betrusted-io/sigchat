@@ -193,16 +193,6 @@ impl MessageStore {
         self.self_initiated.clear();
     }
 
-    pub fn seed(&mut self, rows: impl IntoIterator<Item = ThreadMessage>) {
-        for m in rows {
-            if m.outgoing {
-                self.self_initiated.insert(m.uuid);
-            }
-            self.messages.push(m);
-        }
-        self.rebuild();
-    }
-
     fn evict_if_full(&mut self) {
         if self.messages.len() >= self.capacity {
             let settled = self.messages.iter().position(|m| m.status != SendStatus::Pending);
@@ -530,7 +520,7 @@ mod tests {
         s.push_incoming(uuid_a(), "Alice".into(), "hi".into(), 100, false);
         s.mark_thread_read(uuid_a());
         s.push_incoming(uuid_a(), "Alice".into(), "you there?".into(), 200, false);
-        assert_eq!(s.total_unread(), 1, "reproduces the r9 row 40 bug shape before the live-append fix");
+        assert_eq!(s.total_unread(), 1, "only the mark_thread_read call makes a new message read");
     }
 
     #[test]
@@ -631,27 +621,6 @@ mod tests {
     }
 
     #[test]
-    fn seed_bypasses_capacity_and_rebuilds_once() {
-        let mut s = store();
-        let rows: Vec<ThreadMessage> = (0..(CAP as u64 + 5))
-            .map(|i| ThreadMessage {
-                uuid: uuid_a(),
-                author_label: "Alice".into(),
-                body: format!("m{}", i),
-                timestamp: 100 + i,
-                outgoing: false,
-                status: SendStatus::Sent,
-                read: false,
-                group: false,
-            })
-            .collect();
-        s.seed(rows);
-        assert_eq!(s.thread_messages(uuid_a()).count(), CAP + 5);
-        assert_eq!(s.dialogues().len(), 1);
-        assert_eq!(s.total_unread(), (CAP + 5) as u32);
-    }
-
-    #[test]
     fn set_peer_username_labels_a_thread_with_no_incoming_messages_yet() {
         let mut s = store();
         s.push_outgoing_pending(uuid_a(), "hi".into(), 100);
@@ -729,35 +698,6 @@ mod tests {
         s.push_outgoing_pending(uuid_a(), "hi".into(), 100);
         s.clear();
         assert!(!s.is_self_initiated(uuid_a()));
-    }
-
-    #[test]
-    fn seed_marks_outgoing_rows_self_initiated() {
-        let mut s = store();
-        s.seed([
-            ThreadMessage {
-                uuid: uuid_a(),
-                author_label: "You".into(),
-                body: "hi".into(),
-                timestamp: 1,
-                outgoing: true,
-                status: SendStatus::Delivered,
-                read: true,
-                group: false,
-            },
-            ThreadMessage {
-                uuid: uuid_b(),
-                author_label: "Alice".into(),
-                body: "yo".into(),
-                timestamp: 2,
-                outgoing: false,
-                status: SendStatus::Sent,
-                read: false,
-                group: false,
-            },
-        ]);
-        assert!(s.is_self_initiated(uuid_a()));
-        assert!(!s.is_self_initiated(uuid_b()));
     }
 
     #[test]

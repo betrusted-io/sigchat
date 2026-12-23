@@ -1,10 +1,6 @@
-#![cfg_attr(target_os = "none", no_std)]
-#![cfg_attr(target_os = "none", no_main)]
-
 mod api;
 #[cfg(any(target_os = "xous", test))]
 mod clock;
-mod convert;
 mod dialogue;
 #[cfg(any(target_os = "xous", test))]
 mod log_filter;
@@ -81,29 +77,11 @@ use crate::store::MessageStore;
 enum Screen {
     Boot,
     Menu,
-    About,
     Linking,
     Wiping,
-    Linked { kind: LinkedKind },
     Home,
     Thread { uuid: Uuid },
     Lookup,
-    Settings,
-    Profile,
-    Help,
-    NoInternet { next: NextScreenAfterInternet, reason: String },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum NextScreenAfterInternet {
-    Link,
-    Home,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum LinkedKind {
-    Success,
-    Failure,
 }
 
 #[cfg(feature = "pddb-real")]
@@ -136,7 +114,6 @@ struct AppStub {
     linked: bool,
     store: MessageStore,
     llio: llio::Llio,
-    home_focus: usize,
     last_status: String,
     linking_in_progress: bool,
     account_device_name: Option<String>,
@@ -151,7 +128,6 @@ struct AppStub {
     boot_account_ts: Option<u64>,
     boot_device_ts: Option<u64>,
     boot_account_noted: Option<&'static str>,
-    delivered_hint_shown: bool,
     last_status_one_shot: bool,
     localtime: llio::LocalTime,
     tz_offset_ms: Option<i64>,
@@ -172,7 +148,6 @@ impl AppStub {
             linked: false,
             store: MessageStore::new(INBOX_CAPACITY),
             llio: llio::Llio::new(&xns),
-            home_focus: 0,
             last_status: String::new(),
             linking_in_progress: false,
             account_device_name: None,
@@ -187,7 +162,6 @@ impl AppStub {
             boot_account_ts: None,
             boot_device_ts: None,
             boot_account_noted: None,
-            delivered_hint_shown: false,
             last_status_one_shot: false,
             localtime: llio::LocalTime::new(),
             tz_offset_ms: None,
@@ -241,7 +215,6 @@ impl AppStub {
     fn reset_to_unlinked(&mut self) {
         self.linked = false;
         self.store.clear();
-        self.home_focus = 0;
         self.linking_in_progress = false;
         self.username_lookup_pending = None;
         self.account_device_name = None;
@@ -1364,8 +1337,6 @@ fn release_cause_label(cause: FlushCause, h: &Held, now_ms: u64) -> &'static str
     }
 }
 
-fn flush_cause_for_event(_event: Option<ChatEvent>) -> Option<FlushCause> { None }
-
 fn flush_holds(app: &mut AppStub, sigchat: &SigChat, cause: FlushCause) {
     let now_ms = unix_now_ms();
     let n = releasable_prefix(&app.held, cause, now_ms);
@@ -1552,49 +1523,6 @@ fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, bo
     }
 }
 
-fn seed_mock_messages_if_requested(app: &mut AppStub) {
-    if std::env::var("SIGCHAT_MOCK_MESSAGES").ok().as_deref() != Some("1") {
-        return;
-    }
-    log::info!("sigchat: SIGCHAT_MOCK_MESSAGES=1, seeding mock history");
-
-    let now_ms = unix_now_ms();
-    let alice = Uuid::from_u128(0x0a11ce_aaaaaa_bbbbbb_cccccc_dddddd_001);
-    let bob = Uuid::from_u128(0x0b0b_bbbbbb_cccccc_dddddd_eeeeee_002);
-    let dad = Uuid::from_u128(0xdad0_cccccc_dddddd_eeeeee_ffffff_003);
-    let unknown = Uuid::from_u128(0x9999_dddddd_eeeeee_ffffff_111111_004);
-    let party = Uuid::new_v5(&Uuid::NAMESPACE_OID, &[0x42u8; 32]);
-
-    let mocks: &[(Uuid, &str, &str, u64, bool, SendStatus, bool)] = &[
-        (alice, "Alice", "sure, meet at 6", 2 * 60_000, false, SendStatus::Sent, false),
-        (alice, "Alice", "I'll bring drinks", 1 * 60_000, false, SendStatus::Sent, false),
-        (alice, "Alice", "actually make it 6:30", 30_000, false, SendStatus::Sent, false),
-        (bob, "Bob", "did you get the file?", 12 * 60_000, false, SendStatus::Sent, false),
-        (bob, "You", "yes, on my way", 11 * 60_000, true, SendStatus::Delivered, false),
-        (bob, "Bob", "thanks!", 5 * 60_000, false, SendStatus::Sent, false),
-        (dad, "Dad", "lunch sunday?", 25 * 60 * 60_000, false, SendStatus::Sent, false),
-        (dad, "You", "On my way", 24 * 60 * 60_000, true, SendStatus::Delivered, false),
-        (unknown, "+14155550199", "Your Uber has arrived", 3 * 60 * 60_000, false, SendStatus::Sent, false),
-        (unknown, "+14155550199", "Your driver is waiting", 2 * 60 * 60_000, false, SendStatus::Sent, false),
-        (party, "Bob", "the party is off", 8 * 60_000, false, SendStatus::Sent, true),
-        (party, "Carol", "aw, next week then?", 7 * 60_000, false, SendStatus::Sent, true),
-    ];
-
-    app.store.seed(mocks.iter().map(|(uuid, label, body, age_ms, outgoing, status, group)| ThreadMessage {
-        uuid: *uuid,
-        author_label: label.to_string(),
-        body: body.to_string(),
-        timestamp: now_ms.saturating_sub(*age_ms),
-        outgoing: *outgoing,
-        status: *status,
-        read: *outgoing,
-        group: *group,
-    }));
-    app.linked = true;
-    app.screen = Screen::Home;
-    app.home_focus = 0;
-}
-
 fn unix_now_ms() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -1678,7 +1606,7 @@ fn wrapped_main() -> ! {
     let (store, store_mounted, kv_backend) = build_store();
     let (cmd_tx, cmd_rx) = bounded::<Cmd>(CHAN_CAP);
     let (event_tx, event_rx) = bounded::<Event>(CHAN_CAP);
-    let worker = run_signal_worker(store, cmd_rx, event_tx);
+    run_signal_worker(store, cmd_rx, event_tx);
     log::info!("sigchat: worker started");
 
     #[cfg(feature = "pddb-real")]
@@ -1757,9 +1685,6 @@ fn wrapped_main() -> ! {
     app.refresh_tz_offset(true);
     #[cfg(target_os = "xous")]
     clock::spawn(self_cid);
-    seed_mock_messages_if_requested(&mut app);
-
-    let modals_xns = xous_names::XousNames::new().unwrap();
 
     let sigchat = SigChat::new(&chat);
     show_boot(&mut app, &sigchat, store_mounted);
@@ -1771,9 +1696,6 @@ fn wrapped_main() -> ! {
             Some(SigchatOp::Event) => {
                 log::info!("got Chat UI Event");
                 xous::msg_scalar_unpack!(msg, event_code, _, _, _, {
-                    if let Some(cause) = flush_cause_for_event(FromPrimitive::from_usize(event_code)) {
-                        flush_holds(&mut app, &sigchat, cause);
-                    }
                     match FromPrimitive::from_usize(event_code) {
                         Some(ChatEvent::Focus) => {
                             if !app.linked && !app.linking_in_progress && app.account_aci.is_none() {
@@ -1849,7 +1771,7 @@ fn wrapped_main() -> ! {
                     q.drain(..).collect()
                 };
                 for ev in drained {
-                    handle_worker_event(&mut app, ev, &cmd_tx, &modals_xns, &sigchat);
+                    handle_worker_event(&mut app, ev, &cmd_tx, &sigchat);
                 }
                 app.render(&sigchat);
             }
@@ -1861,24 +1783,12 @@ fn wrapped_main() -> ! {
                 app.refresh_tz_offset(false);
                 flush_holds(&mut app, &sigchat, FlushCause::Terminal);
             }
-            Some(SigchatOp::Quit) => {
-                log::error!("got Quit");
-                break;
-            }
             _ => (),
         }
         if let Some(post) = user_post.take() {
             handle_compose(&mut app, &sigchat, &cmd_tx, post);
         }
     }
-
-    let _ = worker.join();
-
-    log::error!("main loop exit, destroying servers");
-    xns.unregister_server(sid).unwrap();
-    unsafe { xous::destroy_server(sid) }.unwrap();
-    log::trace!("quitting");
-    xous::terminate_process(0)
 }
 
 const RECEIVE_STATUS: &str = "Receive: ";
@@ -1896,13 +1806,7 @@ fn ends_link_attempt(event: &Event) -> bool {
     matches!(event, Event::LinkComplete { .. } | Event::LinkError(_) | Event::StaleStoreDetected)
 }
 
-fn handle_worker_event(
-    app: &mut AppStub,
-    event: Event,
-    cmd_tx: &Sender<Cmd>,
-    modals_xns: &xous_names::XousNames,
-    sigchat: &SigChat,
-) {
+fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, sigchat: &SigChat) {
     if ends_link_attempt(&event) {
         sigchat.set_busy_state(false);
     }
@@ -1958,7 +1862,6 @@ fn handle_worker_event(
                     boot_account_lines(app, sigchat);
                 }
             } else {
-                app.screen = Screen::Linked { kind: LinkedKind::Success };
                 show_overview(app, sigchat);
                 app.set_transient_hint(t!("sigchat.account.link.done", locales::LANG));
             }
@@ -1974,15 +1877,14 @@ fn handle_worker_event(
             app.screen = Screen::Menu;
             if app.account_unreadable {
                 sigchat.notify(ACCOUNT_UNREADABLE_TEXT);
-            } else if let Ok(modals) = modals::Modals::new(modals_xns) {
-                let _ = modals.show_notification(
+            } else {
+                sigchat.notify(
                     "Settings from a previous\n\
                      link are still stored.\n\
                      Linking over them causes\n\
                      session errors.\n\n\
                      Run 'Wipe and quit',\n\
                      then Link again.",
-                    None,
                 );
             }
         }
@@ -2125,11 +2027,6 @@ fn handle_worker_event(
             }
             app.set_persistent_status(format!("Send: {}", reason));
         }
-        Event::ShuttingDown => {
-            log::info!("sigchat/gam_app: worker is shutting down");
-            flush_holds(app, sigchat, FlushCause::Terminal);
-            app.set_persistent_status("worker shutdown");
-        }
         Event::AccountInfo(Ok(Some(info))) => {
             app.account_query_pending = false;
             app.account_unreadable = false;
@@ -2155,11 +2052,8 @@ fn handle_worker_event(
                     boot_account_lines(app, sigchat);
                 } else {
                     app.screen = Screen::Home;
-                    app.home_focus = 0;
                     show_overview(app, sigchat);
                 }
-            } else if matches!(app.screen, Screen::Profile) {
-                app.render(sigchat);
             }
         }
         Event::AccountInfo(Ok(None)) => {
@@ -2201,15 +2095,6 @@ fn handle_worker_event(
                 reposted,
             );
         }
-        Event::SyncComplete => {
-            log::info!("sigchat/gam_app: SyncComplete");
-            if matches!(app.screen, Screen::Home | Screen::Thread { .. } | Screen::Settings) {
-                app.render(sigchat);
-            }
-        }
-        Event::SyncError(reason) => {
-            log::warn!("sigchat/gam_app: SyncError: {}", reason);
-        }
         Event::LoggedOut => {
             log::info!("sigchat/gam_app: LoggedOut — resetting App state");
             logged_out(app, sigchat);
@@ -2229,7 +2114,7 @@ fn handle_worker_event(
             );
             handle_username_resolve_result(app, &username, result, sigchat);
         }
-        Event::Pong | Event::Whoami(_) => {}
+        Event::Pong | Event::Whoami(_) | Event::SyncComplete | Event::SyncError(_) | Event::ShuttingDown => {}
     }
 }
 
@@ -2470,7 +2355,7 @@ mod tests {
         let (author, _, header, _, _) =
             row_for(&incoming_at("Alice", "hello", AUG13), &test_store(), Some(0));
         assert_eq!(author, "@Alice");
-        assert_eq!(header.as_deref(), Some("Alice:"), "the header lost its time in ISSUES r6 row 20a");
+        assert_eq!(header.as_deref(), Some("Alice:"), "the header holds the name alone, without a time");
     }
 
     #[test]
@@ -2830,30 +2715,6 @@ mod tests {
             assert_eq!(drain(&mut q, cause, 0), vec![10, 20, 30], "cause {cause:?}");
             assert!(q.is_empty());
         }
-    }
-
-    #[test]
-    fn navigation_keypress_never_flushes_holds() {
-        for event in [
-            ChatEvent::Focus,
-            ChatEvent::F1,
-            ChatEvent::F2,
-            ChatEvent::F3,
-            ChatEvent::F4,
-            ChatEvent::Up,
-            ChatEvent::Down,
-            ChatEvent::Left,
-            ChatEvent::Right,
-            ChatEvent::Top,
-            ChatEvent::Bottom,
-        ] {
-            assert_eq!(
-                flush_cause_for_event(Some(event)),
-                None,
-                "a raw key event must never trigger a hold flush on its own"
-            );
-        }
-        assert_eq!(flush_cause_for_event(None), None);
     }
 
     #[test]
@@ -3355,7 +3216,7 @@ mod tests {
     #[test]
     fn should_not_mark_read_off_a_thread_screen() {
         let uuid = Uuid::from_u128(0xa11ce);
-        for screen in [Screen::Home, Screen::Menu, Screen::Boot, Screen::Settings] {
+        for screen in [Screen::Home, Screen::Menu, Screen::Boot] {
             assert!(!should_mark_read_on_deliver(&screen, uuid, false), "{screen:?} is not a thread");
         }
     }
