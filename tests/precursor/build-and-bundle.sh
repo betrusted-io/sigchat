@@ -62,7 +62,7 @@ cargo xtask app-image-xip \
     --gdb-stub \
     --git-describe "$GIT_DESCRIBE" \
     --git-rev "$GIT_REV" \
-    >> "$BUILD_LOG" 2>&1 || {
+    </dev/null >> "$BUILD_LOG" 2>&1 || {
         echo "image bundling FAILED — see $BUILD_LOG" >&2
         tail -50 "$BUILD_LOG" >&2
         exit 1
