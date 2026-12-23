@@ -96,6 +96,37 @@ impl KvBackend for Unreadable {
     fn list_keys(&self, _: &str) -> Result<Vec<String>, Error> { Err(Error::Backend("broken".into())) }
 }
 
+#[derive(Debug, Default)]
+struct Locked(MockBackend);
+
+impl KvBackend for Locked {
+    fn get(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, Error> { Err(Error::Backend("locked".into())) }
+
+    fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> { self.0.put(dict, key, value) }
+
+    fn delete(&self, dict: &str, key: &str) -> Result<(), Error> { self.0.delete(dict, key) }
+
+    fn delete_dict(&self, dict: &str) -> Result<(), Error> { self.0.delete_dict(dict) }
+
+    fn list_keys(&self, _: &str) -> Result<Vec<String>, Error> { Ok(Vec::new()) }
+}
+
+#[test]
+fn a_link_over_a_locked_storage_deletes_no_account() {
+    let backend = Arc::new(Locked::default());
+    backend.put("signal.state", "registration", b"account").unwrap();
+    let (connecting, connects) = async_channel::unbounded();
+    let http = LateWriter { store: PddbStore::with_mock_backend(), connecting };
+    let (cmd_tx, events, _worker) = start(PddbStore::new(backend.clone()), http);
+
+    cmd_tx.send_blocking(Cmd::LinkDevice { device_name: "test".into() }).unwrap();
+    assert!(matches!(events.recv_blocking().unwrap(), Event::LinkError(_)));
+    cmd_tx.send_blocking(Cmd::Hello).unwrap();
+    assert!(matches!(events.recv_blocking().unwrap(), Event::Pong));
+    assert_eq!(backend.0.list_keys("signal.state").unwrap(), ["registration"]);
+    assert!(connects.is_empty(), "the link went to the server");
+}
+
 #[test]
 fn no_link_starts_over_a_store_that_cannot_be_read() {
     let backend = Arc::new(Unreadable::default());

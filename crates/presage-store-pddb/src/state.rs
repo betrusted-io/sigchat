@@ -7,7 +7,7 @@ use crate::{Error, PddbStore, backend_get_json, backend_put_json};
 
 pub(crate) const DICT: &str = "signal.state";
 
-const KEY_REGISTRATION: &str = "registration";
+pub(crate) const KEY_REGISTRATION: &str = "registration";
 const KEY_ACI_IDENTITY_KEY_PAIR: &str = "aci_identity_key_pair";
 const KEY_PNI_IDENTITY_KEY_PAIR: &str = "pni_identity_key_pair";
 const KEY_SENDER_CERTIFICATE: &str = "sender_certificate";

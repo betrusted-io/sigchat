@@ -113,6 +113,8 @@ impl PddbStore {
     }
 
     pub fn has_account_state(&self) -> Result<bool, Error> {
+        // A locked PDDB lists every dictionary as empty; only reading a key gives an error.
+        self.backend.get(state::DICT, state::KEY_REGISTRATION)?;
         let mut dicts = vec![state::DICT.to_string()];
         for identity in [IdentityType::Aci, IdentityType::Pni] {
             dicts.push(protocol::dict_session(identity));
