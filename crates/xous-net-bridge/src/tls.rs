@@ -1,8 +1,9 @@
 use std::fmt;
 use std::io;
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use rustls::client::{
     ClientSessionMemoryCache, ClientSessionStore, Resumption, Tls12ClientSessionValue,
@@ -104,6 +105,21 @@ fn parse_pem_roots(pem: &[u8]) -> io::Result<RootCertStore> {
     Ok(store)
 }
 
+// On Xous the limit stays on the connected socket and ends it when the peer is silent that long,
+// so it must be longer than the 55 s between two keepalives.
+const CONNECT_LIMIT: Duration = Duration::from_secs(120);
+
+fn tcp_connect(addrs: impl Iterator<Item = SocketAddr>, limit: Duration) -> io::Result<TcpStream> {
+    let mut failure = io::Error::new(io::ErrorKind::InvalidInput, "the name has no address");
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, limit) {
+            Ok(sock) => return Ok(sock),
+            Err(e) => failure = e,
+        }
+    }
+    Err(failure)
+}
+
 pub fn tls_connect_with_config(host: &str, port: u16, config: Arc<ClientConfig>) -> io::Result<RustlsStream> {
     let t_start = std::time::Instant::now();
     tracing::info!("perf/net: tls_connect entry host={} port={}", host, port);
@@ -113,7 +129,7 @@ pub fn tls_connect_with_config(host: &str, port: u16, config: Arc<ClientConfig>)
     let conn = ClientConnection::new(config, server_name).map_err(io::Error::other)?;
     let _perf_conn_ms = t_start.elapsed().as_millis() as u64;
 
-    let sock = TcpStream::connect((host, port))?;
+    let sock = tcp_connect((host, port).to_socket_addrs()?, CONNECT_LIMIT)?;
     let setup_ms = t_start.elapsed().as_millis() as u64;
     tracing::info!(host, port, setup_ms, "tls_connect: setup-phase complete");
     tracing::info!(
@@ -208,5 +224,53 @@ mod counting_store_tests {
         let _c2 = build_tls_config(roots, &[]);
         let counter = active_counter_for_tests().expect("counter installed");
         assert_eq!(counter.take_some_count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod connect_tests {
+    use std::net::TcpListener;
+    use std::os::fd::AsRawFd;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    unsafe extern "C" {
+        fn listen(fd: i32, backlog: i32) -> i32;
+    }
+
+    // A full queue of waiting connections: Linux drops the next SYN, so a connect gets no answer.
+    fn silent_listener() -> (TcpListener, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        assert_eq!(unsafe { listen(listener.as_raw_fd(), 0) }, 0);
+        let waiting = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        (listener, waiting)
+    }
+
+    fn connect_within_10s(addrs: Vec<SocketAddr>) -> io::Result<TcpStream> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || tx.send(tcp_connect(addrs.into_iter(), Duration::from_millis(300))));
+        rx.recv_timeout(Duration::from_secs(10)).expect("the connect did not end")
+    }
+
+    #[test]
+    fn a_connect_without_an_answer_ends() {
+        let (silent, _waiting) = silent_listener();
+        let err = connect_within_10s(vec![silent.local_addr().unwrap()]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn the_next_address_is_tried_after_a_silent_one() {
+        let (silent, _waiting) = silent_listener();
+        let live = TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_addr = live.local_addr().unwrap();
+        let sock = connect_within_10s(vec![silent.local_addr().unwrap(), live_addr]).unwrap();
+        assert_eq!(sock.peer_addr().unwrap(), live_addr);
+    }
+
+    #[test]
+    fn no_address_is_an_error() {
+        assert_eq!(connect_within_10s(vec![]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
 }
