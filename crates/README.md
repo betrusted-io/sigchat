@@ -1,61 +1,94 @@
-# crates/
+# Crates
 
-sigchat's first-party Rust crates. The patched upstream forks
-(`presage`, `libsignal-service-rs`, `curve25519-dalek`) are
-consumed as rev-pinned git dependencies — pin matrix in
-[`../docs/FORKS.md`](../docs/FORKS.md). For the architectural
-rationale behind this split, see
-[`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
+sigchat is one program, built from five crates. Four of them are
+libraries that only `sigchat` uses.
 
-## Why a multi-crate workspace
+| Crate | What it is for |
+|---|---|
+| [sigchat](sigchat/) | The program: screens, keys, message requests, the clock check, the log filter. Draws with the chat library of xous-core. |
+| [xous-signal-worker](xous-signal-worker/) | The thread that runs presage: linking, receiving, sending, retries. |
+| [xous-net-bridge](xous-net-bridge/) | TLS, HTTP and WebSocket over blocking sockets, in the form libsignal-service asks for. Holds Signal's root certificates. |
+| [presage-store-pddb](presage-store-pddb/) | Storage: presage's storage traits, written against the PDDB, the Precursor's encrypted storage. |
+| [xous-pddb-ipc](xous-pddb-ipc/) | A small client for the PDDB service. |
 
-sigchat is a single binary, but the code is split across multiple
-crates for three concrete reasons:
+[docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) explains how they work
+together, why they are separate, what is stored and what is trusted.
+The changed versions of presage and the other libraries are not in this
+repository; see [docs/FORKS.md](../docs/FORKS.md). What follows is what
+you would not guess from the code of each crate.
 
-1. **Build-time isolation of the Xous IPC bypass crate.** The
-   upstream `services/pddb` crate pulls in 10+ Xous services as
-   path-deps and forces a full xous-core workspace rebuild on
-   every change. The hand-rolled IPC client (`xous-pddb-ipc`)
-   replicates just the wire protocol we need, in its own crate,
-   so iterating on it doesn't trigger the cascade.
-2. **Trait-impl boundary for the storage layer.** presage defines
-   storage traits; `presage-store-pddb` implements them against
-   PDDB. Keeping it in its own crate makes the trait surface
-   explicit and means the Signal-protocol-bearing code
-   (`xous-signal-worker`) doesn't reach into PDDB internals.
-3. **Worker-vs-app separation.** The `xous-signal-worker` crate
-   owns the worker thread + LocalExecutor that runs presage; the
-   `sigchat` binary owns the GAM-rendered UI and talks
-   to the worker over async channels (`Cmd`/`Event`). This
-   split is what lets the same UI code run in both hosted Xous
-   emulation and on rv32 hardware unchanged.
+## sigchat
 
-## Crates in this folder
+| File | What it holds |
+|---|---|
+| `main.rs` | The main loop, the screens, sending and receiving as the user sees them, the wipe |
+| `lib.rs`, `api.rs` | Wrappers around the chat library and the dialogs; message numbers |
+| `store.rs`, `dialogue.rs` | The messages in memory and the conversation list made from them |
+| `msgreq.rs` | Message requests: which senders are accepted |
+| `clock.rs` | The check of the clock at start |
+| `log_filter.rs` | What reaches the serial log |
 
-| Crate | LoC* | Purpose |
-|---|---|---|
-| [`sigchat`](sigchat/) | ~5.8k | Binary entry point (binary name: `sigchat`). Spawns the signal worker, renders UI through xous-core's `libs/chat`, dispatches keys → `Cmd`s and `Event`s → screen updates. |
-| [`xous-signal-worker`](xous-signal-worker/) | ~1.3k | Owns the worker thread that runs `presage::Manager` on a `LocalExecutor`. Defines the `Cmd` / `Event` enums that flow over async channels between worker and UI. Where `catch_unwind` lives so panics in libsignal don't kill the worker. |
-| [`presage-store-pddb`](presage-store-pddb/) | ~3.0k | Implements presage's `Store` + `IdentityKeyStore` + (a dozen) other storage traits over PDDB. Has a hosted-mode `backend_mock` for unit tests and a `backend_pddb` for real use. The biggest crate by line count, mostly because the trait surface is wide. |
-| [`xous-net-bridge`](xous-net-bridge/) | ~0.6k | Sync TLS + WebSocket transport, bridged to async via channels (`ws_pump`). This is what libsignal-service-rs's HTTP/WS code calls into. The keepalive race documented in the upstream PR draft #2 lives in `ws_pump.rs`. |
-| [`xous-pddb-ipc`](xous-pddb-ipc/) | ~0.8k | Hand-rolled PDDB IPC client (rv32-xous only). Replicates just the wire protocol `presage-store-pddb`'s `KvBackend` needs, instead of pulling in the full `services/pddb` crate (which would drag in 10+ other services as path deps and rebuild xous-core on every iteration). |
+Cargo features:
 
-\* LoC = `wc -l src/**/*.rs` rounded; for orientation, not load-bearing.
+| Feature | Effect |
+|---|---|
+| `hosted` or `precursor` | The target. One of the two is needed. |
+| `pddb-real` | Stores in the PDDB. Without it, everything is in memory only. |
+| `link-uri-uart` | Prints the link address, the text inside the QR code, to the log, for automated linking. |
+| `verbose-pii` | Prints message text, names, whole identifiers and typed keys to the log; see [The serial log](../docs/ARCHITECTURE.md#the-serial-log). |
+| `verbose-upstream-logs` | Also prints the info lines of the Signal libraries, the link address among them. Has no effect in hosted mode, where they are not filtered. |
 
-## Map to the architecture doc
+The screen texts are in `locales/i18n.json` at the top of the repository
+and, for many dialogs, in `main.rs`. `auto_i18n.py` puts the English text,
+marked `*EN*`, where a translation is missing. Run it inside `locales/`, because it
+rewrites every JSON file below the folder it is started in.
 
-[`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) lays out the
-runtime architecture (worker thread, async channel bridge,
-GAM UI loop). The crates here map to its sections roughly as:
+## xous-signal-worker
 
-- **The big picture** and the **inbound/outbound walkthroughs**
-  → `xous-signal-worker` (the worker thread + Cmd/Event surface
-  the walkthroughs trace through)
-- **Where state lives** → `presage-store-pddb` + `xous-pddb-ipc`
-- **ws_pump in detail** → `xous-net-bridge`
-- The GAM render path the walkthroughs end at →
-  `sigchat/main.rs` (QR modal via the upstream
-  `modals` client)
+- `src/cmd.rs` defines the `Cmd` values that the thread accepts and the
+  `Event` values it sends back.
+- presage's `Manager` belongs to one task, `manager_task`, which either
+  receives or carries out one operation, a send or a lookup.
+- `src/refusal.rs` decides when refusals by the server mean that the
+  device has been removed: five in a row, over at least three minutes.
 
-If a crate's purpose feels unclear after reading this table,
-that's a signal worth recording in the project's roadmap.
+## xous-net-bridge
+
+- `src/http.rs` starts a thread and opens a connection for each request.
+- `src/ws_pump.rs` gives each WebSocket a reader and a writer thread and
+  connects them to async code by channels. tungstenite cannot read and
+  write at once, so the two threads share it behind a lock. The socket's
+  read timeout of five seconds is what lets the writer in.
+
+## presage-store-pddb
+
+The store writes through the trait `KvBackend`, which has four
+implementations:
+
+- `PddbBackend`, the real one. It needs the feature `pddb-backend`, which
+  sigchat's `pddb-real` turns on.
+- `NoBackend`, which answers every call with an error. sigchat uses it
+  when the PDDB cannot be reached at start.
+- `MockBackend`, in memory, for tests and for builds of sigchat without
+  `pddb-real`.
+- `BufferingBackend`, which wraps another one and collects the writes of
+  one send.
+
+`src/redact.rs` has the functions that shorten identifiers and texts for
+the log. The other crates use them too.
+
+A linked device holds data in these formats. A change to a dictionary
+name, a key or an encoding has to read what is already there, or users
+must link again. The dictionaries are listed under
+[What is stored](../docs/ARCHITECTURE.md#what-is-stored).
+
+## xous-pddb-ipc
+
+It has only the calls that `presage-store-pddb` needs, and spares the
+store xous-core's own `pddb` crate, which brings many other services with
+it.
+
+The numbers and structures in `src/api.rs` are copies of those in
+xous-core's `services/pddb/src/api.rs` and must stay equal to them.
+Nothing checks this when you build, and the crate has no tests of its
+own. Compare the two files whenever the xous-core fork moves.
