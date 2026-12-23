@@ -59,7 +59,6 @@ cd "$XOUS_CORE_DIR"
 cargo xtask app-image-xip \
     "sigchat:$SIGCHAT_BIN" \
     --kernel-feature big-heap \
-    --gdb-stub \
     --git-describe "$GIT_DESCRIBE" \
     --git-rev "$GIT_REV" \
     </dev/null >> "$BUILD_LOG" 2>&1 || {
