@@ -473,7 +473,7 @@ fn row_for(m: &ThreadMessage, store: &MessageStore, offset_ms: Option<i64>) -> T
         ("You".to_string(), m.timestamp, None, m.body.clone(), Some(outgoing_footer(m, offset_ms)))
     } else {
         (
-            m.author_label.clone(),
+            format!("@{}", m.author_label),
             m.timestamp,
             Some(author_header(m, store)),
             m.body.clone(),
@@ -2450,8 +2450,24 @@ mod tests {
     fn row_for_incoming_puts_the_name_in_the_header_element() {
         let (author, _, header, _, _) =
             row_for(&incoming_at("Alice", "hello", AUG13), &test_store(), Some(0));
-        assert_eq!(author, "Alice", "post identity stays the raw label");
+        assert_eq!(author, "@Alice");
         assert_eq!(header.as_deref(), Some("Alice:"), "the header lost its time in ISSUES r6 row 20a");
+    }
+
+    #[test]
+    fn a_contact_cannot_take_the_author_key_of_own_rows_or_notices() {
+        let (own, ..) = row_for(&outgoing_at(SendStatus::Sent, "mine", AUG13), &test_store(), Some(0));
+        let request =
+            PendingMsg { author_label: own.clone(), body: "x".into(), timestamp: AUG13, group: false };
+        for m in [
+            incoming_at(&own, "theirs", AUG13),
+            incoming_at(SYSTEM_AUTHOR, "theirs", AUG13),
+            request.to_thread_message(Uuid::from_u128(1)),
+        ] {
+            let (author, ..) = row_for(&m, &test_store(), Some(0));
+            assert_ne!(author, own);
+            assert_ne!(author, SYSTEM_AUTHOR);
+        }
     }
 
     #[test]
