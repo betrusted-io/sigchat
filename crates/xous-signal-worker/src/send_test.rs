@@ -143,7 +143,7 @@ fn serve(
     }
 }
 
-async fn linked_store() -> PddbStore { linked_store_on(Arc::new(MockBackend::new())).await }
+pub(super) async fn linked_store() -> PddbStore { linked_store_on(Arc::new(MockBackend::new())).await }
 
 async fn linked_store_on(backend: Arc<MockBackend>) -> PddbStore {
     let mut rng = rand::rng();
@@ -264,7 +264,7 @@ async fn wait_for(log: &Log, text: &str, times: usize) {
     }
 }
 
-async fn next_event(events: &Receiver<Event>) -> Event {
+pub(super) async fn next_event(events: &Receiver<Event>) -> Event {
     let late = async {
         futures_timer::Delay::new(Duration::from_secs(30)).await;
         panic!("no event in 30 s")

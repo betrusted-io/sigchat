@@ -30,25 +30,35 @@ pub fn run_signal_worker(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Send
     thread::Builder::new()
         .name(WORKER_THREAD.into())
         .stack_size(WORKER_STACK_BYTES)
-        .spawn(move || worker_main(store, cmd_rx, event_tx))
+        .spawn(move || {
+            let http = SyncHttpClient::new(
+                signal_production_roots(),
+                format!("sigchat/{}", env!("CARGO_PKG_VERSION")),
+            );
+            worker_main(store, Arc::new(http), cmd_rx, event_tx)
+        })
         .expect("spawn signal-worker thread")
 }
 
-fn worker_main(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>) {
+fn worker_main(
+    store: PddbStore,
+    http: Arc<dyn transport::HttpClient + Send + Sync>,
+    cmd_rx: Receiver<Cmd>,
+    event_tx: Sender<Event>,
+) {
     let executor: &'static LocalExecutor<'static> = Box::leak(Box::new(LocalExecutor::new()));
 
-    transport::set_http_client(Arc::new(SyncHttpClient::new(
-        signal_production_roots(),
-        format!("sigchat/{}", env!("CARGO_PKG_VERSION")),
-    )));
+    transport::set_http_client(http);
     transport::set_task_spawner(Box::new(|task| {
         executor.spawn(task).detach();
     }));
     presage::set_executor(executor);
 
-    block_on(executor.run(async move {
+    let logged_out_tx = event_tx.clone();
+    let logged_out = block_on(executor.run(async move {
         tracing::debug!("signal-worker: ready");
 
+        let mut logged_out = false;
         let mut manager_ops: Option<Sender<WorkerOp>> = None;
 
         let mut cached_account_info: Option<crate::cmd::AccountInfoData> = None;
@@ -172,7 +182,11 @@ fn worker_main(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>)
                                     log::info!("worker: Shutdown during in-flight link");
                                     let _ = cancel_tx.try_send(());
                                     let _ = event_tx.send(Event::ShuttingDown).await;
-                                    return;
+                                    return false;
+                                }
+                                Ok(Cmd::Logout) => {
+                                    log::info!("worker: Logout during in-flight link");
+                                    return true;
                                 }
                                 Ok(_other) => {
                                     log::warn!(
@@ -182,7 +196,7 @@ fn worker_main(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>)
                                 Err(_) => {
                                     log::info!("worker: cmd channel closed during in-flight link");
                                     let _ = cancel_tx.try_send(());
-                                    return;
+                                    return false;
                                 }
                             }
                         }
@@ -285,20 +299,8 @@ fn worker_main(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>)
                 }
                 Ok(Cmd::Logout) => {
                     log::info!("worker: Cmd::Logout received");
-                    manager_ops = None;
-                    {
-                        use presage::store::{Store, StateStore};
-                        let mut store_clone = store.clone();
-                        if let Err(e) = StateStore::clear_registration(&mut store_clone).await {
-                            log::warn!("worker/logout: clear_registration err: {:?}", e);
-                        }
-                        if let Err(e) = Store::clear(&mut store_clone).await {
-                            log::warn!("worker/logout: Store::clear err: {:?}", e);
-                        }
-                    }
-                    cached_account_info = None;
-                    log::info!("worker: Logout complete; emitting LoggedOut");
-                    let _ = event_tx.send(Event::LoggedOut).await;
+                    logged_out = true;
+                    break;
                 }
                 Ok(Cmd::SyncContacts) => {
                     log::info!("worker: Cmd::SyncContacts received");
@@ -349,7 +351,14 @@ fn worker_main(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>)
         }
 
         drop(manager_ops);
+        logged_out
     }));
+
+    // The app wipes the store on this event. No task of the executor runs from here on.
+    if logged_out {
+        log::info!("worker: stopped for the wipe; emitting LoggedOut");
+        let _ = logged_out_tx.send_blocking(Event::LoggedOut);
+    }
 }
 
 async fn handle_link_device(
@@ -1436,6 +1445,8 @@ async fn handle_whoami(store: PddbStore) -> Result<String, String> {
     }
 }
 
+#[cfg(test)]
+mod account_test;
 #[cfg(test)]
 mod send_test;
 

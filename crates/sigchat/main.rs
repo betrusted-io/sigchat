@@ -1076,16 +1076,26 @@ fn wipe_and_quit(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, que
             app.wipe_quit_pending = true;
             sigchat.set_busy_state(true);
             sigchat.set_status_text("Wiping Signal data, please wait...");
-            if let Err(e) = cmd_tx.send_blocking(Cmd::Logout) {
-                log::warn!("sigchat/wipe: Cmd::Logout send err: {:?}", e);
-                app.wipe_quit_pending = false;
-                app.screen = Screen::Menu;
-                sigchat.set_busy_state(false);
-                sigchat.notify("Worker unavailable; wipe cancelled. Nothing was deleted.");
+            if cmd_tx.send_blocking(Cmd::Logout).is_err() {
+                log::info!("sigchat/wipe: the worker has stopped already");
+                logged_out(app, sigchat);
             }
         }
         Some(false) => sigchat.notify("Wipe cancelled. Nothing was deleted."),
         None => log::warn!("sigchat/wipe: confirm modal failed; wipe cancelled"),
+    }
+}
+
+fn logged_out(app: &mut AppStub, sigchat: &SigChat) {
+    flush_holds(app, sigchat, FlushCause::Terminal);
+    let wipe_quit = app.wipe_quit_pending;
+    app.reqs.wipe();
+    app.reset_to_unlinked();
+    app.clear_status();
+    if wipe_quit {
+        finish_wipe_and_quit(app, sigchat);
+    } else {
+        app.render(sigchat);
     }
 }
 
@@ -2155,16 +2165,7 @@ fn handle_worker_event(
         }
         Event::LoggedOut => {
             log::info!("sigchat/gam_app: LoggedOut — resetting App state");
-            flush_holds(app, sigchat, FlushCause::Terminal);
-            let wipe_quit = app.wipe_quit_pending;
-            app.reqs.wipe();
-            app.reset_to_unlinked();
-            app.clear_status();
-            if wipe_quit {
-                finish_wipe_and_quit(app, sigchat);
-            } else {
-                app.render(sigchat);
-            }
+            logged_out(app, sigchat);
         }
         Event::SignalAuthExpired(reason) => {
             log::warn!("sigchat/gam_app: SignalAuthExpired: {}", reason);
