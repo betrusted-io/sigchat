@@ -4,13 +4,13 @@
 Pure USB reads: reuses usb_update.py's PrecursorUsb.load_csrs(), which
 burst-reads the csr.csv descriptor at 0x20277000 and sha512-verifies it.
 No halt, no poke, no reset, no flash writes — safe to run before picking
-the --git-describe / --git-rev pins (BUILDING.md §3.2), including on
+the --git-describe / --git-rev pins (BUILDING.md, "Build the device image"), including on
 units whose loader-mode iSerial is empty.
 
 Run it wherever the Precursor's USB is plugged in (build host or Pi rig).
 usb_update.py must be importable: same directory as this script,
 $XOUS_CORE_DIR/tools, or ../../../xous-core/tools relative to this file
-(the §1 sibling layout). Deps are usb_update.py's own: pyusb,
+(the two clones side by side). Deps are usb_update.py's own: pyusb,
 progressbar2, pycryptodome.
 """
 import os

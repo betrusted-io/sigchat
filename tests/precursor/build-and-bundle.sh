@@ -22,7 +22,7 @@ if [[ ! -f "$APPS_RS" ]] || ! grep -q '\bAPP_NAME_SIGCHAT\b' "$APPS_RS"; then
     echo "  Likely cause: xous-core is on a commit whose apps/manifest.json" >&2
     echo "  doesn't register sigchat. Check out the tag that does" >&2
     echo "  (tunnell/xous-core@sigchat-v1.0), or hand-bootstrap apps.rs per" >&2
-    echo "  BUILDING.md §2.1." >&2
+    echo "  BUILDING.md, \"Create the app list\"." >&2
     exit 1
 fi
 

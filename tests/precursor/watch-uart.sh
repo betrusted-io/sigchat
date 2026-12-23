@@ -13,7 +13,7 @@ fi
 if ! ssh "$PI_HOST" 'screen -ls | grep -q "\.uart"'; then
     echo "WARNING: no screen session named 'uart' on $PI_HOST." >&2
     echo "  Start one with:" >&2
-    echo "    ssh $PI_HOST 'mkdir -p ~/uart-logs && screen -dmS uart -L -Logfile ~/uart-logs/precursor-uart.log /dev/ttyAMA0 115200'" >&2
+    echo "    ssh $PI_HOST 'mkdir -p ~/uart-logs && screen -dmS uart -L -Logfile ~/uart-logs/precursor-uart.log /dev/ttyAMA0 115200,cs8,-ixon,-ixoff'" >&2
     echo "  Continuing — will tail the log file if it exists." >&2
 fi
 
