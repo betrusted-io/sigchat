@@ -59,15 +59,15 @@ rev = "7ab6ba8120f3d7b6e0904a7ef33e27e192617fe9"
 
 [patch.crates-io.curve25519-dalek]
 git = "https://github.com/tunnell/curve25519-dalek"
-rev = "0cac8fc8239e73ea740ff720c7f93b486618b77d"
+rev = "1d8cf48a484db9628cf56eff0a6cd0f8d48f3b79"
 
 [patch.crates-io.curve25519-dalek-derive]
 git = "https://github.com/tunnell/curve25519-dalek"
-rev = "0cac8fc8239e73ea740ff720c7f93b486618b77d"
+rev = "1d8cf48a484db9628cf56eff0a6cd0f8d48f3b79"
 
 [patch."https://github.com/signalapp/curve25519-dalek"]
-curve25519-dalek = { git = "https://github.com/tunnell/curve25519-dalek", rev = "0cac8fc8239e73ea740ff720c7f93b486618b77d" }
-curve25519-dalek-derive = { git = "https://github.com/tunnell/curve25519-dalek", rev = "0cac8fc8239e73ea740ff720c7f93b486618b77d" }
+curve25519-dalek = { git = "https://github.com/tunnell/curve25519-dalek", rev = "1d8cf48a484db9628cf56eff0a6cd0f8d48f3b79" }
+curve25519-dalek-derive = { git = "https://github.com/tunnell/curve25519-dalek", rev = "1d8cf48a484db9628cf56eff0a6cd0f8d48f3b79" }
 
 [patch."https://github.com/whisperfish/libsignal-service-rs"]
 libsignal-service = { git = "https://github.com/tunnell/libsignal-service-rs", rev = "96bcdf8eb69bd25d3f9770295535222540b6f491" }
