@@ -464,6 +464,8 @@ async fn manager_task(
 
     let mut offline_reported = false;
 
+    let mut kept_stream = None;
+
     let mut pending_profile_fetches: Vec<(presage::libsignal_service::prelude::Uuid, [u8; 32])> = Vec::new();
     let mut fetched_or_failed: std::collections::HashSet<presage::libsignal_service::prelude::Uuid> =
         std::collections::HashSet::new();
@@ -565,16 +567,25 @@ async fn manager_task(
             futures_timer::Delay::new(std::time::Duration::from_millis(backoff_ms)).await;
         }
 
-        log::info!("worker: manager_task — opening receive_messages stream");
-        let mut stream = match manager.receive_messages().await {
+        let opened = match kept_stream.take() {
+            Some(s) => Ok(s),
+            None => {
+                log::info!("worker: manager_task — opening receive_messages stream");
+                let opened = manager.receive_messages().await.map(Box::pin);
+                if opened.is_ok() {
+                    log::info!("worker: manager_task — receive_messages OK");
+                }
+                opened
+            }
+        };
+        let mut stream = match opened {
             Ok(s) => {
-                log::info!("worker: manager_task — receive_messages OK");
                 if refusals.reported() || consecutive_failures >= FAILURES_UNTIL_OFFLINE {
                     consecutive_failures = 0;
                 }
                 offline_reported = false;
                 refusals.accepted();
-                Box::pin(s)
+                s
             }
             Err(e) => {
                 consecutive_failures = consecutive_failures.saturating_add(1);
@@ -663,7 +674,7 @@ async fn manager_task(
                     if !pending_profile_fetches.is_empty() {
                         log::info!(
                             "worker/profile: drain triggered by arrival ({} pending fetch(es), \
-                             stream idle 1s); reopening receive stream to drain",
+                             stream idle 1s); receive stream kept",
                             pending_profile_fetches.len(),
                         );
                         break PumpExit::DrainProfiles;
@@ -672,8 +683,12 @@ async fn manager_task(
             }
         };
 
-        log::info!("worker: manager_task — dropping receive stream");
-        drop(stream);
+        if matches!(exit, PumpExit::DrainProfiles) {
+            kept_stream = Some(stream);
+        } else {
+            log::info!("worker: manager_task — dropping receive stream");
+            drop(stream);
+        }
 
         if !pending_profile_fetches.is_empty() {
             use presage::libsignal_service::protocol::{Aci, ServiceId};
@@ -777,7 +792,7 @@ async fn manager_task(
                 let _ = event_tx.send(Event::ReceiveError(text)).await;
             }
             PumpExit::DrainProfiles => {
-                log::info!("worker: manager_task — arrival drain done, re-opening stream");
+                log::info!("worker: manager_task: arrival drain done");
             }
             PumpExit::Shutdown => break 'outer,
         }

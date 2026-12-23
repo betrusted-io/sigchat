@@ -4,16 +4,21 @@ use std::time::Instant;
 use async_executor::LocalExecutor;
 use base64::prelude::*;
 use presage::libsignal_service::prelude::{ProfileKey, ProtobufMessage};
+use presage::libsignal_service::profile_cipher::ProfileCipher;
+use presage::libsignal_service::profile_name::ProfileName;
 use presage::libsignal_service::proto::{
-    WebSocketMessage, WebSocketRequestMessage, WebSocketResponseMessage, web_socket_message::Type,
+    Content, DataMessage, Envelope, WebSocketMessage, WebSocketRequestMessage, WebSocketResponseMessage,
+    envelope, web_socket_message::Type,
 };
 use presage::libsignal_service::protocol::{
-    DeviceId, IdentityKeyPair, KeyPair, SenderCertificate, ServerCertificate, Timestamp, kem,
+    DeviceId, GenericSignedPreKey, IdentityKeyPair, IdentityKeyStore, InMemSignalProtocolStore, KeyPair,
+    KyberPreKeyRecord, KyberPreKeyStore, PreKeyBundle, ProtocolAddress, SenderCertificate, ServerCertificate,
+    SignedPreKeyRecord, SignedPreKeyStore, Timestamp, kem, message_encrypt, process_prekey_bundle,
 };
 use presage::libsignal_service::transport::{
     self, BasicAuth, HeaderMap, HttpClient, HttpError, HttpRequest, HttpResponse, WebSocketChannels, WsFrame,
 };
-use presage::store::{ContentsStore, StateStore};
+use presage::store::{ContentsStore, StateStore, Store};
 
 use super::*;
 
@@ -24,6 +29,7 @@ type Log = Arc<Mutex<Vec<String>>>;
 
 struct FakeServer {
     log: Log,
+    envelope: Option<Vec<u8>>,
 }
 
 #[async_trait::async_trait(?Send)]
@@ -40,10 +46,10 @@ impl HttpClient for FakeServer {
     ) -> Result<WebSocketChannels, HttpError> {
         let (outgoing, from_client) = async_channel::bounded(16);
         let (to_client, incoming) = async_channel::bounded(16);
-        let log = self.log.clone();
+        let (log, envelope) = (self.log.clone(), self.envelope.clone());
         let name = if auth.is_some() { "signed-in" } else { "anonymous" };
         log.lock().unwrap().push(format!("{name} open"));
-        std::thread::spawn(move || serve(name, log, from_client, to_client));
+        std::thread::spawn(move || serve(name, log, envelope, from_client, to_client));
         Ok(WebSocketChannels { outgoing, incoming })
     }
 }
@@ -70,10 +76,26 @@ fn keys() -> Vec<u8> {
 fn serve(
     name: &str,
     log: Log,
+    envelope: Option<Vec<u8>>,
     from_client: Receiver<WsFrame>,
     to_client: Sender<Result<WsFrame, HttpError>>,
 ) {
     let send = |m: WebSocketMessage| to_client.send_blocking(Ok(WsFrame::Binary(m.encode_to_vec())));
+    let request = |id, path: &str, body| {
+        let request = WebSocketRequestMessage {
+            verb: Some("PUT".into()),
+            path: Some(path.into()),
+            id: Some(id),
+            body,
+            ..Default::default()
+        };
+        let _ = send(WebSocketMessage {
+            r#type: Some(Type::Request.into()),
+            request: Some(request),
+            ..Default::default()
+        });
+    };
+    let peer_profile = format!("/v1/profile/{PEER}/");
     while let Ok(frame) = from_client.recv_blocking() {
         let WsFrame::Binary(b) = frame else { continue };
         let msg = WebSocketMessage::decode(&b[..]).unwrap();
@@ -88,20 +110,14 @@ fn serve(
             p if p.starts_with("/v1/messages/") => br#"{"needsSync":false}"#.to_vec(),
             p if p.starts_with("/v2/keys/0") => keys(),
             p if p.starts_with("/v2/keys?") => br#"{"count":100,"pqCount":100}"#.to_vec(),
+            p if p.starts_with(&peer_profile) => profile(),
             _ => Vec::new(),
         };
-        if path == format!("/v1/messages/{OWN}") {
-            let request = WebSocketRequestMessage {
-                verb: Some("PUT".into()),
-                path: Some("/api/v1/queue/empty".into()),
-                id: Some(7),
-                ..Default::default()
-            };
-            let _ = send(WebSocketMessage {
-                r#type: Some(Type::Request.into()),
-                request: Some(request),
-                ..Default::default()
-            });
+        if path == format!("/v1/messages/{OWN}") || path.starts_with(&peer_profile) {
+            request(7, "/api/v1/queue/empty", None);
+        }
+        if path.starts_with("/v1/accounts/attributes") && envelope.is_some() {
+            request(8, "/api/v1/message", envelope.clone());
         }
         let response = WebSocketResponseMessage {
             id: req.id,
@@ -150,6 +166,67 @@ async fn linked_store() -> PddbStore {
     store
 }
 
+fn profile() -> Vec<u8> {
+    let name = ProfileName { given_name: "Bill", family_name: None };
+    let name = ProfileCipher::new(ProfileKey::create([1; 32])).encrypt_name(name, &mut rand::rng()).unwrap();
+    serde_json::to_vec(&serde_json::json!({"name": BASE64_STANDARD.encode(name), "capabilities": {}}))
+        .unwrap()
+}
+
+async fn message_from_peer(store: &PddbStore) -> Vec<u8> {
+    let mut rng = rand::rng();
+    let now = std::time::SystemTime::now();
+    let mut own_keys = store.aci_protocol_store();
+    let identity = own_keys.get_identity_key_pair().await.unwrap();
+    let pair = KeyPair::generate(&mut rng);
+    let signature =
+        identity.private_key().calculate_signature(&pair.public_key.serialize(), &mut rng).unwrap();
+    let signed = SignedPreKeyRecord::new(1.into(), Timestamp::from_epoch_millis(0), &pair, &signature);
+    let kyber =
+        KyberPreKeyRecord::generate(kem::KeyType::Kyber1024, 1.into(), identity.private_key()).unwrap();
+    own_keys.save_signed_pre_key(1.into(), &signed).await.unwrap();
+    own_keys.save_kyber_pre_key(1.into(), &kyber).await.unwrap();
+    let bundle = PreKeyBundle::new(
+        1,
+        DeviceId::new(2).unwrap(),
+        None,
+        1.into(),
+        pair.public_key,
+        signature.to_vec(),
+        1.into(),
+        kyber.public_key().unwrap(),
+        kyber.signature().unwrap(),
+        *identity.identity_key(),
+    )
+    .unwrap();
+
+    let own = ProtocolAddress::new(OWN.into(), DeviceId::new(2).unwrap());
+    let peer = ProtocolAddress::new(PEER.into(), DeviceId::new(1).unwrap());
+    let mut keys = InMemSignalProtocolStore::new(IdentityKeyPair::generate(&mut rng), 1).unwrap();
+    let (sessions, identities) = (&mut keys.session_store, &mut keys.identity_store);
+    process_prekey_bundle(&own, sessions, identities, &bundle, now, &mut rng).await.unwrap();
+    let message = DataMessage {
+        body: Some("hi".into()),
+        timestamp: Some(1),
+        profile_key: Some(vec![1; 32]),
+        ..Default::default()
+    };
+    let mut text = Content { data_message: Some(message), ..Default::default() }.encode_to_vec();
+    text.push(0x80);
+    let sealed = message_encrypt(&text, &own, &peer, sessions, identities, now, &mut rng).await.unwrap();
+    Envelope {
+        r#type: Some(envelope::Type::PrekeyBundle.into()),
+        source_service_id: Some(PEER.into()),
+        source_device: Some(1),
+        destination_service_id: Some(OWN.into()),
+        timestamp: Some(1),
+        server_timestamp: Some(1),
+        content: Some(sealed.serialize().to_vec()),
+        ..Default::default()
+    }
+    .encode_to_vec()
+}
+
 fn count(log: &Log, text: &str) -> usize { log.lock().unwrap().iter().filter(|l| l.contains(text)).count() }
 
 async fn wait_for(log: &Log, text: &str, times: usize) {
@@ -159,39 +236,67 @@ async fn wait_for(log: &Log, text: &str, times: usize) {
     }
 }
 
-#[test]
-fn a_frame_from_the_server_during_a_send_does_not_repeat_it() {
-    thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(two_sends).unwrap().join().unwrap();
-}
-
-fn two_sends() {
-    let executor: &'static LocalExecutor<'static> = Box::leak(Box::new(LocalExecutor::new()));
+async fn start(
+    executor: &'static LocalExecutor<'static>,
+    store: PddbStore,
+    envelope: Option<Vec<u8>>,
+) -> (Log, Sender<WorkerOp>, Receiver<Event>) {
     let log = Log::default();
-    transport::set_http_client(Arc::new(FakeServer { log: log.clone() }));
+    transport::set_http_client(Arc::new(FakeServer { log: log.clone(), envelope }));
     transport::set_task_spawner(Box::new(|task| executor.spawn(task).detach()));
     presage::set_executor(executor);
+    let manager = Manager::load_registered(store.clone()).await.unwrap();
+    let (event_tx, events) = async_channel::bounded(16);
+    let ops = spawn_manager_task(executor, manager, store, event_tx);
+    ops.send(WorkerOp::StartReceive).await.unwrap();
+    assert!(matches!(events.recv().await.unwrap(), Event::ReceiveStarted));
+    (log, ops, events)
+}
 
-    block_on(executor.run(async {
-        let store = linked_store().await;
-        let manager = Manager::load_registered(store.clone()).await.unwrap();
-        let (event_tx, events) = async_channel::bounded(16);
-        let ops = spawn_manager_task(executor, manager, store, event_tx);
-        ops.send(WorkerOp::StartReceive).await.unwrap();
-        assert!(matches!(events.recv().await.unwrap(), Event::ReceiveStarted));
-        wait_for(&log, "PUT /v1/accounts/attributes", 1).await;
-        for timestamp in [1, 2] {
-            let send = InnerSend { recipient: PEER.into(), body: "hi".into(), timestamp };
-            ops.send(WorkerOp::Send(send)).await.unwrap();
-            match events.recv().await.unwrap() {
-                Event::SendComplete { timestamp: t } => assert_eq!(t, timestamp),
-                other => panic!("unexpected event: {other:?}"),
-            }
+fn on_big_stack<F: Future<Output = ()> + 'static>(test: fn(&'static LocalExecutor<'static>) -> F) {
+    let run = move || {
+        let executor: &'static LocalExecutor<'static> = Box::leak(Box::new(LocalExecutor::new()));
+        block_on(executor.run(test(executor)));
+    };
+    thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(run).unwrap().join().unwrap();
+}
+
+#[test]
+fn a_frame_from_the_server_during_a_send_does_not_repeat_it() { on_big_stack(two_sends); }
+
+async fn two_sends(executor: &'static LocalExecutor<'static>) {
+    let (log, ops, events) = start(executor, linked_store().await, None).await;
+    wait_for(&log, "PUT /v1/accounts/attributes", 1).await;
+    for timestamp in [1, 2] {
+        let send = InnerSend { recipient: PEER.into(), body: "hi".into(), timestamp };
+        ops.send(WorkerOp::Send(send)).await.unwrap();
+        match events.recv().await.unwrap() {
+            Event::SendComplete { timestamp: t } => assert_eq!(t, timestamp),
+            other => panic!("unexpected event: {other:?}"),
         }
-        wait_for(&log, "ack 7", 2).await;
-    }));
+    }
+    wait_for(&log, "ack 7", 2).await;
 
     println!("{}", log.lock().unwrap().join("\n"));
     assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 2, "two sends, two messages");
     assert_eq!(count(&log, "ack 7"), 2, "both frames are answered");
+    assert_eq!(count(&log, "signed-in open"), 1, "one connection");
+}
+
+#[test]
+fn a_frame_from_the_server_during_a_name_fetch_does_not_lose_the_name() { on_big_stack(one_name); }
+
+async fn one_name(executor: &'static LocalExecutor<'static>) {
+    let store = linked_store().await;
+    let envelope = message_from_peer(&store).await;
+    let (log, _ops, events) = start(executor, store, Some(envelope)).await;
+    assert!(matches!(events.recv().await.unwrap(), Event::Message { sender_name: None, .. }));
+    wait_for(&log, "ack 7", 2).await;
+
+    println!("{}", log.lock().unwrap().join("\n"));
+    match events.try_recv() {
+        Ok(Event::ContactResolved { name, .. }) => assert_eq!(name, "Bill"),
+        other => panic!("the name is lost: {other:?}"),
+    }
     assert_eq!(count(&log, "signed-in open"), 1, "one connection");
 }
