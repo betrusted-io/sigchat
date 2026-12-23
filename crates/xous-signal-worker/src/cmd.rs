@@ -105,8 +105,6 @@ pub enum Event {
 
     SignalAuthExpired(String),
 
-    SignalConflictingDevice(String),
-
     UsernameResolveResult(Result<Option<presage::libsignal_service::prelude::Uuid>, String>),
 
     ShuttingDown,

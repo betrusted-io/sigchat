@@ -325,7 +325,6 @@ CODE_4409="$(grep -c 'websocket closed code=4409' "$IDLE_SLICE" || true)"
 CODE_1001="$(grep -c 'websocket closed code=1001' "$IDLE_SLICE" || true)"
 SETTLING="$(grep -c 'prev_close=Some(4401).*extra_delay_ms=10000' "$IDLE_SLICE" || true)"
 AUTH_EXPIRED="$(grep -c 'Event::SignalAuthExpired' "$IDLE_SLICE" || true)"
-CONFLICTING="$(grep -c 'Event::SignalConflictingDevice' "$IDLE_SLICE" || true)"
 LOOP_403="$(grep -c 'receive_messages err.*403 on the signed-in websocket' "$IDLE_SLICE" || true)"
 
 echo "    code=4401 closes: $CODE_4401"
@@ -334,7 +333,6 @@ echo "    code=1001 closes: $CODE_1001"
 echo "    Stage I settling-delay log lines: $SETTLING"
 echo "    refused-device handshakes: $LOOP_403"
 echo "    SignalAuthExpired emits: $AUTH_EXPIRED"
-echo "    SignalConflictingDevice emits: $CONFLICTING"
 
 PHASE5_PASS=1
 if [ "$CODE_4401" -gt 0 ]; then

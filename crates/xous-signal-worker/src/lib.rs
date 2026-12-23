@@ -586,25 +586,6 @@ async fn manager_task(
                     err_str,
                 );
 
-                let prev_close = manager.last_identified_close_code().await;
-
-                if matches!(prev_close, Some(4409)) {
-                    log::warn!(
-                        "worker: manager_task — previous WS closed with 4409 \
-                         (Connected elsewhere); treating as terminal and emitting \
-                         Event::SignalConflictingDevice (issue #1 Bug A)",
-                    );
-                    let _ = event_tx
-                        .send(Event::SignalConflictingDevice(format!(
-                            "Server reported 4409 'Connected elsewhere' — another \
-                             device or app instance with this Signal account is \
-                             active. Receive-stream error: {}",
-                            err_str,
-                        )))
-                        .await;
-                    return;
-                }
-
                 if refusals.should_report(&err_str, std::time::Instant::now()) {
                     log::error!(
                         "worker: manager_task: device refused {} times in a row; \
@@ -792,8 +773,11 @@ async fn manager_task(
                     reason,
                 );
                 announced = false;
-                let _ =
-                    event_tx.send(Event::ReceiveError(format!("receive {} (auto-retrying)", reason))).await;
+                let text = match manager.last_identified_close_code().await {
+                    Some(4409) => "this device's link was used elsewhere, still trying".to_string(),
+                    _ => format!("receive {} (auto-retrying)", reason),
+                };
+                let _ = event_tx.send(Event::ReceiveError(text)).await;
             }
             PumpExit::DrainProfiles => {
                 log::info!("worker: manager_task — arrival drain done, re-opening stream");

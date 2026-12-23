@@ -2143,13 +2143,6 @@ fn handle_worker_event(
             app.render(sigchat);
             sigchat.notify(LINK_REFUSED_TEXT);
         }
-        Event::SignalConflictingDevice(reason) => {
-            log::warn!("sigchat/gam_app: SignalConflictingDevice: {}", reason);
-            flush_holds(app, sigchat, FlushCause::Terminal);
-            app.reset_to_unlinked();
-            app.set_persistent_status(format!("Another device took over:\n{}\n\nPlease re-link.", reason));
-            app.render(sigchat);
-        }
         Event::UsernameResolveResult(result) => {
             log::info!(
                 "sigchat/gam_app: UsernameResolveResult: {}",
