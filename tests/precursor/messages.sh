@@ -224,7 +224,9 @@ from_device() {
     [ "$TEXT" = "$text" ] || end 1 "the text was changed"
     [ "$FROM" -ne 1 ] || end 1 "it came from device 1"
     since "$FROM_LINE" "sigchat/mark: ts=$N peer=[^ ]+ status=delivered"
-    end 0 "the peer got it, copies: $COPIES; delivered mark: $([ -n "$FOUND" ] && echo yes || echo no)"
+    FOUND="delivered mark: $([ -n "$FOUND" ] && echo yes || echo no)"
+    [ "$COPIES" -eq 1 ] || end 1 "1 of 1 messages from the device reached the peer more than once: $COPIES copies; $FOUND"
+    end 0 "the peer got it once; $FOUND"
 }
 
 read_conversation() {
@@ -268,7 +270,7 @@ wait_arrivals() {
 }
 
 talk() {
-    local i
+    local i why=
     declare -ga TS=() ACTED=() BEGUN=() ARRIVED=() INTIME=()
     OUTSTANDING=() NOTES=()
     read_conversation
@@ -303,7 +305,9 @@ talk() {
     [ "$PEER_TOLD" -eq 1 ] || fault "the peer is gone"
     [ ${#NOTES[@]} -eq 0 ] || printf 'talk: %s\n' "${NOTES[@]}"
     [ "$GATHERED" -eq 1 ] || end 2 "the serial log could not be read at the end"
-    [ "$BAD" -eq 0 ] || end 1 "$BAD of $COUNT lines failed, or a message was marked not-sent; see conversation.tsv"
+    [ "$BAD" -eq 0 ] || why="$BAD of $COUNT lines failed, or a message was marked not-sent; "
+    [ "$EXTRA" -le 1 ] || why+="$DOUBLED of $FROM_DEVICE messages from the device reached the peer more than once; "
+    [ -z "$why" ] || end 1 "${why}see conversation.tsv"
     end 0 "$COUNT of $COUNT lines delivered in order"
 }
 
@@ -333,7 +337,7 @@ write_table() {
     local i nn line size inbound=0 known=0 verdict seen_ts copies order spent when last arrived text
     local -A shown=() shown_text=() first=() bytes=() stamped=() line_of=() got=() got_text=() got_at=() got_from=() spent_on=()
     local -a sorted
-    BAD=0
+    BAD=0 DOUBLED=0 EXTRA=0 FROM_DEVICE=0
     for i in "${!TS[@]}"; do [ "${SIDE[i]}" != peer ] || line_of[${TS[i]}]=$i; done
     _ms
     WALL=$(($(date +%s%3N) - MS))
@@ -393,6 +397,8 @@ write_table() {
                 copies=${#sorted[@]}
                 text=${got_text[$nn]:-}
                 when=${got_at[$nn]:-}
+                FROM_DEVICE=$((FROM_DEVICE + 1))
+                [ "$copies" -le 1 ] || { DOUBLED=$((DOUBLED + 1)); EXTRA=$((EXTRA + copies - 1)); NOTES+=("line $nn reached the peer $copies times"); }
             fi
             if [ -n "${first[$line]:-}" ]; then
                 order=yes
@@ -420,7 +426,6 @@ write_table() {
             else verdict=ok
             fi
             [ "$verdict" = ok ] || BAD=$((BAD + 1))
-            [ "$verdict" != ok ] || [ "$copies" -eq 1 ] || NOTES+=("line $nn reached the peer $copies times with one timestamp: the device sent it again")
             printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$nn" "${SIDE[i]}" "${WHEN[i]}" \
                 "$([ -n "${ACTED[$i]:-}" ] && iso "${ACTED[$i]}" || echo -)" "${TS[$i]:--}" "$arrived" "$spent" "$copies" "$order" "$verdict"
         done
