@@ -124,19 +124,6 @@ fn worker_main(
 
         loop {
             match cmd_rx.recv().await {
-                Ok(Cmd::Hello) => {
-                    if event_tx.send(Event::Pong).await.is_err() {
-                        tracing::warn!("event channel dropped while sending Pong; shutting down");
-                        break;
-                    }
-                }
-                Ok(Cmd::GetWhoami) => {
-                    let outcome = handle_whoami(store.clone()).await;
-                    if event_tx.send(Event::Whoami(outcome)).await.is_err() {
-                        tracing::warn!("event channel dropped while sending Whoami; shutting down");
-                        break;
-                    }
-                }
                 Ok(Cmd::LinkDevice { device_name }) => {
                     log::info!("worker: Cmd::LinkDevice received");
                     let has_state = match store.has_account_state() {
@@ -158,68 +145,31 @@ fn worker_main(
                         continue;
                     }
                     use futures::FutureExt;
-                    use futures::future::{self, Either};
                     use futures::pin_mut;
 
-                    let (cancel_tx, cancel_rx) = async_channel::bounded::<()>(1);
-
-                    let store_for_link = store.clone();
-                    let event_tx_for_link = event_tx.clone();
-                    let link_with_cancel = async move {
-                        let h = handle_link_device(
-                            store_for_link,
-                            event_tx_for_link.clone(),
-                            device_name,
-                        );
-                        pin_mut!(h);
-                        let cancel = cancel_rx.recv();
-                        pin_mut!(cancel);
-                        match future::select(h, cancel).await {
-                            Either::Left((result, _)) => result,
-                            Either::Right((_, _)) => {
-                                log::info!("worker/link: cancelled by user");
-                                let _ = event_tx_for_link
-                                    .send(Event::LinkError("Cancelled".to_string()))
-                                    .await;
-                                Err(())
-                            }
-                        }
-                    }
-                    .fuse();
-                    pin_mut!(link_with_cancel);
+                    let link = handle_link_device(store.clone(), event_tx.clone(), device_name).fuse();
+                    pin_mut!(link);
 
                     let outcome: Result<Manager<PddbStore, Registered>, ()> = 'race: loop {
                         futures::select_biased! {
-                            result = link_with_cancel => break 'race result,
+                            result = link => break 'race result,
                             cmd = cmd_rx.recv().fuse() => match cmd {
-                                Ok(Cmd::LinkCancel) => {
-                                    log::info!("worker: LinkCancel during in-flight link");
-                                    let _ = cancel_tx.try_send(());
-                                }
-                                Ok(Cmd::Shutdown) => {
-                                    log::info!("worker: Shutdown during in-flight link");
-                                    let _ = cancel_tx.try_send(());
-                                    let _ = event_tx.send(Event::ShuttingDown).await;
-                                    return false;
-                                }
                                 Ok(Cmd::Logout) => {
                                     log::info!("worker: Logout during in-flight link");
                                     return true;
                                 }
                                 Ok(_other) => {
                                     log::warn!(
-                                        "worker: cmd dropped during in-flight link (UI shouldn't send anything but LinkCancel here)"
+                                        "worker: cmd dropped during in-flight link (UI shouldn't send anything but Logout here)"
                                     );
                                 }
                                 Err(_) => {
                                     log::info!("worker: cmd channel closed during in-flight link");
-                                    let _ = cancel_tx.try_send(());
                                     return false;
                                 }
                             }
                         }
                     };
-                    drop(cancel_tx);
 
                     match outcome {
                         Ok(manager) => {
@@ -239,9 +189,6 @@ fn worker_main(
                             }
                         }
                     }
-                }
-                Ok(Cmd::LinkCancel) => {
-                    log::info!("worker: LinkCancel received outside in-flight link; no-op");
                 }
                 Ok(Cmd::GetAccountInfo) => {
                     log::info!("worker: Cmd::GetAccountInfo received");
@@ -322,24 +269,6 @@ fn worker_main(
                     logged_out = true;
                     break;
                 }
-                Ok(Cmd::SyncContacts) => {
-                    log::info!("worker: Cmd::SyncContacts received");
-                    let Some(ops) = manager_ops.as_ref() else {
-                        log::warn!("worker/sync: not linked");
-                        let _ = event_tx
-                            .send(Event::SyncError(
-                                "not linked yet — send Cmd::LinkDevice first".to_string(),
-                            ))
-                            .await;
-                        continue;
-                    };
-                    if ops.send(WorkerOp::SyncContacts).await.is_err() {
-                        manager_ops = None;
-                        let _ = event_tx
-                            .send(Event::SyncError("manager task died".to_string()))
-                            .await;
-                    }
-                }
                 Ok(Cmd::ResolveUsername(input)) => {
                     log::info!("worker: Cmd::ResolveUsername({:?})", presage_store_pddb::log_id(&input));
                     let Some(ops) = manager_ops.as_ref() else {
@@ -360,10 +289,6 @@ fn worker_main(
                             })
                             .await;
                     }
-                }
-                Ok(Cmd::Shutdown) => {
-                    let _ = event_tx.send(Event::ShuttingDown).await;
-                    break;
                 }
                 Err(_) => {
                     tracing::debug!("signal-worker: cmd channel closed, exiting");
@@ -447,7 +372,6 @@ struct InnerSend {
 enum WorkerOp {
     StartReceive,
     Send(InnerSend),
-    SyncContacts,
     ResolveUsername(String),
 }
 
@@ -522,7 +446,6 @@ async fn restart_after_panic(
                     continue;
                 }
                 Ok(WorkerOp::Send(send)) => Event::SendError { reason, timestamp: Some(send.timestamp) },
-                Ok(WorkerOp::SyncContacts) => Event::SyncError(reason),
                 Ok(WorkerOp::ResolveUsername(username)) => {
                     Event::UsernameResolveResult { username, result: Err(reason) }
                 }
@@ -1148,21 +1071,7 @@ async fn run_manager_op(
         WorkerOp::Send(send) => {
             handle_send(manager, send, event_tx, pending_unconfirmed_sends, pending_grace).await
         }
-        WorkerOp::SyncContacts => handle_sync_contacts(manager, event_tx).await,
         WorkerOp::ResolveUsername(input) => handle_resolve_username(manager, input, event_tx).await,
-    }
-}
-
-async fn handle_sync_contacts(manager: &mut Manager<PddbStore, Registered>, event_tx: &Sender<Event>) {
-    match manager.request_contacts().await {
-        Ok(()) => {
-            log::info!("worker/sync: request_contacts OK");
-            let _ = event_tx.send(Event::SyncComplete).await;
-        }
-        Err(e) => {
-            log::warn!("worker/sync: request_contacts err: {}", e);
-            let _ = event_tx.send(Event::SyncError(format!("{}", e))).await;
-        }
     }
 }
 
@@ -1209,7 +1118,6 @@ async fn handle_send(
     use presage::libsignal_service::prelude::Uuid;
     use presage::libsignal_service::proto::DataMessage;
     use presage::libsignal_service::protocol::{Aci, ServiceId};
-    use presage::store::ContentsStore;
 
     let timestamp = send.timestamp;
     let _perf_handle_send_start = std::time::Instant::now();
@@ -1229,45 +1137,6 @@ async fn handle_send(
 
     let recipient = if let Ok(uuid) = Uuid::parse_str(send.recipient.trim()) {
         log::info!("worker/send: recipient parsed as UUID={}", presage_store_pddb::log_id(&uuid.to_string()));
-        ServiceId::Aci(Aci::from_uuid_bytes(uuid.into_bytes()))
-    } else if send.recipient.trim().starts_with('+') {
-        log::info!("worker/send: recipient is e164; consulting contacts");
-        let target = send.recipient.trim();
-        let Ok(contacts_iter) = manager.store().contacts().await else {
-            log::warn!("worker/send: contacts() returned Err");
-            let _ = event_tx
-                .send(Event::SendError {
-                    reason: "couldn't read contacts store".to_string(),
-                    timestamp: Some(timestamp),
-                })
-                .await;
-            return;
-        };
-        use presage::libsignal_service::prelude::phonenumber::Mode;
-        let mut matched: Option<Uuid> = None;
-        for contact_res in contacts_iter {
-            let Ok(contact) = contact_res else { continue };
-            let Some(pn) = contact.phone_number.as_ref() else { continue };
-            let pn_str = pn.format().mode(Mode::E164).to_string();
-            if pn_str == target {
-                matched = Some(contact.uuid);
-                break;
-            }
-        }
-        let Some(uuid) = matched else {
-            log::warn!("worker/send: no contact matched e164={}", presage_store_pddb::log_id(target));
-            let _ = event_tx
-                .send(Event::SendError {
-                    reason: format!(
-                        "phone {} not in contacts (receive a message from them first, or use their ACI UUID)",
-                        target
-                    ),
-                    timestamp: Some(timestamp),
-                })
-                .await;
-            return;
-        };
-        log::info!("worker/send: e164 resolved -> uuid={}", presage_store_pddb::log_id(&uuid.to_string()));
         ServiceId::Aci(Aci::from_uuid_bytes(uuid.into_bytes()))
     } else {
         log::warn!("worker/send: recipient parse failed: {:?}", presage_store_pddb::log_id(&send.recipient));
@@ -1297,7 +1166,6 @@ async fn handle_send(
 
     let store_for_batch = manager.store().clone();
 
-    let mut last_err: Option<String> = None;
     for attempt in 1..=SEND_MAX_ATTEMPTS {
         log::info!("worker/send: attempt {}/{} ts={}", attempt, SEND_MAX_ATTEMPTS, timestamp,);
 
@@ -1406,7 +1274,6 @@ async fn handle_send(
                         SEND_MAX_ATTEMPTS,
                     );
                     futures_timer::Delay::new(delay).await;
-                    last_err = Some(msg);
                     continue;
                 }
                 if retryable {
@@ -1418,7 +1285,6 @@ async fn handle_send(
                         timestamp,
                         pending_grace,
                     );
-                    let _ = last_err.replace(msg);
                     return;
                 }
                 let _ = event_tx
@@ -1442,28 +1308,6 @@ async fn handle_send(
             }
         }
     }
-
-    let reason = last_err.unwrap_or_else(|| "send retry loop exhausted".to_string());
-    log::warn!("worker/send: all {} attempts failed; last={}", SEND_MAX_ATTEMPTS, reason);
-    let _ = event_tx
-        .send(Event::SendError {
-            reason: format!("retried {} times: {}", SEND_MAX_ATTEMPTS, reason),
-            timestamp: Some(timestamp),
-        })
-        .await;
-}
-
-async fn handle_whoami(store: PddbStore) -> Result<String, String> {
-    match Manager::load_registered(store).await {
-        Ok(manager) => {
-            let data = manager.registration_data();
-            Ok(format!(
-                "phone={} aci={} pni={}",
-                data.phone_number, data.service_ids.aci, data.service_ids.pni
-            ))
-        }
-        Err(e) => Err(format!("{e}")),
-    }
 }
 
 #[cfg(test)]
@@ -1485,33 +1329,6 @@ mod tests {
         let store = PddbStore::with_mock_backend();
         let handle = run_signal_worker(store, cmd_rx, event_tx);
         (cmd_tx, event_rx, handle)
-    }
-
-    #[test]
-    fn hello_pong_round_trip() {
-        let (cmd_tx, event_rx, handle) = spawn();
-        cmd_tx.send_blocking(Cmd::Hello).unwrap();
-        let evt = event_rx.recv_blocking().unwrap();
-        assert!(matches!(evt, Event::Pong));
-
-        cmd_tx.send_blocking(Cmd::Shutdown).unwrap();
-        let evt = event_rx.recv_blocking().unwrap();
-        assert!(matches!(evt, Event::ShuttingDown));
-        handle.join().unwrap();
-    }
-
-    #[test]
-    fn whoami_returns_error_on_empty_store() {
-        let (cmd_tx, event_rx, handle) = spawn();
-        cmd_tx.send_blocking(Cmd::GetWhoami).unwrap();
-        let evt = event_rx.recv_blocking().unwrap();
-        match evt {
-            Event::Whoami(Err(_)) => {}
-            other => panic!("unexpected event: {other:?}"),
-        }
-        cmd_tx.send_blocking(Cmd::Shutdown).unwrap();
-        let _ = event_rx.recv_blocking();
-        handle.join().unwrap();
     }
 
     #[test]
@@ -1569,14 +1386,6 @@ mod tests {
             other => panic!("unexpected event: {other:?}"),
         }
 
-        cmd_tx.send_blocking(Cmd::SyncContacts).unwrap();
-        match event_rx.recv_blocking().unwrap() {
-            Event::SyncError(reason) => {
-                assert!(reason.contains("not linked"), "reason: {reason}")
-            }
-            other => panic!("unexpected event: {other:?}"),
-        }
-
         cmd_tx.send_blocking(Cmd::ResolveUsername("alice.42".to_string())).unwrap();
         match event_rx.recv_blocking().unwrap() {
             Event::UsernameResolveResult { username, result: Err(reason) } => {
@@ -1586,8 +1395,7 @@ mod tests {
             other => panic!("unexpected event: {other:?}"),
         }
 
-        cmd_tx.send_blocking(Cmd::Shutdown).unwrap();
-        let _ = event_rx.recv_blocking();
+        drop(cmd_tx);
         handle.join().unwrap();
     }
 
@@ -1610,11 +1418,10 @@ mod tests {
             other => panic!("unexpected event: {other:?}"),
         }
 
-        cmd_tx.send_blocking(Cmd::Hello).unwrap();
-        assert!(matches!(event_rx.recv_blocking().unwrap(), Event::Pong));
+        cmd_tx.send_blocking(Cmd::GetAccountInfo).unwrap();
+        assert!(matches!(event_rx.recv_blocking().unwrap(), Event::AccountInfo(Ok(None))));
 
-        cmd_tx.send_blocking(Cmd::Shutdown).unwrap();
-        let _ = event_rx.recv_blocking();
+        drop(cmd_tx);
         handle.join().unwrap();
     }
 
@@ -1649,8 +1456,8 @@ mod tests {
     #[test]
     fn dropping_cmd_channel_shuts_down_cleanly() {
         let (cmd_tx, event_rx, handle) = spawn();
-        cmd_tx.send_blocking(Cmd::Hello).unwrap();
-        assert!(matches!(event_rx.recv_blocking().unwrap(), Event::Pong));
+        cmd_tx.send_blocking(Cmd::GetAccountInfo).unwrap();
+        assert!(matches!(event_rx.recv_blocking().unwrap(), Event::AccountInfo(Ok(None))));
         drop(cmd_tx);
         let _ = event_rx.recv_blocking();
         handle.join().unwrap();

@@ -1,12 +1,6 @@
 #[derive(Debug, Clone)]
 pub enum Cmd {
-    Hello,
-
-    GetWhoami,
-
     LinkDevice { device_name: String },
-
-    LinkCancel,
 
     StartReceive,
 
@@ -14,13 +8,9 @@ pub enum Cmd {
 
     GetAccountInfo,
 
-    SyncContacts,
-
     Logout,
 
     ResolveUsername(String),
-
-    Shutdown,
 }
 
 #[derive(Debug, Clone)]
@@ -45,10 +35,6 @@ impl AccountInfoData {
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    Pong,
-
-    Whoami(Result<String, String>),
-
     LinkUrl(String),
 
     LinkComplete {
@@ -97,10 +83,6 @@ pub enum Event {
         name: String,
     },
 
-    SyncComplete,
-
-    SyncError(String),
-
     LoggedOut,
 
     SignalAuthExpired(String),
@@ -109,6 +91,4 @@ pub enum Event {
         username: String,
         result: Result<Option<presage::libsignal_service::prelude::Uuid>, String>,
     },
-
-    ShuttingDown,
 }

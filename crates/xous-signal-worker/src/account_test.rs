@@ -121,8 +121,8 @@ fn a_link_over_a_locked_storage_deletes_no_account() {
 
     cmd_tx.send_blocking(Cmd::LinkDevice { device_name: "test".into() }).unwrap();
     assert!(matches!(events.recv_blocking().unwrap(), Event::LinkError(_)));
-    cmd_tx.send_blocking(Cmd::Hello).unwrap();
-    assert!(matches!(events.recv_blocking().unwrap(), Event::Pong));
+    cmd_tx.send_blocking(Cmd::GetAccountInfo).unwrap();
+    assert!(matches!(events.recv_blocking().unwrap(), Event::AccountInfo(Err(_))));
     assert_eq!(backend.0.list_keys("signal.state").unwrap(), ["registration"]);
     assert!(connects.is_empty(), "the link went to the server");
 }
@@ -222,8 +222,8 @@ fn a_link_that_failed_after_the_scan_can_be_tried_again() {
             other => panic!("unexpected event: {other:?}"),
         }
     }
-    cmd_tx.send_blocking(Cmd::Hello).unwrap();
-    assert!(matches!(events.recv_blocking().unwrap(), Event::Pong));
+    cmd_tx.send_blocking(Cmd::GetAccountInfo).unwrap();
+    assert!(matches!(events.recv_blocking().unwrap(), Event::AccountInfo(Ok(None))));
     assert!(!store.has_account_state().unwrap());
 }
 

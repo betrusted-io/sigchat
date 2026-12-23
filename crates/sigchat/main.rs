@@ -2114,7 +2114,6 @@ fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, si
             );
             handle_username_resolve_result(app, &username, result, sigchat);
         }
-        Event::Pong | Event::Whoami(_) | Event::SyncComplete | Event::SyncError(_) | Event::ShuttingDown => {}
     }
 }
 
