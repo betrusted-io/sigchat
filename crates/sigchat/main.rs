@@ -1089,60 +1089,91 @@ fn wipe_and_quit(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, que
     }
 }
 
-const WIPE_THREAD_DICT_PREFIX: &str = "signal.threads.";
-
 fn is_sigchat_owned_dict(name: &str) -> bool { name.starts_with("signal.") || name.starts_with("sigchat.") }
 
-fn wipe_sweep_targets(all_dicts: &[String]) -> Vec<String> {
-    all_dicts
-        .iter()
-        .filter(|d| is_sigchat_owned_dict(d))
-        .filter(|d| {
-            d.starts_with(WIPE_THREAD_DICT_PREFIX)
-                || d.as_str() == sigchat::SIGCHAT_DIALOGUE
-                || d.as_str() == sigchat::SIGCHAT_ACCOUNT
-        })
-        .cloned()
-        .collect()
+trait WipeStorage {
+    fn bases(&self) -> Vec<String>;
+    fn dicts(&self, basis: Option<&str>) -> std::io::Result<Vec<String>>;
+    fn delete_dict(&self, dict: &str, basis: &str) -> std::io::Result<()>;
+}
+
+impl WipeStorage for pddb::Pddb {
+    fn bases(&self) -> Vec<String> { self.list_basis() }
+
+    fn dicts(&self, basis: Option<&str>) -> std::io::Result<Vec<String>> { self.list_dict(basis) }
+
+    fn delete_dict(&self, dict: &str, basis: &str) -> std::io::Result<()> {
+        pddb::Pddb::delete_dict(self, dict, Some(basis))
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Wipe {
+    Complete,
+    StorageLocked,
+    Left(usize),
+    Unchecked,
+}
+
+fn wipe_every_open_basis(storage: &impl WipeStorage) -> Wipe {
+    let bases = storage.bases();
+    if bases.is_empty() {
+        return Wipe::StorageLocked;
+    }
+    for basis in &bases {
+        match storage.dicts(Some(basis)) {
+            Ok(dicts) => {
+                for dict in dicts.iter().filter(|d| is_sigchat_owned_dict(d)) {
+                    if let Err(e) = storage.delete_dict(dict, basis) {
+                        log::warn!("sigchat/wipe: delete_dict({}) failed: {:?}", dict, e);
+                    }
+                }
+            }
+            Err(e) => log::warn!("sigchat/wipe: list_dict failed: {:?}", e),
+        }
+    }
+    match storage.dicts(None) {
+        Ok(dicts) if storage.bases() == bases => {
+            match dicts.iter().filter(|d| is_sigchat_owned_dict(d)).count() {
+                0 => Wipe::Complete,
+                left => Wipe::Left(left),
+            }
+        }
+        Ok(_) => Wipe::Unchecked,
+        Err(e) => {
+            log::warn!("sigchat/wipe: last list_dict failed: {:?}", e);
+            Wipe::Unchecked
+        }
+    }
+}
+
+const WIPE_LOCKED_TEXT: &str = "Nothing was wiped.\n\nThe storage (PDDB) is locked, so sigchat cannot delete its data. Choose 'Wipe and quit' again and enter your PIN when asked.";
+
+const WIPE_UNCHECKED_TEXT: &str = "The wipe is not complete.\n\nsigchat could not check what is left. Signal data may still be on this device. Choose 'Wipe and quit' again.";
+
+const WIPE_COMPLETE_TEXT: &str = "Signal data wiped.\n\nThis covers the storage that is unlocked now. If you used sigchat with another PDDB basis open, unlock that basis and wipe again.\n\nClosing sigchat now.";
+
+fn wipe_left_text(left: usize) -> String {
+    format!(
+        "The wipe is not complete.\n\n{left} part(s) of the Signal data are still on this device. Choose 'Wipe and quit' again. If this message comes back, restart the device and wipe once more."
+    )
 }
 
 fn finish_wipe_and_quit(app: &mut AppStub, sigchat: &SigChat) {
     let pddb = pddb::Pddb::new();
     pddb.try_mount();
-    let all_dicts = match pddb.list_dict(None) {
-        Ok(dicts) => dicts,
-        Err(e) => {
-            log::warn!("sigchat/wipe: list_dict failed: {:?}", e);
-            sigchat.set_busy_state(false);
-            app.screen = Screen::Menu;
-            sigchat.notify(
-                "Wipe did not fully complete: could not\nlist remaining Signal data. Some data\nmay still be on this device. Try\nWipe and quit again.",
-            );
-            app.render(sigchat);
-            return;
-        }
-    };
-    let targets = wipe_sweep_targets(&all_dicts);
-    let mut failed: Vec<String> = Vec::new();
-    for dict in &targets {
-        if let Err(e) = pddb.delete_dict(dict, None) {
-            log::warn!("sigchat/wipe: delete_dict({}) failed: {:?}", dict, e);
-            failed.push(dict.clone());
-        }
-    }
-    log::info!("sigchat/wipe: sweep targets={} failed={}", targets.len(), failed.len());
+    let wipe = wipe_every_open_basis(&pddb);
+    log::info!("sigchat/wipe: {:?}", wipe);
     sigchat.set_busy_state(false);
-    if !failed.is_empty() {
-        app.screen = Screen::Menu;
-        sigchat.notify(&format!(
-            "Wipe did not fully complete:\n{} item(s) failed to delete.\nSome Signal data may remain on\nthis device. Open Wipe and quit\nagain to retry.",
-            failed.len()
-        ));
-        app.render(sigchat);
-        return;
+    match wipe {
+        Wipe::Complete => {
+            sigchat.notify(WIPE_COMPLETE_TEXT);
+            sigchat.quit();
+        }
+        Wipe::StorageLocked => sigchat.notify(WIPE_LOCKED_TEXT),
+        Wipe::Left(left) => sigchat.notify(&wipe_left_text(left)),
+        Wipe::Unchecked => sigchat.notify(WIPE_UNCHECKED_TEXT),
     }
-    sigchat.notify("Signal data wiped. Closing sigchat now.");
-    sigchat.quit();
     app.screen = Screen::Menu;
     app.render(sigchat);
 }
@@ -3165,6 +3196,10 @@ mod tests {
             ("WIPE_CONFIRM_QUERY", WIPE_CONFIRM_QUERY),
             ("LINK_REFUSED_TEXT", LINK_REFUSED_TEXT),
             ("RELINK_CONFIRM_QUERY", RELINK_CONFIRM_QUERY),
+            ("WIPE_LOCKED_TEXT", WIPE_LOCKED_TEXT),
+            ("WIPE_UNCHECKED_TEXT", WIPE_UNCHECKED_TEXT),
+            ("WIPE_COMPLETE_TEXT", WIPE_COMPLETE_TEXT),
+            ("wipe_left_text", &wipe_left_text(28)),
         ] {
             let rows = estimated_modal_lines(text);
             assert!(
@@ -3454,42 +3489,63 @@ mod tests {
         }
     }
 
-    #[test]
-    fn wipe_sweep_targets_selects_only_threads_and_sigchat_dicts() {
-        let all: Vec<String> = [
-            "signal.state",
-            "signal.contacts",
-            "signal.groups",
-            "signal.protocol.aci.session",
-            "signal.protocol.pni.sender_key",
-            "signal.request_state",
-            "signal.threads.aaaa",
-            "signal.threads.bbbb",
-            "sigchat.dialogue",
-            "sigchat.account",
-            "vault.totp",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let mut targets = wipe_sweep_targets(&all);
-        targets.sort();
-        assert_eq!(
-            targets,
-            vec!["sigchat.account", "sigchat.dialogue", "signal.threads.aaaa", "signal.threads.bbbb"]
-        );
+    struct FakePddb {
+        bases: std::cell::RefCell<Vec<(&'static str, Vec<&'static str>)>>,
+        stuck: &'static str,
+    }
+
+    impl FakePddb {
+        fn new(bases: &[(&'static str, &[&'static str])]) -> Self {
+            let bases = bases.iter().map(|(name, dicts)| (*name, dicts.to_vec())).collect();
+            Self { bases: std::cell::RefCell::new(bases), stuck: "" }
+        }
+    }
+
+    impl WipeStorage for FakePddb {
+        fn bases(&self) -> Vec<String> { self.bases.borrow().iter().map(|(b, _)| b.to_string()).collect() }
+
+        fn dicts(&self, basis: Option<&str>) -> std::io::Result<Vec<String>> {
+            let bases = self.bases.borrow();
+            let listed = bases.iter().filter(|(b, _)| basis.is_none_or(|name| name == *b));
+            Ok(listed.flat_map(|(_, dicts)| dicts.iter().map(|d| d.to_string())).collect())
+        }
+
+        fn delete_dict(&self, dict: &str, basis: &str) -> std::io::Result<()> {
+            if dict == self.stuck {
+                return Err(std::io::ErrorKind::Other.into());
+            }
+            let mut bases = self.bases.borrow_mut();
+            let dicts = &mut bases.iter_mut().find(|(b, _)| *b == basis).unwrap().1;
+            let at = dicts.iter().position(|d| *d == dict).ok_or(std::io::ErrorKind::NotFound)?;
+            dicts.remove(at);
+            Ok(())
+        }
     }
 
     #[test]
-    fn wipe_sweep_targets_excludes_dicts_the_cmd_logout_path_already_owns() {
-        let all: Vec<String> =
-            ["signal.state", "signal.request_state"].iter().map(|s| s.to_string()).collect();
-        assert!(wipe_sweep_targets(&all).is_empty());
+    fn a_wipe_clears_every_open_basis_and_nothing_foreign() {
+        let pddb = FakePddb::new(&[
+            (
+                ".System",
+                &["signal.state", "signal.protocol.aci.session", "sigchat.dialogue", "wifi.networks"],
+            ),
+            ("second", &["signal.sticker_packs", "signal.threads.aaaa", "sigchat.dialogue", "vault.totp"]),
+        ]);
+        assert_eq!(wipe_every_open_basis(&pddb), Wipe::Complete);
+        assert_eq!(pddb.dicts(None).unwrap(), ["wifi.networks", "vault.totp"]);
     }
 
     #[test]
-    fn wipe_sweep_targets_is_empty_for_an_empty_store() {
-        assert!(wipe_sweep_targets(&[]).is_empty());
+    fn a_wipe_that_leaves_something_does_not_say_complete() {
+        let mut pddb = FakePddb::new(&[(".System", &["signal.state", "signal.contacts"])]);
+        pddb.stuck = "signal.state";
+        assert_eq!(wipe_every_open_basis(&pddb), Wipe::Left(1));
+        assert_eq!(pddb.dicts(None).unwrap(), ["signal.state"]);
+    }
+
+    #[test]
+    fn a_wipe_of_a_locked_storage_does_not_say_complete() {
+        assert_eq!(wipe_every_open_basis(&FakePddb::new(&[])), Wipe::StorageLocked);
     }
 
     #[test]
