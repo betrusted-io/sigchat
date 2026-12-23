@@ -87,6 +87,7 @@ enum Screen {
     Linked { kind: LinkedKind },
     Home,
     Thread { uuid: Uuid },
+    Lookup,
     Settings,
     Profile,
     Help,
@@ -1043,12 +1044,18 @@ fn new_message(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
         return;
     }
     if input.contains('.') && !input.starts_with('+') {
+        if app.username_lookup_in_progress || app.linking_in_progress {
+            sigchat.notify("Still busy with a username or a link. Try again when that is done.");
+            return;
+        }
         app.username_lookup_in_progress = true;
         app.username_lookup_pending = Some(input.clone());
         app.set_persistent_status("looking up username ...");
-        app.render(sigchat);
+        show_lookup(app, sigchat, &input);
         if cmd_tx.send_blocking(Cmd::ResolveUsername(input)).is_err() {
             app.username_lookup_in_progress = false;
+            app.clear_status();
+            show_overview(app, sigchat);
             sigchat.notify("Worker unavailable.");
         }
     } else {
@@ -1056,6 +1063,18 @@ fn new_message(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
             "Phone numbers alone cannot start\na chat here yet. Use a username\nlike name.1234, or a uuid.",
         );
     }
+}
+
+fn show_lookup(app: &mut AppStub, sigchat: &SigChat, username: &str) {
+    sigchat.set_post_style(chat::GlyphStyle::Regular, false);
+    sigchat.dialogue_set(Some("lookup"));
+    sigchat.post_add(
+        SYSTEM_AUTHOR,
+        unix_now_ms(),
+        &format!("Looking up {username}. The conversation opens when it is found; wait until then to write. F2: back to the list."),
+    );
+    app.screen = Screen::Lookup;
+    app.render(sigchat);
 }
 
 const HELP_TIME_AND_MARKS: &str = "Time and delivery marks:\n\nAll times show UTC with a trailing Z (\"17:20Z\" means 17:20 UTC, also called Zulu time). Showing your own local timezone instead: TODO.\n\nOne check: the server accepted your message. Two checks: their device has it, which is the last state you will see. \"not sent\" with a cross means it failed.";
@@ -2238,29 +2257,43 @@ fn handle_username_resolve_result(
     }
     app.username_lookup_in_progress = false;
     app.clear_status();
-    match result {
-        Ok(Some(uuid)) => {
+    let name = app.username_lookup_pending.take();
+    match lookup_outcome(&app.screen, result) {
+        LookupOutcome::Open(uuid) => {
             log::info!(
                 "sigchat/gam_app: username resolved to {}",
                 presage_store_pddb::log_id(&uuid.to_string())
             );
-            if let Some(name) = app.username_lookup_pending.take() {
+            if let Some(name) = name {
                 app.store.set_peer_username(uuid, &name);
             }
             app.reqs.note_exempt(uuid, "f3-username");
             open_thread(app, sigchat, uuid);
         }
-        Ok(None) => {
-            log::info!("sigchat/gam_app: username not found");
-            app.set_transient_hint("Username not found.");
-            app.render(sigchat);
+        LookupOutcome::Notice(text) => {
+            show_overview(app, sigchat);
+            sigchat.notify(&text);
         }
-        Err(reason) => {
-            log::warn!("sigchat/gam_app: username lookup err: {}", reason);
-            app.set_transient_hint(format!("Lookup failed:\n{}", reason));
-            app.render(sigchat);
-        }
+        LookupOutcome::Hint(text) => app.set_transient_hint(text),
     }
+}
+
+#[derive(PartialEq, Eq, Debug)]
+enum LookupOutcome {
+    Open(Uuid),
+    Notice(String),
+    Hint(String),
+}
+
+fn lookup_outcome(screen: &Screen, result: Result<Option<Uuid>, String>) -> LookupOutcome {
+    let waiting = matches!(screen, Screen::Lookup);
+    let text = match result {
+        Ok(Some(uuid)) if waiting => return LookupOutcome::Open(uuid),
+        Ok(Some(_)) => "Username found. Press F3 to write.".to_string(),
+        Ok(None) => "Username not found.".to_string(),
+        Err(reason) => format!("Username lookup failed: {reason}"),
+    };
+    if waiting { LookupOutcome::Notice(text) } else { LookupOutcome::Hint(text) }
 }
 
 #[cfg(test)]
@@ -3342,6 +3375,26 @@ mod tests {
         let uuid = Uuid::from_u128(0xa11ce);
         for screen in [Screen::Home, Screen::Menu, Screen::Boot, Screen::Settings] {
             assert!(!should_mark_read_on_deliver(&screen, uuid, false), "{screen:?} is not a thread");
+        }
+    }
+
+    #[test]
+    fn a_username_result_opens_only_from_the_lookup_screen() {
+        let bob = Uuid::from_u128(0xb0b);
+        assert_eq!(lookup_outcome(&Screen::Lookup, Ok(Some(bob))), LookupOutcome::Open(bob));
+        for screen in [Screen::Thread { uuid: Uuid::from_u128(0xa11ce) }, Screen::Home, Screen::Boot] {
+            let outcome = lookup_outcome(&screen, Ok(Some(bob)));
+            assert!(matches!(outcome, LookupOutcome::Hint(_)), "{:?}: {:?}", screen, outcome);
+        }
+    }
+
+    #[test]
+    fn a_failed_lookup_is_a_notice_on_its_screen_and_a_hint_elsewhere() {
+        for result in [Ok(None), Err("timeout".to_string())] {
+            let here = lookup_outcome(&Screen::Lookup, result.clone());
+            assert!(matches!(here, LookupOutcome::Notice(_)), "{:?}", here);
+            let elsewhere = lookup_outcome(&Screen::Home, result);
+            assert!(matches!(elsewhere, LookupOutcome::Hint(_)), "{:?}", elsewhere);
         }
     }
 
