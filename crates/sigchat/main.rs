@@ -2087,22 +2087,20 @@ fn handle_worker_event(
             }
         }
         Event::DeliveryReceipt { timestamps, sender } => {
-            let mut flipped_any = false;
-            for ts in timestamps {
-                if app.store.mark_send_delivered(ts) {
-                    flipped_any = true;
-                    log_mark(ts, app.store.outgoing_thread(ts), "delivered", "DeliveryReceipt");
-                    log::info!(
-                        "sigchat/gam_app: delivery receipt from {} confirms ts={}",
-                        presage_store_pddb::log_id(&sender),
-                        ts,
-                    );
-                    repost_row(app, sigchat, ts);
-                } else {
-                    log_mark_dropped(ts, "delivered");
-                }
+            let marked = match Uuid::parse_str(&sender) {
+                Ok(from) => app.store.mark_receipt(&timestamps, from),
+                Err(_) => Vec::new(),
+            };
+            for &ts in &marked {
+                log_mark(ts, app.store.outgoing_thread(ts), "delivered", "DeliveryReceipt");
+                repost_row(app, sigchat, ts);
             }
-            let _ = flipped_any;
+            log::info!(
+                "sigchat/gam_app: delivery receipt from {}: {} time stamps, {} marked",
+                presage_store_pddb::log_id(&sender),
+                timestamps.len(),
+                marked.len(),
+            );
         }
         Event::SendError { reason, timestamp } => {
             let matched = timestamp.is_some_and(|ts| app.store.mark_send_failed(ts));

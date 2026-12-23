@@ -6,6 +6,8 @@ use crate::dialogue::{
     DialogueSummary, SendStatus, ThreadMessage, apply_username_hints, looks_like_raw_uuid, rebuild_summaries,
 };
 
+const RECEIPT_TIMESTAMPS_MAX: usize = 100;
+
 pub struct MessageStore {
     messages: Vec<ThreadMessage>,
     dialogues: Vec<DialogueSummary>,
@@ -138,8 +140,13 @@ impl MessageStore {
         }
     }
 
-    pub fn mark_send_delivered(&mut self, timestamp: u64) -> bool {
-        self.set_outgoing_status(timestamp, SendStatus::Delivered)
+    pub fn mark_receipt(&mut self, timestamps: &[u64], sender: Uuid) -> Vec<u64> {
+        let last = timestamps.iter().rev().take(RECEIPT_TIMESTAMPS_MAX);
+        last.copied().filter(|&ts| self.mark_send_delivered(ts, sender)).collect()
+    }
+
+    fn mark_send_delivered(&mut self, timestamp: u64, sender: Uuid) -> bool {
+        self.set_outgoing_status(timestamp, Some(sender), SendStatus::Delivered)
     }
 
     pub fn outgoing_thread(&self, timestamp: u64) -> Option<Uuid> {
@@ -147,7 +154,7 @@ impl MessageStore {
     }
 
     pub fn mark_send_failed(&mut self, timestamp: u64) -> bool {
-        self.set_outgoing_status(timestamp, SendStatus::Failed)
+        self.set_outgoing_status(timestamp, None, SendStatus::Failed)
     }
 
     pub fn mark_thread_read(&mut self, uuid: Uuid) {
@@ -202,8 +209,10 @@ impl MessageStore {
         }
     }
 
-    fn set_outgoing_status(&mut self, timestamp: u64, status: SendStatus) -> bool {
-        let matched = self.messages.iter_mut().rev().find(|m| m.outgoing && m.timestamp == timestamp);
+    fn set_outgoing_status(&mut self, timestamp: u64, peer: Option<Uuid>, status: SendStatus) -> bool {
+        let matched = self.messages.iter_mut().rev().find(|m| {
+            m.outgoing && m.timestamp == timestamp && (m.group || peer.is_none_or(|p| p == m.uuid))
+        });
         match matched {
             Some(m) => {
                 m.status = status;
@@ -332,7 +341,7 @@ mod tests {
         assert!(s.mark_send_sent(500), "SendComplete finds the row");
         assert_eq!(s.thread_messages(uuid_a()).next().unwrap().status, SendStatus::Sent);
         assert_eq!(s.dialogues()[0].last_msg_status, SendStatus::Sent);
-        assert!(s.mark_send_delivered(500), "DeliveryReceipt finds the row");
+        assert!(s.mark_send_delivered(500, uuid_a()), "DeliveryReceipt finds the row");
         assert_eq!(s.thread_messages(uuid_a()).next().unwrap().status, SendStatus::Delivered);
         assert_eq!(s.dialogues()[0].last_msg_status, SendStatus::Delivered);
     }
@@ -341,7 +350,7 @@ mod tests {
     fn late_send_complete_cannot_demote_a_delivered_row() {
         let mut s = store();
         s.push_outgoing_pending(uuid_a(), "one".into(), 500);
-        assert!(s.mark_send_delivered(500));
+        assert!(s.mark_send_delivered(500, uuid_a()));
         assert!(s.mark_send_sent(500), "still counts as matched");
         assert_eq!(s.thread_messages(uuid_a()).next().unwrap().status, SendStatus::Delivered);
     }
@@ -360,7 +369,7 @@ mod tests {
         let mut s = store();
         s.push_outgoing_pending(uuid_a(), "one".into(), 500);
         assert!(s.mark_send_failed(500));
-        assert!(s.mark_send_delivered(500));
+        assert!(s.mark_send_delivered(500, uuid_a()));
         assert_eq!(s.thread_messages(uuid_a()).next().unwrap().status, SendStatus::Delivered);
     }
 
@@ -384,7 +393,7 @@ mod tests {
     fn mark_send_delivered_matches_newest_row_with_timestamp() {
         let mut s = store();
         s.push_outgoing_pending(uuid_a(), "one".into(), 500);
-        assert!(s.mark_send_delivered(500));
+        assert!(s.mark_send_delivered(500, uuid_a()));
         let msgs: Vec<_> = s.thread_messages(uuid_a()).collect();
         assert_eq!(msgs[0].status, SendStatus::Delivered);
         assert_eq!(s.dialogues()[0].last_msg_status, SendStatus::Delivered);
@@ -394,8 +403,43 @@ mod tests {
     fn mark_send_delivered_returns_false_without_match() {
         let mut s = store();
         s.push_outgoing_pending(uuid_a(), "one".into(), 500);
-        assert!(!s.mark_send_delivered(501));
+        assert!(!s.mark_send_delivered(501, uuid_a()));
         assert_eq!(s.thread_messages(uuid_a()).next().unwrap().status, SendStatus::Pending);
+    }
+
+    #[test]
+    fn a_receipt_from_someone_else_marks_nothing() {
+        let mut s = store();
+        s.push_outgoing_pending(uuid_a(), "to A".into(), 500);
+        assert!(s.mark_receipt(&[500], uuid_b()).is_empty());
+        assert_eq!(s.thread_messages(uuid_a()).next().unwrap().status, SendStatus::Pending);
+        assert_eq!(s.mark_receipt(&[499, 500], uuid_a()), [500]);
+    }
+
+    #[test]
+    fn a_receipt_finds_the_senders_row_among_equal_timestamps() {
+        let mut s = store();
+        s.push_outgoing_pending(uuid_a(), "to A".into(), 500);
+        s.push_outgoing_pending(uuid_b(), "to B".into(), 500);
+        assert_eq!(s.mark_receipt(&[500], uuid_a()), [500]);
+        assert_eq!(s.thread_messages(uuid_a()).next().unwrap().status, SendStatus::Delivered);
+        assert_eq!(s.thread_messages(uuid_b()).next().unwrap().status, SendStatus::Pending);
+    }
+
+    #[test]
+    fn a_group_row_is_marked_by_any_members_receipt() {
+        let mut s = store();
+        s.push_synced_outgoing(uuid_a(), "to the group".into(), 500, true);
+        assert_eq!(s.mark_receipt(&[500], uuid_b()), [500]);
+    }
+
+    #[test]
+    fn a_long_receipt_is_read_only_at_its_end() {
+        let mut s = store();
+        s.push_outgoing_pending(uuid_a(), "old".into(), 1);
+        s.push_outgoing_pending(uuid_a(), "new".into(), 50_000);
+        let listed: Vec<u64> = (1..=50_000).collect();
+        assert_eq!(s.mark_receipt(&listed, uuid_a()), [50_000]);
     }
 
     #[test]
@@ -410,7 +454,7 @@ mod tests {
     fn send_status_match_ignores_incoming_rows_with_same_timestamp() {
         let mut s = store();
         s.push_incoming(uuid_a(), "Alice".into(), "in".into(), 500, false);
-        assert!(!s.mark_send_delivered(500));
+        assert!(!s.mark_send_delivered(500, uuid_a()));
         assert_eq!(s.thread_messages(uuid_a()).next().unwrap().status, SendStatus::Sent);
     }
 
@@ -419,7 +463,7 @@ mod tests {
         let mut s = store();
         s.push_outgoing_pending(uuid_a(), "first".into(), 500);
         s.push_outgoing_pending(uuid_a(), "second".into(), 500);
-        assert!(s.mark_send_delivered(500));
+        assert!(s.mark_send_delivered(500, uuid_a()));
         let msgs: Vec<_> = s.thread_messages(uuid_a()).collect();
         assert_eq!(msgs[0].status, SendStatus::Pending, "older row untouched");
         assert_eq!(msgs[1].status, SendStatus::Delivered, "newest row updated");
