@@ -197,7 +197,7 @@ impl RequestStore {
 
     pub fn buffer_pending(&mut self, uuid: Uuid, mut msg: PendingMsg, phone: Option<String>) -> Option<Uuid> {
         self.ensure_loaded();
-        if crate::dialogue::looks_like_raw_uuid(&msg.author_label) {
+        if !msg.group && crate::dialogue::looks_like_raw_uuid(&msg.author_label) {
             if let Some(known) = self.pending.get(&uuid).and_then(|p| {
                 p.msgs
                     .iter()
@@ -327,6 +327,19 @@ mod tests {
         let labels: Vec<_> =
             r.pending(uuid_a()).unwrap().msgs.iter().map(|m| m.author_label.clone()).collect();
         assert_eq!(labels, vec!["Alice", "Alice"]);
+    }
+
+    #[test]
+    fn a_group_request_does_not_lend_one_members_name_to_another() {
+        let mut r = fresh();
+        let mut bob = msg("from Bob", 100);
+        bob.group = true;
+        let mut carol = msg("from Carol", 200);
+        carol.author_label = uuid_b().to_string();
+        carol.group = true;
+        r.buffer_pending(uuid_a(), bob, None);
+        r.buffer_pending(uuid_a(), carol, None);
+        assert_eq!(r.pending(uuid_a()).unwrap().msgs[1].author_label, uuid_b().to_string());
     }
 
     #[test]

@@ -73,7 +73,7 @@ impl MessageStore {
         timestamp: u64,
         group: bool,
     ) {
-        let author_label = if looks_like_raw_uuid(&author_label) {
+        let author_label = if !group && looks_like_raw_uuid(&author_label) {
             self.known_incoming_label(uuid).unwrap_or(author_label)
         } else {
             author_label
@@ -477,6 +477,15 @@ mod tests {
         let msgs: Vec<_> = s.thread_messages(uuid_a()).collect();
         assert_eq!(msgs[1].author_label, "Alice", "later message adopts the resolved name");
         assert_eq!(s.dialogues()[0].display_name, "Alice", "and the overview row follows");
+    }
+
+    #[test]
+    fn a_group_row_does_not_take_another_members_name() {
+        let mut s = store();
+        let carol = uuid_b().to_string();
+        s.push_incoming(uuid_a(), "Bob".into(), "from Bob".into(), 100, true);
+        s.push_incoming(uuid_a(), carol.clone(), "from Carol".into(), 200, true);
+        assert_eq!(s.thread_messages(uuid_a()).nth(1).unwrap().author_label, carol);
     }
 
     #[test]
