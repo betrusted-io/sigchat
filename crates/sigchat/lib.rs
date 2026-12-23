@@ -75,22 +75,6 @@ impl<'a> SigChat<'a> {
             .unwrap_or_else(|e| log::warn!("notify_qr failed: {e:?}"));
     }
 
-    pub fn confirm_yes_no(&self, query: &str) -> Option<bool> {
-        if let Err(e) =
-            self.modals.add_list(vec![t!("sigchat.yes", locales::LANG), t!("sigchat.no", locales::LANG)])
-        {
-            log::warn!("confirm_yes_no add_list failed: {e:?}");
-            return None;
-        }
-        match self.modals.get_radiobutton(query) {
-            Ok(response) => Some(response.as_str() == t!("sigchat.yes", locales::LANG)),
-            Err(e) => {
-                log::warn!("confirm_yes_no get_radiobutton failed: {e:?}");
-                None
-            }
-        }
-    }
-
     pub fn confirm_no_first(&self, query: &str) -> Option<bool> {
         let labels = no_first_yes_no_labels();
         if let Err(e) = self.modals.add_list(labels.to_vec()) {

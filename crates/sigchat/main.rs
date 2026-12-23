@@ -603,13 +603,7 @@ photo with this sender.";
 
 const MSGREQ_BAR_TS: u64 = u64::MAX;
 
-const MSGREQ_DELETE_CONFIRM: &str =
-    "This message request will be\ndeleted either way.\n\nAlso block this sender?";
-
-const MSGREQ_BLOCK_NOT_IMPLEMENTED: &str = "Blocking is not implemented yet.\n\
-The request was deleted, but the\n\
-sender is not blocked and can\n\
-send a new request later.";
+const MSGREQ_DELETE_CONFIRM: &str = "Delete this message request?\n\nYou will not see its messages again. The sender is not told and can write again.";
 
 fn open_pending_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     sigchat.set_post_style(chat::GlyphStyle::Regular, true);
@@ -657,22 +651,18 @@ fn msgreq_accept_into_store(app: &mut AppStub, uuid: Uuid, cause: &str) {
 }
 
 fn msgreq_delete_confirm(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
-    match sigchat.confirm_yes_no(MSGREQ_DELETE_CONFIRM) {
-        Some(also_block) => {
-            app.reqs.reject(uuid);
-            log::info!(
-                "sigchat/msgreq: uuid={} state=rejected cause=dpad-down also_block={}",
-                presage_store_pddb::log_id(&uuid.to_string()),
-                also_block,
-            );
-            if also_block {
-                sigchat.notify(MSGREQ_BLOCK_NOT_IMPLEMENTED);
-            }
-            show_overview(app, sigchat);
-        }
-        None => log::warn!("sigchat/msgreq: delete confirm modal failed; request kept"),
+    if !deletes_request(sigchat.confirm_no_first(MSGREQ_DELETE_CONFIRM)) {
+        return;
     }
+    app.reqs.reject(uuid);
+    log::info!(
+        "sigchat/msgreq: uuid={} state=rejected cause=dpad-down",
+        presage_store_pddb::log_id(&uuid.to_string()),
+    );
+    show_overview(app, sigchat);
 }
+
+fn deletes_request(answer: Option<bool>) -> bool { answer == Some(true) }
 
 fn msgreq_show_info(app: &AppStub, sigchat: &SigChat, uuid: Uuid) {
     let Some(p) = app.reqs.pending(uuid) else { return };
@@ -3285,6 +3275,7 @@ mod tests {
             ("STRANGER_DANGER_TEXT", STRANGER_DANGER_TEXT),
             ("HELP_TIME_AND_MARKS", HELP_TIME_AND_MARKS),
             ("MSGREQ_INSTRUCTION_BAR", MSGREQ_INSTRUCTION_BAR),
+            ("MSGREQ_DELETE_CONFIRM", MSGREQ_DELETE_CONFIRM),
             ("WIPE_CONFIRM_QUERY", WIPE_CONFIRM_QUERY),
             ("LINK_REFUSED_TEXT", LINK_REFUSED_TEXT),
             ("RELINK_CONFIRM_QUERY", RELINK_CONFIRM_QUERY),
@@ -3507,15 +3498,11 @@ mod tests {
     }
 
     #[test]
-    fn delete_confirm_and_block_notice_wording() {
-        assert_eq!(
-            MSGREQ_DELETE_CONFIRM,
-            "This message request will be\ndeleted either way.\n\nAlso block this sender?"
-        );
-        assert_eq!(
-            MSGREQ_BLOCK_NOT_IMPLEMENTED,
-            "Blocking is not implemented yet.\nThe request was deleted, but the\nsender is not blocked and can\nsend a new request later."
-        );
+    fn a_request_is_deleted_on_yes_only() {
+        assert!(deletes_request(Some(true)));
+        assert!(!deletes_request(Some(false)), "No keeps the request");
+        assert!(!deletes_request(None), "a dialog that failed keeps the request");
+        assert!(!MSGREQ_DELETE_CONFIRM.to_lowercase().contains("block"));
     }
 
     #[test]
