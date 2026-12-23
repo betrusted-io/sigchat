@@ -5,6 +5,9 @@ on:
     - cron: "17 6 * * 1" # weekly, Monday 06:17 UTC
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   parity:
     runs-on: ubuntu-latest
