@@ -1008,7 +1008,9 @@ async fn process_received(
                     match sent.and_then(|s| s.message.as_ref()) {
                         Some(dm) => {
                             let group = group_of(dm);
-                            let dest = sent.and_then(|s| s.destination_service_id.clone());
+                            let dest = sent
+                                .and_then(|s| s.parse_destination_service_id())
+                                .map(|id| id.service_id_string());
                             match (group.is_some(), dest) {
                                 (true, _) => (
                                     dm.body.clone().unwrap_or_default(),
@@ -1019,7 +1021,10 @@ async fn process_received(
                                 (false, Some(dest)) => {
                                     (dm.body.clone().unwrap_or_default(), None, true, dest)
                                 }
-                                (false, None) => (String::new(), None, true, String::new()),
+                                (false, None) => {
+                                    log::warn!("worker: a sent transcript without a recipient is dropped");
+                                    return true;
+                                }
                             }
                         }
                         None => (String::new(), None, true, String::new()),

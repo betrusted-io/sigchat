@@ -502,3 +502,32 @@ async fn logout_in_the_pause(_: &'static LocalExecutor<'static>) {
     worker.join().unwrap();
     assert!(asked.elapsed() < Duration::from_secs(1), "the pause was waited for");
 }
+
+#[test]
+fn a_copy_from_the_phone_names_its_recipient_in_the_binary_field() { on_big_stack(copy_from_the_phone); }
+
+async fn copy_from_the_phone(executor: &'static LocalExecutor<'static>) {
+    let store = linked_store().await;
+    let message =
+        DataMessage { body: Some("from my phone".into()), timestamp: Some(1), ..Default::default() };
+    let sent = sync_message::Sent {
+        destination_service_id: None,
+        destination_service_id_binary: Some(
+            PEER.parse::<presage::libsignal_service::prelude::Uuid>().unwrap().into_bytes().to_vec(),
+        ),
+        timestamp: Some(1),
+        message: Some(message),
+        ..Default::default()
+    };
+    let sync = SyncMessage { sent: Some(sent), ..Default::default() };
+    let content = Content { sync_message: Some(sync), ..Default::default() };
+    let envelopes = vec![message_from(&store, OWN, 2, content).await, message_from_peer(&store).await];
+    let (_log, _ops, events) = start(executor, store, vec![envelopes]).await;
+    match next_event(&events).await {
+        Event::Message { sender, body, outgoing, group_master_key, .. } => {
+            assert_eq!((sender.as_str(), body.as_str(), outgoing), (PEER, "from my phone", true));
+            assert_eq!(group_master_key, None);
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+}
