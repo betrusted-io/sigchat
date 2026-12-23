@@ -1877,6 +1877,15 @@ fn wrapped_main() -> ! {
 
 const RECEIVE_STATUS: &str = "Receive: ";
 
+fn peer_and_thread(peer: &str, group_key: Option<&[u8]>) -> Option<(Uuid, Uuid)> {
+    let aci = Uuid::parse_str(peer).unwrap_or_default();
+    match group_key {
+        Some(key) => Some((aci, Uuid::new_v5(&Uuid::NAMESPACE_OID, key))),
+        None if aci.is_nil() => None,
+        None => Some((aci, aci)),
+    }
+}
+
 fn ends_link_attempt(event: &Event) -> bool {
     matches!(event, Event::LinkComplete { .. } | Event::LinkError(_) | Event::StaleStoreDetected)
 }
@@ -1991,16 +2000,13 @@ fn handle_worker_event(
                 group_master_key.is_some(),
                 timestamp,
             );
-            let sender_uuid = Uuid::parse_str(&sender).unwrap_or_else(|_| {
+            let group = group_master_key.is_some();
+            let Some((sender_uuid, uuid)) = peer_and_thread(&sender, group_master_key.as_deref()) else {
                 log::warn!(
-                    "sigchat/gam_app: sender {:?} doesn't parse as UUID; using nil",
+                    "sigchat/gam_app: message dropped, peer {} is not an account identifier",
                     presage_store_pddb::log_id(&sender)
                 );
-                Uuid::nil()
-            });
-            let (uuid, group) = match &group_master_key {
-                Some(key) => (Uuid::new_v5(&Uuid::NAMESPACE_OID, key), true),
-                None => (sender_uuid, false),
+                return;
             };
             let body = if outgoing { body } else { sanitize_inbound_body(&body) };
             let m = InboundMessage {
@@ -3356,6 +3362,18 @@ mod tests {
             assert!(ends_link_attempt(&event), "{:?}", event);
         }
         assert!(!ends_link_attempt(&Event::LinkUrl("x".into())));
+    }
+
+    #[test]
+    fn a_peer_that_is_not_an_account_identifier_opens_no_conversation() {
+        let aci = Uuid::parse_str(RAW_UUID).unwrap();
+        let key = [7u8; 32];
+        let group = Uuid::new_v5(&Uuid::NAMESPACE_OID, &key);
+        assert_eq!(peer_and_thread(RAW_UUID, None), Some((aci, aci)));
+        assert_eq!(peer_and_thread(RAW_UUID, Some(&key)), Some((aci, group)));
+        for peer in [format!("PNI:{RAW_UUID}"), Uuid::nil().to_string(), String::new()] {
+            assert_eq!(peer_and_thread(&peer, None), None, "{:?}", peer);
+        }
     }
 
     fn regular_px(s: &str) -> usize {
