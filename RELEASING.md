@@ -1,137 +1,108 @@
 # Releasing sigchat
 
-sigchat releases are pinned to specific snapshots of `tunnell/xous-core` so a
-given sigchat version always builds against the same kernel + services state.
-Each release gets its own `sigchat-vX.Y` tag on xous-core. A tag does not
-move, so the pin cannot drift after the release ships. Later releases
-add `sigchat-vX.Y+1`; old tags are never deleted or repointed.
+For whoever makes a release. Version 1.0.0 is the first in this
+repository; the releases v0.1 to v0.4 are in the
+[earlier repository](https://github.com/tunnell/xous-app-signal/releases).
 
-## Pre-flight
+A release is a commit of `main` together with a tag on the xous-core fork
+that it is built against. The tag is needed because sigchat reaches
+xous-core by path, so `Cargo.lock` cannot record which commit was used.
+The other three forks are pinned by commit in `Cargo.toml`.
 
-- No open `WIP` / `[do not merge]` commits on `dev`.
-- The BUILDING.md workflow has been walked cold (blank agent or a
-  fresh checkout) recently — BUILDING.md drift is the most common
-  silent regression.
-- Hardware validation done end-to-end for the release scope:
-  link → send → receive on a real Precursor PVT2 (see step 4).
+The tag on xous-core is named `sigchat-vX.Y`, after the sigchat release;
+the tree now names `sigchat-v1.0`. Once pushed, a tag is never moved or
+deleted, because every later build of that sigchat version needs it.
 
-## Procedure for cutting `vX.Y`
+The sections below are in the order in which the steps are done.
 
-1. **Decide what's in the release.** The xous-core changes needed by sigchat
-   for this release should already be on the floating
-   `tunnell/xous-core@sigchat-integration` branch (or tracked in open
-   PRs against it).
+## Prepare the branch
 
-2. **Create the pinned xous-core tag.**
+On a branch from `main`:
 
-   ```sh
-   cd path/to/xous-core
-   git fetch origin sigchat-integration
-   # If any in-flight PRs against xous-core need to be in this
-   # release, cherry-pick them onto a temporary branch first and
-   # tag that instead.
-   git tag -a sigchat-vX.Y origin/sigchat-integration -m "sigchat vX.Y kernel-side pin"
-   git push origin sigchat-vX.Y
-   ```
-
-   Tags are immutable pins — never move or delete a published
-   `sigchat-vX.Y` tag.
-
-3. **Bump sigchat's version.** Semver: patch for doc/bug fixes, minor for
-   user-visible features, major reserved for "we consider this
-   production". In the sigchat repo:
+1. Choose the xous-core commit that will get the new tag, and put the
+   name of that tag wherever the old one is named. That is BUILDING.md,
+   the workflows, `tests/precursor/build-and-bundle.sh` and any document
+   that mentions it:
 
    ```sh
-   cd path/to/xous-app-signal
-   # Edit Cargo.toml: bump [workspace.package] version to "X.Y.0"
-   # Edit BUILDING.md step 1 and the "Branch selection" note at
-   # the top of the hardware path if
-   # the release-pin tag they mention needs bumping (dev builds keep
-   # pointing at the sigchat-integration branch).
-   cargo metadata --format-version 1 >/dev/null   # regen Cargo.lock
-   git add Cargo.toml Cargo.lock BUILDING.md
-   git commit -m "release: bump workspace version to X.Y.0"
+   git grep -n 'sigchat-v[0-9]'
    ```
 
-4. **Hardware verify.** Build, flash to Precursor PVT2, drive a send to
-   a single-device peer. The send should complete in <60 s end-to-end
-   (target was set during v0.2 design). If the send regresses vs the
-   prior release, **stop** and investigate before tagging.
+2. Raise the version in two places: `[workspace.package]` in
+   `Cargo.toml`, and `crates/sigchat/Cargo.toml`, which has a version of
+   its own. The second is the one the app shows when it starts. A release
+   with only fixes raises the last number, one with something new for the
+   user the middle one.
+3. Run `cargo metadata --format-version 1 >/dev/null`, which brings
+   `Cargo.lock` up to date, and commit it with the rest.
+4. Bring up to date what holds for one release only:
+   - README.md: the version number at the top, "What works", "What does
+     not work", and in "Security" the paragraph on earlier builds.
+   - BUILDING.md: what was not tried, at the top; the versions under
+     "Before you flash"; "Going back".
+   - FAQ.md: how long a message takes, under "What do the marks on my
+     messages mean?".
+   - docs/FORKS.md: the commits, the counts and what upstream has taken.
 
-5. **Open the release PR.** Branch named `vX.Y-candidate`, base `dev`.
-   PR body includes:
-   - Hardware verification UART excerpts.
-   - Companion `tunnell/xous-core` PR(s) that landed in `sigchat-vX.Y`.
-   - Issues closed.
-   - Known issues that ship anyway.
+[docs/FORKS.md](docs/FORKS.md) describes the other forks, and how their
+pins are moved.
 
-6. **Merge the PR.** Squash-merge is acceptable for a release branch.
-   Merge-commit also works if the PR's history is already clean.
+## Test it
 
-7. **Tag the release.**
+[tests/README.md](tests/README.md#what-a-release-has-to-pass) lists what a
+release has to pass, a run on a device included. Test the commit you mean
+to release, together with the xous-core commit that will get the tag. The
+tag does not exist yet, so where BUILDING.md checks it out, check out that
+commit instead. If something fails, fix it and start the list again.
 
-   ```sh
-   cd path/to/xous-app-signal
-   git checkout dev
-   git pull --ff-only
-   git tag -a vX.Y -m "sigchat vX.Y"
-   git push origin vX.Y
-   ```
+Note how long a send takes on the device. If the notes of the last release
+give times, compare with them, and if sending has become slower, find out
+why before going on.
 
-8. **Move `main` to the release.** `main` carries merge commits from
-   past releases, so it is not a fast-forward of `dev` — open a PR
-   from `dev` to `main` and merge it:
+## Tag xous-core
 
-   ```sh
-   gh pr create --base main --head dev --title "release: sigchat vX.Y"
-   gh pr merge --merge
-   ```
-9. **Create the GitHub Release.** The git tag alone is not enough; GitHub
-   surfaces releases as a separate first-class concept on the Releases
-   tab. Without an explicit Release entry, the tag exists but doesn't
-   appear in the "Latest" badge or get picked up by release-feed
-   integrations.
+Tag the commit that was tested:
 
-   Draft the release notes first (in the maintainer's workspace, not
-   in-tree). Mirror the prior release's structure so the Releases page
-   reads consistently — typically:
+```sh
+cd path/to/xous-core
+git tag -a sigchat-vX.Y <commit> -m "xous-core for sigchat X.Y"
+git push origin sigchat-vX.Y
+```
 
-   - One-line headline (the user-visible win this release ships).
-   - "What changed vs `vX.{Y-1}`" bullets.
-   - "Required upstream patches" status (in-flight PRs that this
-     release depends on or that ship downstream-vendored until they
-     merge).
-   - Until-those-merge build pointer (the pinned `sigchat-vX.Y` branch
-     from step 2).
-   - "Known limitations" with GitHub issue references.
-   - Build / release-procedure pointers (BUILDING.md, this file).
+`origin` is [tunnell/xous-core](https://github.com/tunnell/xous-core).
+Check with a fresh clone that the tag can be fetched.
 
-   Then publish via `gh`:
+If a fault is found after the tag was pushed and the fix is in xous-core,
+the tag stays where it is and the fix gets a new tag name, so you start
+again at [Prepare the branch](#prepare-the-branch).
 
-   ```sh
-   gh release create vX.Y \
-       --title "sigchat vX.Y" \
-       --notes-file path/to/release-notes.md \
-       --latest
-   ```
+## Open the pull request
 
-   Verify with `gh release view vX.Y --repo tunnell/xous-app-signal` —
-   should show the "Latest" badge and the notes rendered.
+Open it against `main`. The workflows clone the tag, so CI can pass only
+now that the tag is pushed. Say what was run on the device, with the log
+lines that show it, and which known problems ship anyway. Pass log lines
+through `tests/precursor/mask.sh` and read the result before you post
+them.
 
-10. **Don't delete `sigchat-vX.Y` tags on xous-core.** Past release pins
-    stay accessible forever — anyone re-building an old sigchat version
-    from source needs them.
+## Publish
 
-## Why this pin model
+1. Merge the pull request with a merge commit.
+2. Tag the merged commit of `main` and push the tag. This needs write
+   access to
+   [betrusted-io/sigchat](https://github.com/betrusted-io/sigchat).
+3. Create a GitHub release from that tag. A tag alone does not appear as
+   the latest release.
 
-Decoupling the release pin (a tag) from the floating
-sigchat-integration branch means:
+The release notes must name the xous-core tag and link to BUILDING.md,
+because sigchat is built by its users.
+[CONTRIBUTING.md](CONTRIBUTING.md#release-notes) says how they should
+read.
 
-- Reproducible builds: `sigchat vX.Y` always builds against the same kernel.
-- No coordination dance: in-flight xous-core PRs can land on
-  `tunnell/xous-core@sigchat-integration` (and eventually upstream `betrusted-io/xous-core@dev`)
-  on their own timeline. They get rolled into sigchat releases when the next
-  sigchat release decides to pin them in.
-- Clean fallback: if a maintainer reports a bug on `sigchat vX.Y`, that
-  bug-fix path is well-defined — clone `xous-app-signal@vX.Y`, clone
-  `xous-core@sigchat-vX.Y`, reproduce, fix on a hot-fix branch off `vX.Y`.
+## Fixing a released version
+
+Check out the release's tag and, beside it, the xous-core tag that its
+BUILDING.md names. Reproduce the fault there, then fix it on `main`.
+
+An image you build will not be identical to one built earlier from the
+same sources: the bundle step writes the build time into the image and
+signs it.
