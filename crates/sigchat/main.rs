@@ -114,8 +114,8 @@ fn build_store() -> (PddbStore, bool, Arc<dyn KvBackend>) {
             (PddbStore::new_buffering(backend.clone()), true, backend)
         }
         Err(e) => {
-            log::warn!("sigchat: PDDB connect failed ({}); falling back to mock", e);
-            let backend: Arc<dyn KvBackend> = Arc::new(presage_store_pddb::MockBackend::new());
+            log::warn!("sigchat: PDDB connect failed ({}); running without a store", e);
+            let backend: Arc<dyn KvBackend> = Arc::new(presage_store_pddb::NoBackend);
             (PddbStore::new(backend.clone()), false, backend)
         }
     }

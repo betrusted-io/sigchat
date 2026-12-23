@@ -10,7 +10,7 @@ use presage::libsignal_service::transport::{
     BasicAuth, HeaderMap, HttpClient, HttpError, HttpRequest, HttpResponse, WebSocketChannels, WsFrame,
 };
 use presage::store::{StateStore, Store};
-use presage_store_pddb::{Error, KvBackend, MockBackend};
+use presage_store_pddb::{Error, KvBackend, MockBackend, NoBackend};
 
 use super::*;
 
@@ -210,4 +210,16 @@ fn an_account_that_cannot_be_read_is_not_a_missing_one() {
     cmd_tx.send_blocking(Cmd::GetAccountInfo).unwrap();
     let event = events.recv_blocking().unwrap();
     assert!(matches!(event, Event::AccountInfo(Err(_))), "unexpected event: {event:?}");
+}
+
+#[test]
+fn without_a_storage_there_is_no_link() {
+    let store = PddbStore::new(Arc::new(NoBackend));
+    let (connecting, connects) = async_channel::unbounded();
+    let (cmd_tx, events, _worker) = start(store.clone(), LateWriter { store, connecting });
+    cmd_tx.send_blocking(Cmd::GetAccountInfo).unwrap();
+    assert!(matches!(events.recv_blocking().unwrap(), Event::AccountInfo(Err(_))));
+    cmd_tx.send_blocking(Cmd::LinkDevice { device_name: "test".into() }).unwrap();
+    assert!(matches!(events.recv_blocking().unwrap(), Event::LinkError(_)));
+    assert!(connects.is_empty(), "the link went to the server");
 }

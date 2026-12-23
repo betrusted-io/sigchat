@@ -6,6 +6,7 @@ use presage::libsignal_service::protocol::SessionRecord;
 use presage::model::identity::OnNewIdentity;
 
 mod backend_mock;
+mod backend_none;
 mod backend_pddb;
 mod buffering_backend;
 mod content;
@@ -18,6 +19,7 @@ mod state;
 mod store;
 
 pub use backend_mock::MockBackend;
+pub use backend_none::NoBackend;
 #[cfg(feature = "pddb-backend")]
 pub use backend_pddb::PddbBackend;
 pub use buffering_backend::{BatchGuard, BufferingBackend};
