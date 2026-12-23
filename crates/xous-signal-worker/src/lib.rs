@@ -3,6 +3,7 @@ mod refusal;
 
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use async_executor::LocalExecutor;
@@ -17,6 +18,10 @@ use refusal::RefusalWatch;
 use xous_net_bridge::{SyncHttpClient, signal_production_roots};
 
 const WORKER_STACK_BYTES: usize = 2 * 1024 * 1024;
+
+const FAILURES_UNTIL_OFFLINE: u32 = 20;
+const OFFLINE_RETRY_DELAY: Duration = Duration::from_secs(120);
+const REFUSED_RETRY_DELAY: Duration = Duration::from_secs(600);
 
 pub fn run_signal_worker(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>) -> JoinHandle<()> {
     thread::Builder::new()
@@ -423,6 +428,16 @@ fn spawn_manager_task(
     op_tx
 }
 
+fn slow_retry_delay(failures: u32, refusals: &RefusalWatch) -> Option<Duration> {
+    if refusals.reported() {
+        Some(REFUSED_RETRY_DELAY)
+    } else if failures >= FAILURES_UNTIL_OFFLINE && refusals.count() == 0 {
+        Some(OFFLINE_RETRY_DELAY)
+    } else {
+        None
+    }
+}
+
 async fn manager_task(
     mut manager: Manager<PddbStore, Registered>,
     store: PddbStore,
@@ -448,6 +463,8 @@ async fn manager_task(
 
     let mut refusals = RefusalWatch::default();
 
+    let mut offline_reported = false;
+
     let mut pending_profile_fetches: Vec<(presage::libsignal_service::prelude::Uuid, [u8; 32])> = Vec::new();
     let mut fetched_or_failed: std::collections::HashSet<presage::libsignal_service::prelude::Uuid> =
         std::collections::HashSet::new();
@@ -455,10 +472,6 @@ async fn manager_task(
     let mut pending_unconfirmed_sends: std::collections::HashMap<u64, std::time::Instant> =
         std::collections::HashMap::new();
     const PENDING_RECEIPT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
-
-    const MAX_CONSECUTIVE_FAILURES: u32 = 20;
-
-    const REFUSED_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(600);
 
     const REAUTH_SETTLING_DELAY_MS: u64 = 10_000;
 
@@ -499,11 +512,22 @@ async fn manager_task(
             continue 'outer;
         }
 
-        if refusals.reported() {
+        if let Some(delay) = slow_retry_delay(consecutive_failures, &refusals) {
+            if !refusals.reported() && !offline_reported {
+                log::warn!(
+                    "worker: manager_task: no connection after {} attempts, now trying every {:?}",
+                    consecutive_failures,
+                    delay,
+                );
+                offline_reported = true;
+                let _ = event_tx
+                    .send(Event::ReceiveError("no connection to Signal, still trying".to_string()))
+                    .await;
+            }
             sweep_expired_pending_sends(&mut pending_unconfirmed_sends, &event_tx).await;
             let op = select! {
                 op = op_rx.recv().fuse() => Some(op),
-                _ = futures_timer::Delay::new(REFUSED_RETRY_DELAY).fuse() => None,
+                _ = futures_timer::Delay::new(delay).fuse() => None,
             };
             match op {
                 Some(Ok(op)) => {
@@ -540,28 +564,16 @@ async fn manager_task(
                 extra_delay_ms,
             );
             futures_timer::Delay::new(std::time::Duration::from_millis(backoff_ms)).await;
-            if consecutive_failures >= MAX_CONSECUTIVE_FAILURES && refusals.count() == 0 {
-                log::error!(
-                    "worker: manager_task — gave up after {} consecutive failures",
-                    consecutive_failures,
-                );
-                let _ = event_tx
-                    .send(Event::ReceiveError(format!(
-                        "receive failed {} times; restart sigchat to retry",
-                        consecutive_failures,
-                    )))
-                    .await;
-                return;
-            }
         }
 
         log::info!("worker: manager_task — opening receive_messages stream");
         let mut stream = match manager.receive_messages().await {
             Ok(s) => {
                 log::info!("worker: manager_task — receive_messages OK");
-                if refusals.reported() {
+                if refusals.reported() || consecutive_failures >= FAILURES_UNTIL_OFFLINE {
                     consecutive_failures = 0;
                 }
+                offline_reported = false;
                 refusals.accepted();
                 Box::pin(s)
             }
@@ -604,7 +616,8 @@ async fn manager_task(
                     continue 'outer;
                 }
 
-                if consecutive_failures == 1 {
+                if announced || consecutive_failures == 1 {
+                    announced = false;
                     let _ = event_tx.send(Event::ReceiveError(format!("receive_messages: {e}"))).await;
                 }
                 continue 'outer;
@@ -778,11 +791,9 @@ async fn manager_task(
                     consecutive_failures,
                     reason,
                 );
-                if consecutive_failures == 1 {
-                    let _ = event_tx
-                        .send(Event::ReceiveError(format!("receive {} (auto-retrying)", reason)))
-                        .await;
-                }
+                announced = false;
+                let _ =
+                    event_tx.send(Event::ReceiveError(format!("receive {} (auto-retrying)", reason))).await;
             }
             PumpExit::DrainProfiles => {
                 log::info!("worker: manager_task — arrival drain done, re-opening stream");
@@ -1352,6 +1363,8 @@ async fn handle_whoami(store: PddbStore) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     const CHAN_CAP: usize = 16;
@@ -1492,6 +1505,34 @@ mod tests {
         cmd_tx.send_blocking(Cmd::Shutdown).unwrap();
         let _ = event_rx.recv_blocking();
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn twenty_network_failures_slow_the_retries_until_one_succeeds() {
+        let mut refusals = RefusalWatch::default();
+        for failures in 1..=100 {
+            assert!(!refusals.should_report("tls connect: failed to lookup", Instant::now()));
+            let expected = (failures >= 20).then_some(OFFLINE_RETRY_DELAY);
+            assert_eq!(slow_retry_delay(failures, &refusals), expected, "failure {failures}");
+        }
+        refusals.accepted();
+        assert_eq!(slow_retry_delay(0, &refusals), None);
+        assert_eq!(slow_retry_delay(1, &refusals), None);
+    }
+
+    #[test]
+    fn a_refused_device_keeps_its_own_pace() {
+        let refused = xous_net_bridge::SIGNED_IN_403;
+        let start = Instant::now();
+        let mut refusals = RefusalWatch::default();
+        for i in 0..4 {
+            assert!(!refusals.should_report(refused, start + Duration::from_secs(60 * i)));
+            assert_eq!(slow_retry_delay(30, &refusals), None);
+        }
+        assert!(refusals.should_report(refused, start + Duration::from_secs(240)));
+        assert_eq!(slow_retry_delay(30, &refusals), Some(REFUSED_RETRY_DELAY));
+        assert!(!refusals.should_report("tls connect: failed to lookup", start + Duration::from_secs(300)));
+        assert_eq!(slow_retry_delay(30, &refusals), Some(REFUSED_RETRY_DELAY));
     }
 
     #[test]

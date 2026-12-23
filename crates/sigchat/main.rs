@@ -1802,6 +1802,8 @@ fn wrapped_main() -> ! {
     xous::terminate_process(0)
 }
 
+const RECEIVE_STATUS: &str = "Receive: ";
+
 fn handle_worker_event(
     app: &mut AppStub,
     event: Event,
@@ -1972,18 +1974,20 @@ fn handle_worker_event(
                 app.link_refused = false;
                 app.set_persistent_status("Signal accepts this device again");
                 app.render(sigchat);
+            } else if app.last_status.starts_with(RECEIVE_STATUS) {
+                app.clear_status();
             }
             if matches!(app.screen, Screen::Boot) {
-                if let Some(ts) = app.boot_servers_ts {
+                if let Some(ts) = app.boot_servers_ts.take() {
                     boot_update(sigchat, ts, &boot_line("signal status", "connected"));
+                    boot_ready(app, sigchat);
                 }
-                boot_ready(app, sigchat);
             }
         }
         Event::ReceiveError(msg) => {
             log::warn!("sigchat/gam_app: receive error: {}", msg);
             flush_holds(app, sigchat, FlushCause::Terminal);
-            app.set_persistent_status(format!("Receive: {}", msg));
+            app.set_persistent_status(format!("{RECEIVE_STATUS}{msg}"));
         }
         Event::SendComplete { timestamp } => {
             if app.store.mark_send_sent(timestamp) {
