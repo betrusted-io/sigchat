@@ -84,8 +84,10 @@ refuse_if_held
 echo "    OK — none"
 
 echo "==> scp'ing xous.img to $PI_HOST:$PI_FLASH_DIR/"
-scp "$XOUS_IMG" "$PI_HOST:$PI_FLASH_DIR/xous.img"
-PI_SHA="$(ssh "$PI_HOST" "sha256sum $PI_FLASH_DIR/xous.img" | cut -d' ' -f1)" || true
+COPY="xous.img.$STAMP"
+trap 'ssh -o ConnectTimeout=10 "$PI_HOST" "rm -f $PI_FLASH_DIR/$COPY" || true' EXIT
+scp "$XOUS_IMG" "$PI_HOST:$PI_FLASH_DIR/$COPY"
+PI_SHA="$(ssh "$PI_HOST" "sha256sum $PI_FLASH_DIR/$COPY" | cut -d' ' -f1)" || true
 if [[ "$PI_SHA" != "$EXPECT_SHA256" ]]; then
     echo "ERROR: hash mismatch: the Pi's copy is '${PI_SHA}', not EXPECT_SHA256. Nothing was flashed." >&2
     exit 1
@@ -99,7 +101,7 @@ echo "    expect about 18 minutes; do not unplug the Precursor"
 echo
 CHECK="echo $EXPECT_SHA256 \\*xous.img | sha256sum -c > $FLASH_LOG 2>&1"
 FLASH="nohup python3 usb_update.py -k xous.img --bounce > $FLASH_LOG 2>&1; echo FLASH_RC=\$? >> $FLASH_LOG"
-ssh "$PI_HOST" ": > $FLASH_LOG && screen -dmS $SESSION flock -n $PI_FLASH_DIR/flash.lock bash -c 'cd $PI_FLASH_DIR && $CHECK && { $FLASH; }'"
+ssh "$PI_HOST" ": > $FLASH_LOG && screen -dmS $SESSION flock -n $PI_FLASH_DIR/flash.lock bash -c 'cd $PI_FLASH_DIR && mv -f $COPY xous.img && $CHECK && { $FLASH; }'"
 
 if ! ssh "$PI_HOST" "screen -ls | grep -q '\.$SESSION'"; then
     if ! ssh "$PI_HOST" "grep -aq 'FLASH_RC=' $FLASH_LOG 2>/dev/null"; then
