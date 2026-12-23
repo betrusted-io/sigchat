@@ -1,424 +1,312 @@
-# tests/precursor — testing sigchat on real hardware
+# Testing sigchat on a Precursor
 
-This is the **hardware test path**: build a kernel image, flash
-it to a Precursor PVT2 over USB (optionally via a Raspberry Pi
-rig), and watch UART for what the device does. It's the slowest
-of the testing approaches in [`../README.md`](../README.md)
-(~30 min per cycle) but the only one that exercises the rv32 net
-stack, the WF200 Wi-Fi chip, the FPGA gateware, real PDDB
-encryption, and real RF timing — i.e., everything that doesn't
-get exercised on hosted-mode (Linux) or in unit tests.
+The scripts here build an image, flash it to a Precursor and test
+sigchat on it. This is the slowest way to test, about 30 minutes for each
+image, and the only one that includes the device's processor, Wi-Fi chip,
+network code and full storage. [tests/README.md](../README.md) describes
+the faster ways.
 
-The instructions below are written so a human or an automated
-coding session can follow them end-to-end. **Read the "Brick
-prevention" section before running any flash command.**
+Before you flash anything, read
+[Before you flash](../../BUILDING.md#before-you-flash) and
+[Flashing](../../BUILDING.md#flashing) in BUILDING.md. If you change the
+scripts, read [Brick prevention](#brick-prevention) too.
 
-```
-tests/precursor/
-├── README.md            ← this file
-├── build-and-bundle.sh  ← rebuild sigchat + bundle a kernel image
-├── flash-via-pi.sh      ← scp the image to a Pi and run usb_update.py
-├── flash-direct.sh      ← flash directly from your build host (no Pi)
-├── read_gitrev.py       ← read the ACTIVE SoC gateware version over
-│                          USB (pure read; for --git-describe pins)
-└── watch-uart.sh        ← tail the captured UART log on the Pi
-```
+## The rig
 
-All scripts are environment-variable driven. Defaults are at the
-top of each script. None of them write outside their own target
-directory or the Pi's `~/xous-flash/` folder.
+A Raspberry Pi carries the Precursor's debug board and has the Precursor
+on one of its USB ports. It flashes the device over USB, records what the
+device writes to its serial port, and can type on it through the same
+port. Your computer builds the image and drives the Pi over SSH. The one
+rig used so far has a Precursor PVT2 and a Raspberry Pi 4B.
 
-For the faster testing approaches, see [`../hosted/`](../hosted/)
-(Xous emulator on Linux — seconds per cycle) and the unit test
-suite (`cargo test --features hosted -p sigchat`,
-seconds, no hardware). For everything-from-scratch toolchain
-setup, see [`../../BUILDING.md`](../../BUILDING.md).
+Without a Pi you can build and flash, but there is no serial log, and the
+device test does not work.
 
----
+## Setting it up
 
-## Brick prevention — read before flashing
+[BUILDING.md](../../BUILDING.md) goes through it once: the
+[two repositories](../../BUILDING.md#clone-the-two-repositories), the
+[image](../../BUILDING.md#build-the-device-image), what to check
+[before you flash](../../BUILDING.md#before-you-flash), and the
+[Raspberry Pi](../../BUILDING.md#through-a-raspberry-pi).
 
-A careless flash can require JTAG to recover, which is a
-multi-hour user-assisted operation. The rules:
+Two things matter more for the device test than for flashing by hand:
 
-- **NEVER flash gateware (`--soc` / `--factory-reset`) without
-  explicit per-invocation user authorization.** Mid-write
-  interrupts require JTAG.
-- **NEVER flash the loader (`-l`) without explicit per-invocation
-  user authorization.** A broken loader cannot be fixed via USB.
-- **Default to `-k` (kernel-only).** Kernel-only flashes ARE
-  recoverable via USB. Every script in this folder uses `-k`
-  and only `-k`. Don't edit them to add `-l` or `--soc`.
-- **Verify Precursor is on USB power before flashing.** A flash
-  that runs out of power mid-write requires JTAG.
-- **Never pipe `usb_update.py` through `head`/`tee`/anything
-  that closes stdin.** It needs a stable TTY to drive the
-  device. The scripts use `> file 2>&1` redirection (which
-  keeps stdin open).
-- **Save flash output to a file** (`/tmp/flash-*.log`). The
-  flash takes ~25 minutes and the SSH session may drop in the
-  meantime — file output survives.
-- If the device gets bricked despite precautions, **stop and
-  ask** — don't try to recover via JTAG without an explicit
-  separate authorization.
+- The recording must run with `-ixon` and `-ixoff`, as in BUILDING.md.
+  Otherwise one key code can stop the serial line. The test refuses to
+  start without them.
+- `screen` normally writes its log every 10 seconds, so a script could
+  act on an old state. The test tells it to write every second. Do the
+  same before you call the smaller scripts by hand:
 
----
+  ```sh
+  ssh "$PI_HOST" 'screen -S uart -X logfile flush 1'
+  ```
 
-## What you need
+The recording ends when the Pi restarts. Start it again the same way.
 
-**Always:**
-- A working `dev`-branch checkout of this repo (see
-  [`../README.md`](../README.md) for branch conventions and
-  [`../../BUILDING.md`](../../BUILDING.md) for toolchain setup)
-- A xous-core checkout adjacent to this repo (default
-  `../xous-core`; override via `XOUS_CORE_DIR`)
-- A Precursor PVT2 whose debug USB core is up, so `lsusb` shows
-  `1209:5bf0`. That is the normal state of a running device, unlocked
-  or not; see "Getting the debug core back" below if it shows
-  `1209:3613` instead. If the device can't boot at all: hold the
-  left-side button while plugging in USB, or left-side button +
-  paperclip reset (the BUILDING.md troubleshooting table)
+## The scripts
 
-**For the Pi rig path (recommended):**
-- A Raspberry Pi 4B with the betrusted debug HAT, wired to your
-  Precursor's USB and UART
-- SSH access to the Pi
-- `usb_update.py` already copied to `~/xous-flash/` on the Pi
-  (one-time setup below)
-- A long-running screen session on the Pi capturing UART to
-  `~/uart-logs/precursor-uart.log` (one-time setup below)
+| Script | What it does |
+|---|---|
+| `build-and-bundle.sh` | builds sigchat and the image, and prints its sha256 |
+| `preflight.sh` | looks at the rig and changes nothing |
+| `flash-via-pi.sh` | copies the image to the Pi and flashes it from there |
+| `flash-direct.sh` | flashes over a USB cable from this computer |
+| `watch-uart.sh` | shows the serial log |
+| `device-test.sh` | the whole device test, described below |
 
-**For the direct-from-host path:**
-- The Precursor connected by USB to your build host
-- Permission to talk to USB device `1209:5bf0` (a udev rule is
-  the right answer; `sudo` is the short-term escape hatch)
+`device-test.sh` uses these, which can also be called alone:
 
----
+| Script | What it does |
+|---|---|
+| `serial.sh` | reads the serial log: waits for a line, looks for the lines in `stop-patterns.txt` |
+| `keys.sh` | sends one key or a short text and waits until the device has logged it |
+| `inject.sh` | sends bytes to the device, only while its storage is unlocked |
+| `unlock.sh`, `inject-pin.sh` | wait for the password prompt and type the PIN once |
+| `messages.sh`, `peer.py` | send and receive messages, with signal-cli as the other side |
+| `mask.sh` | hides the PIN, phone numbers and other identifiers in text |
 
-## One-time Pi rig setup
+## The device test
 
-Set the SSH target:
+It flashes an image, unlocks the device and exchanges messages with it.
+
+You need, besides the rig:
+
+- A Precursor whose sigchat is linked to an account, as in
+  [FAQ.md](../../FAQ.md), and which knows your Wi-Fi network.
+- [signal-cli](https://github.com/AsamK/signal-cli) on your computer with
+  a second account, the peer. The two accounts must have written to each
+  other before, and the device must have accepted the peer's message
+  request.
+- `tests/hosted/test_env`, made from `test_env.example`, with
+  `TEST_PEER_NUMBER` and `TEST_DEVICE_NUMBER`. Git ignores this file.
+- A file that holds the device's unlock PIN and nothing else, readable
+  only by you. Anyone who can read it and has the device can open its
+  storage, so use a test device.
+- The preference for automatic backlight left on, as it is at first.
+  With it off the main menu has two more entries at its top, and the
+  test's keys choose the wrong one.
+
+Then, with the hash that `build-and-bundle.sh` printed:
 
 ```sh
-export PI_HOST=pi@<pi-address>      # your Pi's user@host
-export PI_FLASH_DIR='~/xous-flash' # Pi-side directory for xous.img + usb_update.py
+export PI_HOST='pi@<pi-address>' PIN_FILE='<file>'
+EXPECT_SHA256='<sha256>' bash tests/precursor/device-test.sh
 ```
 
-Copy `usb_update.py` to the Pi once:
+| Step | Passes when |
+|---|---|
+| `preflight` | the image has the hash; the rig is ready; no format request is in the serial log; the peer answers |
+| `sync` | the device has written its storage to flash (`pddb sync`); skipped while it is locked |
+| `flash` | `flash-via-pi.sh` ends with `FLASH_RC=0` |
+| `boot` | the new image, known by its build time, starts and asks for the PIN |
+| `unlock` | the storage opens after the PIN was typed once |
+| `link` | sigchat has loaded the stored link and is receiving |
+| `to-device` | a message from the peer appears in its conversation on the device |
+| `from-device` | an answer typed on the device reaches the peer unchanged, and only once |
+| `talk` | with `--talk` only: 20 messages, ten each way, arrive unchanged, in time and in order; one extra copy at the peer is allowed in all |
+
+Each step prints one line, and the last lines name the folder with the
+logs. The logs are masked, except that they can contain the address of
+your Pi. Read them before you give them to anyone.
+
+With `--no-flash` the test leaves out `sync` and `flash` and takes the
+image that is running. If you give `EXPECT_SHA256` as well, it must be the
+hash of `xous.img` in the flash folder on the Pi, which is the image last
+put there for a flash.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | every step passed |
+| 1 | a step failed; the device can be used again |
+| 2 | wrong usage |
+| 5 | a stop: hands off the device until you have looked |
+
+sigchat sends a message again, with the same timestamp, when the
+connection closes during a send, so the peer can get it twice. That is
+why `talk` allows one extra copy, counted over all ten messages from the
+device, and notes it in the log. A second extra copy fails the test, and
+so does any extra copy in `from-device` or, in `talk`, of a message to
+the device.
+
+`to-device` works once after each start of the device, because text left
+in the input line could otherwise be sent. If a message step fails, look
+at the screen and restart the device before you run the test again.
+
+Run one test at a time. A second one on the same clone is refused, and so
+is one that starts during a flash, but two started at the same moment
+from two clones or two computers mix their keys.
+
+The test never sends F1 or F3, never answers a question on the screen and
+never ends a flash. If sigchat asks about the clock, answer on the device.
+
+## After a stop
+
+The test stops, and sends no more keys, when it sees one of these:
+
+- a request to format the storage
+- a wrong PIN, or no way to tell whether the PIN was taken
+- a flash that failed, or whose end is not known
+- a panic, or a restart that nobody asked for
+- Ctrl-C, once the flash or the unlock has begun
+- an image that does not start, or not the one that was flashed
+- sigchat without its link, or refused by Signal's server
+- a serial log that can no longer be read
+
+It prints the reason and puts the file `~/ci/stop-device-test` on the Pi.
+While that file is there, the test and `inject.sh` refuse to start.
+
+1. Look at the device's screen and at the log
+   (`FOLLOW=0 bash tests/precursor/watch-uart.sh`).
+2. If the device asks to format its storage, do not confirm. "Okay" is
+   selected at first, and it erases everything, the link included. Turn
+   to [The way back](#the-way-back).
+3. If the end of a flash is not known, run
+   `ssh "$PI_HOST" 'screen -ls'`. While a session named `sigchat_flash_`
+   is listed that is not a [hold](#holding-the-device), the flash is
+   running: wait, and unplug nothing. The log in `~/xous-flash` on the Pi
+   ends with `FLASH_RC=0` if it succeeded.
+4. After a wrong PIN, correct the file and restart the device. The test
+   refuses to go on in the start in which the wrong PIN was typed.
+5. When the device is in order, remove the stop file:
+   `ssh "$PI_HOST" 'rm ~/ci/stop-device-test'`. After a format request the
+   test also needs a new serial log: end the recording, move the log away
+   and start it again. After a panic, restart the device; the test
+   refuses while the panic is within the last 2000 lines.
+
+## The way back
+
+Keep every image that worked, with its hash. To return to one, copy it
+over
+`xous-core/target/riscv32imac-unknown-xous-elf/release/xous.img` and run
 
 ```sh
-ssh "$PI_HOST" 'mkdir -p ~/xous-flash ~/uart-logs'
-scp /path/to/xous-core/tools/usb_update.py "$PI_HOST":"$PI_FLASH_DIR/usb_update.py"
+EXPECT_SHA256='<its sha256>' bash tests/precursor/flash-via-pi.sh
 ```
 
-Start the long-running UART capture (re-run after Pi reboots):
+This script does not look at the serial log or the stop file, so it works
+after a stop. The flash writes only the image and presses no key, so by
+the source it is safe while the device shows the format question. That
+has not been tried. An older image helps only as long as the storage has
+not been formatted or changed to a newer form.
+[Going back](../../BUILDING.md#going-back) in BUILDING.md has more, also
+on the stock system.
+
+## Brick prevention
+
+[Flashing](../../BUILDING.md#flashing) in BUILDING.md has the rules for
+everyone who flashes. These are for people who change the scripts. The
+mistakes they prevent can need a JTAG adapter and an open device to
+repair.
+
+- The only flash command is `usb_update.py -k xous.img --bounce`. `-k`
+  writes the image and nothing else, and can be repeated over USB if it
+  goes wrong. The tool restarts the device at the end; `--bounce` asks
+  for that by name.
+- Add no other option. `--soc` writes the gateware and `-l` the loader; if
+  either is cut short or wrong, USB may no longer be enough.
+  `--erase-pddb` and `--factory-new` erase the owner's data.
+- No script ends a `sigchat_flash_` session, on a time limit or
+  otherwise.
+- Keep the checks of hash and size in both flash scripts. The images of
+  the Renode tests lie at the same path as the device image, and one of
+  them has a smaller storage area. An image of 20,967,424 bytes or more
+  would run into the page before the storage, which Xous uses for
+  backups, and a larger one into the storage.
+- Do not turn the device off while it deletes data. That can take minutes
+  without a line in the log.
+
+If the device does not come back, stop and ask before you try JTAG.
+
+## Holding the device
+
+To keep others, and the scripts, from flashing or typing while you work on
+the device, hold it:
 
 ```sh
-ssh "$PI_HOST" 'screen -dmS uart -L -Logfile ~/uart-logs/precursor-uart.log /dev/ttyAMA0 115200,cs8,-ixon,-ixoff'
+ssh "$PI_HOST" 'screen -dmS sigchat_flash_hold sleep 100000'
 ```
 
-(Some Pi/HAT combinations route UART to `/dev/ttyS0` or
-`/dev/serial0` instead — check `dmesg | grep tty` if the log
-stays empty.)
-
-### Persistent UART capture across Pi reboots
-
-The `screen` session above dies on every Pi reboot, and the next
-`watch-uart.sh` run finds a stale (or missing) log. To make the
-capture survive reboots, install a systemd unit on the Pi:
-
-```ini
-# /etc/systemd/system/precursor-uart.service
-[Unit]
-Description=Persistent UART capture for Precursor on /dev/ttyAMA0
-After=network.target
-[Service]
-Type=forking
-User=pi
-ExecStart=/usr/bin/screen -dmS uart -L \
-    -Logfile %h/uart-logs/precursor-uart.log /dev/ttyAMA0 115200,cs8,-ixon,-ixoff
-Restart=on-failure
-[Install]
-WantedBy=multi-user.target
-```
-
-Then `sudo systemctl enable --now precursor-uart.service`. After
-that, the manual `screen -dmS uart ...` step above is only needed
-on rigs without the unit.
-
-Confirm everything:
+Any session on the Pi whose name begins with `sigchat_flash_` counts,
+and a running flash has such a name too. To release your hold:
 
 ```sh
-ssh "$PI_HOST" 'lsusb | grep 1209 && ls $PI_FLASH_DIR/usb_update.py && screen -ls | grep uart'
+ssh "$PI_HOST" 'screen -S sigchat_flash_hold -X quit'
 ```
 
-You should see `1209:5bf0`, the script path, and an attached `uart`
-screen session.
-
----
-
-## Getting the debug core back
-
-`usb_update.py` talks to the debug USB core, `1209:5bf0`. A running
-device normally has it, mounted PDDB or not: the USB id does not change
-when you unlock. It disappears, showing `1209:3613`, once something
-claims the FIDO and keyboard device instead, which is what foregrounding
-the vault app or running `usb hid` in shellchat does, and it stays gone
-until the next reset. Two ways back, in order of preference:
-
-1. Any completed flash resets the device itself (`Resuming CPU.`,
-   `Resetting SOC...`), and it re-enumerates on `1209:5bf0` with no
-   pinhole and no hand on the device.
-2. From a running, unlocked device, open shellchat and run `pddb sync`,
-   waiting for `_|TT|_PDDB.SYNCDONE,_|TE|_`, then `usb debug`, waiting
-   for `Connecting debug core; disconnecting USB device core`. `lsusb`
-   showed `1209:5bf0` within seconds here, with no reboot. This is the
-   demonstrated route: `usb_update.py` halts the CPU itself, so flashing
-   a running device is fine.
-
-Do NOT script the main menu item **"Lock device (reboot)"**. Driven
-blind over the UART it did not reboot this unit: the console printed
-`Ensuring FIDO + kbd device`, nothing rebooted in 120 s, and `lsusb`
-flipped to `1209:3613`. The cause was never established.
-
----
-
-## Running a hardware test (the dev cycle)
-
-Same pattern as the other test approaches in `tests/` — build,
-exercise, observe, iterate. Just slower because the "exercise"
-step requires a 25-minute flash:
-
-1. **Edit code** on the `dev` branch (see
-   [`../README.md`](../README.md) for the branch convention).
-
-2. **Run the cheaper tests first** to fail fast on regressions
-   that don't need a flash cycle:
-   ```sh
-   cargo test --features hosted -p sigchat   # seconds
-   bash tests/hosted/test_link_qr.sh                        # ~minutes
-   ```
-
-3. **Build and bundle a kernel image** (~3-5 minutes):
-   ```sh
-   bash tests/precursor/build-and-bundle.sh
-   ```
-   Output: `<xous-core>/target/riscv32imac-unknown-xous-elf/release/xous.img`.
-   Override `XOUS_CORE_DIR` / `XOUS_TARGET` if your layout
-   differs.
-
-4. **Flash** (~25 minutes; do not unplug the Precursor):
-
-   With the Pi rig (laptop is free during the flash), and the sha256
-   that `build-and-bundle.sh` printed:
-   ```sh
-   EXPECT_SHA256=<sha256> bash tests/precursor/flash-via-pi.sh
-   ```
-
-   Direct from this host (ties up the laptop for the flash):
-   ```sh
-   bash tests/precursor/flash-direct.sh
-   ```
-
-   Both scripts only use `-k` (kernel-only, recoverable). Both
-   confirm `1209:5bf0` is visible before doing anything. Both
-   redirect output to a `/tmp/flash-*.log` file.
-
-5. **Watch UART** (in another terminal, during or after the
-   flash):
-   ```sh
-   bash tests/precursor/watch-uart.sh
-   ```
-   The script tails `~/uart-logs/precursor-uart.log` on the Pi.
-   Set `FOLLOW=0` for a one-shot last-200-lines snapshot.
-
-6. **On the device:** unlock PDDB → join Wi-Fi (shellchat:
-   `wlan off` → `wlan on` → `ssid scan`; first time on a network
-   also `wlan setssid <ssid>` → `wlan setpass <pass>` → `wlan save`;
-   then `wlan status` until Connected; 2.4 GHz networks only — see
-   the first-time setup in BUILDING.md) → open sigchat → exercise the
-   feature you're
-   testing.
-
-7. **Analyze the UART log.** If reproducing a bug, diff against
-   a known-good baseline (see "Capturing a baseline" below). If
-   iterating, loop back to step 1.
-
----
+`flash-via-pi.sh` refuses while a hold is there, lists the sessions and
+prints the command that ends one. Use it only for a session that you know
+is not a flash.
 
 ## If a flash is interrupted
 
-A kernel-only flash that stops part way leaves the kernel region half
-written and everything else intact: the loader, the gateware, the EC,
-the boot flags, the debug USB core and the PDDB. The erase finishes
-long before the write, so only the region a `-k` flash rewrites is
-damaged.
-
-What it looks like. The flash log ends in a libusb traceback,
-`usb.core.USBError: [Errno 32] Pipe error`, and the script reports
-`FLASH_RC=1`. On the UART the loader then loops:
+An image flash that stops part way leaves the image half written and the
+loader, the gateware, the EC firmware and the storage as they were. The
+flash log ends in an error such as `usb.core.USBError: [Errno 32] Pipe
+error` and `FLASH_RC=1`. On the serial line these lines then come again
+and again:
 
 ```
-Betrusted/Precursor Bootloader v0.2.3
+Betrusted/Precursor Bootloader v<version>
 Signature check passed
 Jumping to loader...
 ```
 
-with no `Welcome to Xous` after it, and `lsusb` still shows
-`1209:5bf0`. A loader whose signature check passes while the kernel
-never starts is the signature of a half-written kernel; it is not a
-loader or gateware problem, and it does not need JTAG.
+`Welcome to Xous` never follows, and `lsusb` still shows `1209:5bf0`. The
+version in the first line is not that of the loader that BUILDING.md
+speaks of: these lines come from a program that runs before it.
 
-The recovery is to reflash **the same image** with the same
-kernel-only command. That is the whole fix, and it worked here: the
-second write crossed the percentage where the first one died and ran
-to `FLASH_RC=0`. Never reach for a different image, and never for `-l`
-or `--soc`. If a second write fails at a similar percentage, that is a
-cable or hardware problem rather than a retryable stall: stop and ask.
+Flash the same image again with the same script. That repaired it the one
+time it happened here. If the second flash stops at a similar point,
+suspect the cable or the hardware, and ask.
 
----
+## Getting the debug USB device back
 
-## Capturing a baseline
+Flashing needs the USB id `1209:5bf0`, which a running Precursor normally
+has, locked or not. It changes to `1209:3613` when the device acts as a
+USB keyboard, for example after `usb hid` in Shellchat. To change it back,
+run `pddb sync` and then `usb debug` in Shellchat. The device warns that
+its secrets are readable over USB in this mode; it is the mode a flash
+needs.
 
-Before debugging a broken case, capture a "boots cleanly, sigchat
-not opened" UART log. Future runs can diff against it:
+A Precursor that was shut down starts when a charging cable is plugged
+in. For one that hangs, Xous's own dialogs say to push a paperclip into
+the reset hole in the lower right-hand edge. Neither was needed here.
 
-```sh
-bash tests/precursor/build-and-bundle.sh
-EXPECT_SHA256=<sha256> bash tests/precursor/flash-via-pi.sh
-# Let Precursor boot to launcher; don't open sigchat. Wait ~10s.
-ssh "$PI_HOST" 'cp ~/uart-logs/precursor-uart.log ~/uart-logs/baseline.log'
+## Reading the serial log
 
-# Later:
-ssh "$PI_HOST" 'diff ~/uart-logs/baseline.log ~/uart-logs/precursor-uart.log'
-```
-
----
-
-## What you can and can't see from UART
-
-This is a UART-based test rig, not a JTAG/GDB debugger. Plan
-your test design around what UART can show.
-
-**You CAN:**
-
-- Reproduce a bug, capture UART, analyze it
-- Identify panic locations from `panicked at file:line` lines
-- Identify watchdog resets (loader banner appearing without a
-  preceding panic)
-- Trace protocol state from `log::info!` calls in sigchat
-- Compare across runs (baseline vs broken)
-
-**You CANNOT:**
-
-- Set breakpoints or step through code (that's JTAG/GDB —
-  separate session, separate authorization)
-- Modify the running kernel (UART is read-only)
-- Test changes without rebuilding and reflashing
-- See output from before the kernel started running (loader
-  output yes; pre-loader FPGA gateware no)
-- See WF200 SPI traffic or smoltcp internal queues without
-  explicit instrumentation in the source
-
----
-
-## Gotchas
-
-- **UART output stops if Precursor sleeps/suspends.** Disable
-  auto-suspend in shellchat before long test sessions:
-  `susres autosuspend off`.
-
-- **The serial mux is exclusive:** `gdbserver` in shellchat
-  routes logs to the debug header, but it's the same UART GDB
-  would use. You can't have GDB and live logging at the same
-  time.
-
-- **WF200 errors don't auto-log.** They surface as smoltcp /
-  `std::io` errors in sigchat only if the code path explicitly
-  logs them. If a Wi-Fi-related test isn't surfacing what you
-  expect, add `log::info!` calls and re-flash.
-
-- **Pi heat:** the Pi 4B under sustained load can throttle on
-  long sessions — `ssh "$PI_HOST" 'vcgencmd measure_temp'` to
-  check.
-
-- **iSerial can be empty in loader mode.** The
-  `lsusb -v | grep iSerial` trick in BUILDING.md ("Build the rv32
-  binary and bundle the image") returns nothing on some PVT2
-  units. `python3 tests/precursor/read_gitrev.py` (run on the host
-  that has the USB connection) reads the active gateware version
-  over USB without touching flash — use it to pick the
-  `GIT_DESCRIBE`/`GIT_REV` pins.
-
-- **Fresh devices can self-update gateware on first boot.** If the
-  device's root keys are uninitialized AND a valid newer gateware
-  image is staged (e.g. by `precursorupdater`), the status service
-  applies the SoC update automatically on boot
-  (`try_nokey_soc_update`) — a gateware write triggered by merely
-  booting the kernel you just flashed. Probe the staging area
-  before flashing a factory-fresh device if that would surprise
-  you.
-
-- **`--bounce` is currently a no-op flag** in `usb_update.py`: the
-  parser accepts it but nothing reads it — the device resets after
-  every completed invocation regardless. Keep passing it (all
-  recipes here do) in case the tool later gates the reset on it.
-
-- **UART capture logs contain binary junk** (stray NULs/garbage
-  bytes from the reset transient), so plain `grep` may decide the
-  log is a binary file and print nothing (or just "binary file
-  matches"). Use `grep -a` when filtering captured UART logs.
-
-- **A long PDDB delete looks exactly like a hang.** `delete_dict`
-  overwrites every freed page and rewrites page-table entries through
-  the `mbbb` shuffle; the per-key work logs at `trace`/`debug`, so
-  after the handful of `erasing dk page` lines the UART goes silent
-  for the rest of the operation. Budget ~25 flash sector ops per
-  17 KiB record (~100 ms each on PVT2) before calling it dead, and
-  never power-cycle a device mid-wipe.
-
-- **Read the flash timing off the progress bar, not off the poll
-  labels.** `flash-via-pi.sh` prints an `[Ns]` label per poll, and it
-  used to count `POLL_INTERVAL` per loop rather than reading the clock,
-  so it read `[ 150s] FLASH_RC=0` for a flash that took 25 minutes. It
-  is real wall clock now, but a single ssh poll can still block for
-  many minutes, so a 25-minute flash may print only a handful of lines.
-  The authoritative timing is `usb_update.py`'s own `Elapsed Time` in
-  the progress lines.
-
-- **Stale screen session:** if a script crashes and leaves a
-  broken `uart` screen session, kill it manually:
-  ```sh
-  ssh "$PI_HOST" 'screen -S uart -X quit'
-  ```
-  Then re-run the screen-session command from "One-time Pi rig
-  setup" above.
-
----
+- The log shows panics with file and line, restarts, and what sigchat
+  logs. Wi-Fi faults show only where the code logs them.
+- It contains stray binary bytes. Use `grep -a`.
+- It also contains every key typed over the serial line, so the PIN is in
+  it. Never publish it. `mask.sh` hides what it knows, with `PIN_FILE`
+  set; read the result.
+- Output ends when the device sleeps. Before a long test, look at the
+  auto-sleep duration in the device's preferences; 0 switches it off.
+- `console app` and `console kernel` in Shellchat give the same port to
+  something else, and the log ends. `console log` brings it back.
 
 ## Environment variables
 
-| Var | Default | Purpose |
+| Variable | Default | Used by |
 |---|---|---|
-| `PI_HOST` | (required for `flash-via-pi.sh` / `watch-uart.sh`) | `user@host` for SSH/SCP |
-| `EXPECT_SHA256` | (required for `flash-via-pi.sh`) | sha256 of the image to flash; the local file and the Pi's copy must both match |
-| `PI_FLASH_DIR` | `~/xous-flash` | Pi-side directory for `xous.img` + `usb_update.py` |
-| `PI_UART_LOG` | `~/uart-logs/precursor-uart.log` | Pi-side path of the UART log |
-| `XOUS_CORE_DIR` | `../xous-core` | Path to your xous-core checkout |
-| `XOUS_TARGET` | `riscv32imac-unknown-xous-elf` | cargo target dir the bundled `xous.img` lands in |
-| `XOUS_EXTRA_LOCALES` | `locales/` of this repo | `build-and-bundle.sh`: translation directories |
-| `BUILD_LOG` | `/tmp/xous-build-$(date +%s).log` | Build stdout/stderr |
-| `FLASH_LOG` | `/tmp/flash-$(date +%s).log` | Flash stdout/stderr (Pi-side for `flash-via-pi.sh`) |
-| `FOLLOW` | `1` | `watch-uart.sh`: 1 = `tail -F`, 0 = last 200 lines |
+| `PI_HOST` | none | all scripts that use the Pi |
+| `EXPECT_SHA256` | none | `flash-via-pi.sh`, `flash-direct.sh`, `device-test.sh` |
+| `PIN_FILE` | none | `device-test.sh` and its helpers |
+| `TEST_ENV` | `tests/hosted/test_env` | `peer.py` |
+| `PI_FLASH_DIR` | `~/xous-flash` | folder on the Pi for the image and `usb_update.py` |
+| `PI_UART_LOG` | `~/uart-logs/precursor-uart.log` | the serial log on the Pi |
+| `PI_CI_DIR` | `~/ci` | folder on the Pi for stop files |
+| `UART_WINDOW` | 2000 | `preflight.sh`: how many of the last serial lines it searches for panics |
+| `XOUS_CORE_DIR` | `../xous-core` | the xous-core clone |
+| `XOUS_TARGET` | `riscv32imac-unknown-xous-elf` | the folder in `target/` that holds the image |
+| `XOUS_EXTRA_LOCALES` | `locales/` | `build-and-bundle.sh` |
+| `GIT_DESCRIBE`, `GIT_REV` | another device's version, with a warning | `build-and-bundle.sh`; see [Build the device image](../../BUILDING.md#build-the-device-image) |
+| `BUILD_LOG` | a file in `/tmp` | `build-and-bundle.sh` |
+| `FLASH_LOG` | a file in `/tmp`; for `flash-via-pi.sh` one on the Pi, in `PI_FLASH_DIR` | the flash scripts |
+| `FLASH_TIMEOUT`, `POLL_INTERVAL` | 2700, 30 | `flash-via-pi.sh`: seconds until it stops watching, while the flash goes on, and between two looks |
+| `FOLLOW` | `1` | `watch-uart.sh`; 0 shows the last 200 lines and ends |
 
-(`precursor-c809403e` is the legacy `XOUS_TARGET` name from when
-xous-core used JSON target specs. Cargo writes the image under the
-`riscv32imac-unknown-xous-elf` triple; all scripts in this folder
-default to that. Update any wrapper scripts still exporting the
-old name.)
-
-Override at the call site:
-
-```sh
-PI_HOST=pi@<pi-address> EXPECT_SHA256=<sha256> bash tests/precursor/flash-via-pi.sh
-```
+The time limits of the device test are listed in
+[tests/AGENTS.md](../AGENTS.md).
