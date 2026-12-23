@@ -16,7 +16,3 @@ TEST_SIGCHAT_NUMBER="+15550101"
 # The account TEST_PEER_NUMBER writes to it and waits for an answer, so
 # the two must have exchanged messages before.
 TEST_DEVICE_NUMBER="+15550102"
-
-# Optional: override signal-cli's data dir (defaults to
-# ~/.local/share/signal-cli).
-# SIGNAL_CLI_ROOT="$HOME/.local/share/signal-cli"
