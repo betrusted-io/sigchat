@@ -5,6 +5,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 XOUS_CORE_DIR="${XOUS_CORE_DIR:-$REPO_ROOT/../xous-core}"
 XOUS_TARGET="${XOUS_TARGET:-riscv32imac-unknown-xous-elf}"
 BUILD_LOG="${BUILD_LOG:-/tmp/xous-build-$(date +%s).log}"
+if [[ -z "${GIT_DESCRIBE:-}" || -z "${GIT_REV:-}" ]]; then
+    echo "WARNING: GIT_DESCRIBE or GIT_REV is not set; the image takes another device's version (BUILDING.md)." >&2
+fi
 GIT_DESCRIBE="${GIT_DESCRIBE:-v0.9.8-791-gc707f9d8}"
 GIT_REV="${GIT_REV:-c707f9d8}"
 export XOUS_EXTRA_LOCALES="${XOUS_EXTRA_LOCALES:-$REPO_ROOT/locales}"
