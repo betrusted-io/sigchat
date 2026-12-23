@@ -999,6 +999,17 @@ aci:    {}",
     }
 }
 
+const PHONE_NUMBER_TEXT: &str =
+    "Phone numbers alone cannot start\na chat here yet. Use a username\nlike name.1234, or a uuid.";
+
+const NO_RECIPIENT_TEXT: &str = "This is neither a username nor an account identifier.\n\nEnter a Signal username such as name.1234, or an account identifier (uuid).";
+
+fn no_recipient_text(input: &str) -> &'static str {
+    let digits = input.chars().any(|c| c.is_ascii_digit());
+    let phone = digits && input.chars().all(|c| c.is_ascii_digit() || "+-./() ".contains(c));
+    if phone { PHONE_NUMBER_TEXT } else { NO_RECIPIENT_TEXT }
+}
+
 fn new_message(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
     let input = match sigchat.text_modal("To: username (name.1234) or uuid", None) {
         Some(text) => text.trim().to_string(),
@@ -1027,9 +1038,7 @@ fn new_message(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
             sigchat.notify("Worker unavailable.");
         }
     } else {
-        sigchat.notify(
-            "Phone numbers alone cannot start\na chat here yet. Use a username\nlike name.1234, or a uuid.",
-        );
+        sigchat.notify(no_recipient_text(&input));
     }
 }
 
@@ -3276,6 +3285,8 @@ mod tests {
             ("WIPE_LOCKED_TEXT", WIPE_LOCKED_TEXT),
             ("WIPE_UNCHECKED_TEXT", WIPE_UNCHECKED_TEXT),
             ("WIPE_COMPLETE_TEXT", WIPE_COMPLETE_TEXT),
+            ("PHONE_NUMBER_TEXT", PHONE_NUMBER_TEXT),
+            ("NO_RECIPIENT_TEXT", NO_RECIPIENT_TEXT),
             ("wipe_left_text", &wipe_left_text(28)),
         ] {
             let rows = estimated_modal_lines(text);
@@ -3286,6 +3297,16 @@ mod tests {
                 rows,
                 MODAL_LINE_BUDGET
             );
+        }
+    }
+
+    #[test]
+    fn only_a_phone_number_gets_the_text_about_phone_numbers() {
+        for phone in ["+15555550100", "555 555-0100", "(555) 5550100"] {
+            assert_eq!(no_recipient_text(phone), PHONE_NUMBER_TEXT, "{phone}");
+        }
+        for other in ["alice", "alice42", "+", "0000-xyz"] {
+            assert_eq!(no_recipient_text(other), NO_RECIPIENT_TEXT, "{other}");
         }
     }
 
