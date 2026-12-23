@@ -24,6 +24,7 @@ const FAILURES_UNTIL_OFFLINE: u32 = 20;
 const OFFLINE_RETRY_DELAY: Duration = Duration::from_secs(120);
 const REFUSED_RETRY_DELAY: Duration = Duration::from_secs(600);
 const MAX_RESTART_DELAY: Duration = Duration::from_secs(300);
+const SESSION_WRITE_RETRY: Duration = Duration::from_secs(60);
 
 pub fn run_signal_worker(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>) -> JoinHandle<()> {
     thread::Builder::new()
@@ -536,6 +537,8 @@ async fn manager_task(
 
     let mut kept_stream = None;
 
+    let mut next_session_write = std::time::Instant::now();
+
     let mut pending_profile_fetches: Vec<(presage::libsignal_service::prelude::Uuid, [u8; 32])> = Vec::new();
 
     const PENDING_RECEIPT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
@@ -737,6 +740,16 @@ async fn manager_task(
                     }
                 }
                 _ = futures_timer::Delay::new(std::time::Duration::from_secs(1)).fuse() => {
+                    let now = std::time::Instant::now();
+                    if store.session_dirty_len() > 0 && now >= next_session_write {
+                        match store.flush_sessions() {
+                            Ok(n) => log::info!("worker: stream idle 1s, wrote {} session(s)", n),
+                            Err(e) => {
+                                log::warn!("worker: flush_sessions while idle failed: {}", e);
+                                next_session_write = now + SESSION_WRITE_RETRY;
+                            }
+                        }
+                    }
                     if !pending_profile_fetches.is_empty() {
                         log::info!(
                             "worker/profile: drain triggered by arrival ({} pending fetch(es), \

@@ -20,7 +20,7 @@ use presage::libsignal_service::transport::{
     self, BasicAuth, HeaderMap, HttpClient, HttpError, HttpRequest, HttpResponse, WebSocketChannels, WsFrame,
 };
 use presage::store::{ContentsStore, StateStore, Store};
-use presage_store_pddb::MockBackend;
+use presage_store_pddb::{KvBackend, MockBackend};
 
 use super::*;
 
@@ -374,4 +374,30 @@ async fn two_panics(executor: &'static LocalExecutor<'static>) {
 fn the_pause_before_a_restart_grows_to_a_limit() {
     let seconds: Vec<u64> = [1, 2, 8, 9, 100].iter().map(|n| restart_delay(*n).as_secs()).collect();
     assert_eq!(seconds, [2, 4, 256, 300, 300]);
+}
+
+#[test]
+fn a_new_session_is_written_once_when_the_stream_goes_quiet() { on_big_stack(quiet_stream); }
+
+async fn quiet_stream(executor: &'static LocalExecutor<'static>) {
+    const SESSIONS: &str = "signal.protocol.aci.session";
+
+    let backend = Arc::new(MockBackend::new());
+    let store = linked_store_on(backend.clone()).await;
+    let message = DataMessage { body: Some("hi".into()), timestamp: Some(1), ..Default::default() };
+    let content = Content { data_message: Some(message), ..Default::default() };
+    let envelope = message_from(&store, PEER, 1, content).await;
+    let (log, _ops, events) = start(executor, store, vec![vec![envelope]]).await;
+    assert!(matches!(next_event(&events).await, Event::Message { .. }));
+
+    let end = Instant::now() + Duration::from_secs(10);
+    while backend.list_keys(SESSIONS).unwrap().is_empty() && Instant::now() < end {
+        futures_timer::Delay::new(Duration::from_millis(10)).await;
+    }
+    assert_eq!(count(&log, "ack 7"), 0, "the server never said that the queue is empty");
+    assert_eq!(backend.list_keys(SESSIONS).unwrap(), [PEER], "the session is in storage");
+
+    backend.delete_dict(SESSIONS).unwrap();
+    futures_timer::Delay::new(Duration::from_millis(2500)).await;
+    assert!(backend.list_keys(SESSIONS).unwrap().is_empty(), "an unchanged session is not written again");
 }
