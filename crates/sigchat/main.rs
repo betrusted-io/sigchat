@@ -143,7 +143,6 @@ struct AppStub {
     account_aci: Option<String>,
     account_phone: Option<String>,
     account_query_pending: bool,
-    username_lookup_in_progress: bool,
     username_lookup_pending: Option<String>,
     overview_uuids: Vec<Uuid>,
     overview_sel: Option<usize>,
@@ -180,7 +179,6 @@ impl AppStub {
             account_aci: None,
             account_phone: None,
             account_query_pending: false,
-            username_lookup_in_progress: false,
             username_lookup_pending: None,
             overview_uuids: Vec::new(),
             overview_sel: None,
@@ -245,7 +243,6 @@ impl AppStub {
         self.store.clear();
         self.home_focus = 0;
         self.linking_in_progress = false;
-        self.username_lookup_in_progress = false;
         self.username_lookup_pending = None;
         self.account_device_name = None;
         self.account_aci = None;
@@ -1015,16 +1012,15 @@ fn new_message(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
         return;
     }
     if input.contains('.') && !input.starts_with('+') {
-        if app.username_lookup_in_progress || app.linking_in_progress {
-            sigchat.notify("Still busy with a username or a link. Try again when that is done.");
+        if app.linking_in_progress {
+            sigchat.notify("Still busy with a link. Try again when that is done.");
             return;
         }
-        app.username_lookup_in_progress = true;
         app.username_lookup_pending = Some(input.clone());
         app.set_persistent_status("looking up username ...");
         show_lookup(app, sigchat, &input);
         if cmd_tx.send_blocking(Cmd::ResolveUsername(input)).is_err() {
-            app.username_lookup_in_progress = false;
+            app.username_lookup_pending = None;
             app.clear_status();
             show_overview(app, sigchat);
             sigchat.notify("Worker unavailable.");
@@ -2216,12 +2212,12 @@ fn handle_worker_event(
             app.render(sigchat);
             sigchat.notify(LINK_REFUSED_TEXT);
         }
-        Event::UsernameResolveResult(result) => {
+        Event::UsernameResolveResult { username, result } => {
             log::info!(
                 "sigchat/gam_app: UsernameResolveResult: {}",
                 presage_store_pddb::log_text(&format!("{result:?}"))
             );
-            handle_username_resolve_result(app, result, sigchat);
+            handle_username_resolve_result(app, &username, result, sigchat);
         }
         Event::Pong | Event::Whoami(_) => {}
     }
@@ -2229,24 +2225,22 @@ fn handle_worker_event(
 
 fn handle_username_resolve_result(
     app: &mut AppStub,
+    username: &str,
     result: Result<Option<Uuid>, String>,
     sigchat: &SigChat,
 ) {
-    if !app.username_lookup_in_progress {
+    if !answers_lookup(&app.username_lookup_pending, username) {
         return;
     }
-    app.username_lookup_in_progress = false;
+    app.username_lookup_pending = None;
     app.clear_status();
-    let name = app.username_lookup_pending.take();
     match lookup_outcome(&app.screen, result) {
         LookupOutcome::Open(uuid) => {
             log::info!(
                 "sigchat/gam_app: username resolved to {}",
                 presage_store_pddb::log_id(&uuid.to_string())
             );
-            if let Some(name) = name {
-                app.store.set_peer_username(uuid, &name);
-            }
+            app.store.set_peer_username(uuid, username);
             app.reqs.note_exempt(uuid, "f3-username");
             open_thread(app, sigchat, uuid);
         }
@@ -2257,6 +2251,8 @@ fn handle_username_resolve_result(
         LookupOutcome::Hint(text) => app.set_transient_hint(text),
     }
 }
+
+fn answers_lookup(pending: &Option<String>, username: &str) -> bool { pending.as_deref() == Some(username) }
 
 #[derive(PartialEq, Eq, Debug)]
 enum LookupOutcome {
@@ -3333,6 +3329,14 @@ mod tests {
         for screen in [Screen::Home, Screen::Menu, Screen::Boot, Screen::Settings] {
             assert!(!should_mark_read_on_deliver(&screen, uuid, false), "{screen:?} is not a thread");
         }
+    }
+
+    #[test]
+    fn only_the_answer_to_the_last_lookup_counts() {
+        let pending = Some("bob.42".to_string());
+        assert!(!answers_lookup(&pending, "alice.42"));
+        assert!(answers_lookup(&pending, "bob.42"));
+        assert!(!answers_lookup(&None, "bob.42"));
     }
 
     #[test]

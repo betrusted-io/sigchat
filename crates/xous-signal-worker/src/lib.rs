@@ -337,18 +337,20 @@ fn worker_main(
                     log::info!("worker: Cmd::ResolveUsername({:?})", presage_store_pddb::log_id(&input));
                     let Some(ops) = manager_ops.as_ref() else {
                         let _ = event_tx
-                            .send(Event::UsernameResolveResult(Err(
-                                "not linked yet — send Cmd::LinkDevice first".to_string(),
-                            )))
+                            .send(Event::UsernameResolveResult {
+                                username: input,
+                                result: Err("not linked yet — send Cmd::LinkDevice first".to_string()),
+                            })
                             .await;
                         continue;
                     };
-                    if ops.send(WorkerOp::ResolveUsername(input)).await.is_err() {
+                    if ops.send(WorkerOp::ResolveUsername(input.clone())).await.is_err() {
                         manager_ops = None;
                         let _ = event_tx
-                            .send(Event::UsernameResolveResult(Err(
-                                "manager task died".to_string(),
-                            )))
+                            .send(Event::UsernameResolveResult {
+                                username: input,
+                                result: Err("manager task died".to_string()),
+                            })
                             .await;
                     }
                 }
@@ -514,7 +516,9 @@ async fn restart_after_panic(
                 }
                 Ok(WorkerOp::Send(send)) => Event::SendError { reason, timestamp: Some(send.timestamp) },
                 Ok(WorkerOp::SyncContacts) => Event::SyncError(reason),
-                Ok(WorkerOp::ResolveUsername(_)) => Event::UsernameResolveResult(Err(reason)),
+                Ok(WorkerOp::ResolveUsername(username)) => {
+                    Event::UsernameResolveResult { username, result: Err(reason) }
+                }
                 Err(_) => return,
             };
             let _ = event_tx.send(answer).await;
@@ -1179,7 +1183,7 @@ async fn handle_resolve_username(
             Err(format!("{}", e))
         }
     };
-    let _ = event_tx.send(Event::UsernameResolveResult(result)).await;
+    let _ = event_tx.send(Event::UsernameResolveResult { username: input, result }).await;
 }
 
 async fn handle_send(
@@ -1571,7 +1575,8 @@ mod tests {
 
         cmd_tx.send_blocking(Cmd::ResolveUsername("alice.42".to_string())).unwrap();
         match event_rx.recv_blocking().unwrap() {
-            Event::UsernameResolveResult(Err(reason)) => {
+            Event::UsernameResolveResult { username, result: Err(reason) } => {
+                assert_eq!(username, "alice.42");
                 assert!(reason.contains("not linked"), "reason: {reason}")
             }
             other => panic!("unexpected event: {other:?}"),
