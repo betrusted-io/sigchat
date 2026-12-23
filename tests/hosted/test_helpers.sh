@@ -81,6 +81,19 @@ sigchat_require_no_window() {
     fi
 }
 
+sigchat_find_window() {
+    local win i
+    for i in {1..60}; do
+        win="$(xdotool search --name "Precursor" 2>/dev/null | head -1)"
+        if [[ -n "$win" ]]; then
+            echo "$win"
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
 sigchat_stop_group() {
     local pgid="$1" i
     kill -TERM -- "-$pgid" 2>/dev/null || return 0

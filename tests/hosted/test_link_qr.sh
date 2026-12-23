@@ -76,9 +76,7 @@ if ! grep -q "starting main loop" "$KERNEL_LOG" 2>/dev/null; then
     exit 2
 fi
 
-sleep 4
-
-WIN_HEX="$(xdotool search --name "Precursor" 2>/dev/null | head -1)"
+WIN_HEX="$(sigchat_find_window)"
 if [ -z "$WIN_HEX" ]; then
     echo "ERROR: Precursor X11 window not found" >&2
     exit 3
@@ -86,7 +84,7 @@ fi
 echo "==> Precursor window=$WIN_HEX"
 
 echo "==> driving keystrokes to sigchat"
-python3 "$(dirname "$0")/drive_link.py" "$WIN_HEX" >"$DRIVE_LOG" 2>&1
+python3 "$(dirname "$0")/drive_link.py" "$WIN_HEX" "$KERNEL_LOG" >"$DRIVE_LOG" 2>&1
 DRIVE_EC=$?
 echo "    drive exit code=$DRIVE_EC"
 if [ $DRIVE_EC -ne 0 ]; then
@@ -94,23 +92,6 @@ if [ $DRIVE_EC -ne 0 ]; then
     cat "$DRIVE_LOG" >&2
     exit 1
 fi
-
-echo "==> retry-Enter until 'Cmd::LinkDevice received'"
-ACCEPT_DEADLINE=$((SECONDS + 60))
-ACCEPTED=0
-while [ $SECONDS -lt $ACCEPT_DEADLINE ]; do
-    if grep -q "worker: Cmd::LinkDevice received" "$KERNEL_LOG" 2>/dev/null; then
-        ACCEPTED=1
-        break
-    fi
-    python3 "$(dirname "$0")/drive_link.py" "$WIN_HEX" --press-enter >>"$DRIVE_LOG" 2>&1 || true
-    sleep 3
-done
-if [ $ACCEPTED -ne 1 ]; then
-    echo "ERROR: device-name modal never accepted ('Cmd::LinkDevice received' not in log)" >&2
-    exit 4
-fi
-echo "    device-name modal accepted"
 
 echo "==> waiting up to ${LINK_TIMEOUT}s for link URL emission"
 WAIT=0

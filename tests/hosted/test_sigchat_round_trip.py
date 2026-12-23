@@ -339,10 +339,10 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 _DRIVE_LINK = _SCRIPT_DIR / "drive_link.py"
 _DRIVE_COMPOSE = _SCRIPT_DIR / "drive_compose.py"
 
-def drive_launcher_to_link(win: int) -> None:
+def drive_launcher_to_link(win: int, kernel_log: Path) -> None:
     """Shell out to drive_link.py — its keystroke sequence lands sigchat
     at the QR modal."""
-    subprocess.run([sys.executable, str(_DRIVE_LINK), str(win)], check=True)
+    subprocess.run([sys.executable, str(_DRIVE_LINK), str(win), str(kernel_log)], check=True)
 
 def drive_press_enter(win: int) -> None:
     """Single Enter — dismiss QR modal, or open Thread for the focused
@@ -389,7 +389,7 @@ def phase1_link(state: State) -> int:
     state.win_id = win
 
     _dbg(f"driving keystrokes to win={win}")
-    drive_launcher_to_link(win)
+    drive_launcher_to_link(win, cfg.kernel_log)
     _dbg("nav done")
 
     _dbg("retry-Enter loop until Cmd::LinkDevice received")

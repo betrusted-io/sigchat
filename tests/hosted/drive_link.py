@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """Drive a hosted-mode Xous emulation through the system menu → sigchat →
-Link flow, leaving a device-name TextEntry modal up at the end.
-The test wrapper (`test_link_qr.sh`) then watches the kernel log
-for `Event::LinkUrl` emission to determine PASS/FAIL.
+Link flow and accept the default device name, so that sigchat asks for a
+link address. Each step waits for the line in the kernel log that shows
+the previous one arrived; a line that does not come ends the driver with
+an error that names the step.
 
-Usage: drive_link.py <window-id-hex> [--press-enter]
-
-With `--press-enter`, sends a single Return keypress and exits —
-the wrapper's retry-Enter loop uses this to accept the device-name
-modal through the same XSendEvent path as the main flow.
+Usage: drive_link.py <window-id-hex> <kernel-log>
 
 Injects keystrokes by calling libX11's XSendEvent directly via
 ctypes (more reliable than xdotool under SSH X11).
@@ -16,6 +13,7 @@ ctypes (more reliable than xdotool under SSH X11).
 
 import ctypes
 import os
+import re
 import sys
 import time
 
@@ -45,7 +43,20 @@ class XEvent(ctypes.Union):
         ]
     _fields_ = [("key", XKeyEvent), ("pad", ctypes.c_char * 192)]
 
-def press(dpy, win, root, kc, wait, label):
+def wait_for(log, pattern, start, timeout, what):
+    deadline = time.monotonic() + timeout
+    while True:
+        with open(log, "rb") as f:
+            f.seek(start)
+            m = re.search(pattern, f.read())
+        if m:
+            return start + m.end()
+        if time.monotonic() > deadline:
+            sys.exit(f"ERROR: {what}: not seen in the kernel log within {timeout}s")
+        time.sleep(0.1)
+
+def press(dpy, win, root, log, keysym, label):
+    start = os.path.getsize(log)
     ev = XEvent()
     ev.key.type = 2
     ev.key.send_event = 1
@@ -53,22 +64,23 @@ def press(dpy, win, root, kc, wait, label):
     ev.key.window = win
     ev.key.root = root
     ev.key.same_screen = 1
-    ev.key.keycode = kc
+    ev.key.keycode = X11.XKeysymToKeycode(dpy, keysym)
     X11.XSendEvent(dpy, win, 1, 1, ctypes.byref(ev))
     X11.XFlush(dpy)
     time.sleep(0.05)
     ev.key.type = 3
     X11.XSendEvent(dpy, win, 1, 2, ctypes.byref(ev))
     X11.XFlush(dpy)
-    print(f"  [{label}] kc={kc}, wait {wait}s")
-    sys.stdout.flush()
-    time.sleep(wait)
+    print(f"  [{label}]")
+    return wait_for(log, rb"keyboard: injecting key", start, 10, f"key '{label}'")
 
 def main():
-    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--press-enter"):
-        print("usage: drive_link.py <window-id-hex> [--press-enter]", file=sys.stderr)
+    sys.stdout.reconfigure(line_buffering=True)
+    if len(sys.argv) != 3:
+        print("usage: drive_link.py <window-id-hex> <kernel-log>", file=sys.stderr)
         sys.exit(2)
     win = int(sys.argv[1], 0)
+    log = sys.argv[2]
 
     dpy = X11.XOpenDisplay(DISPLAY.encode())
     if not dpy:
@@ -76,32 +88,39 @@ def main():
         sys.exit(1)
     root = X11.XDefaultRootWindow(dpy)
 
-    kc_home = X11.XKeysymToKeycode(dpy, 0xFF50)
-    kc_down = X11.XKeysymToKeycode(dpy, 0xFF54)
-    kc_return = X11.XKeysymToKeycode(dpy, 0xFF0D)
-    kc_f1 = X11.XKeysymToKeycode(dpy, 0xFFBE)
+    home, down, enter, f1 = 0xFF50, 0xFF54, 0xFF0D, 0xFFBE
 
-    if len(sys.argv) == 3:
-        press(dpy, win, root, kc_return, 0.2, "Enter (retry-accept)")
-        return
+    def key(keysym, label):
+        return press(dpy, win, root, log, keysym, label)
 
     print("=== system menu → Switch to App → sigchat ===")
-    press(dpy, win, root, kc_home, 1.5, "Home → system menu")
-    press(dpy, win, root, kc_down, 0.3, "Down → Switch to App...")
-    press(dpy, win, root, kc_return, 2.5, "Enter → app list")
-    press(dpy, win, root, kc_down, 0.3, "Down → sigchat")
-    press(dpy, win, root, kc_return, 3.0, "Enter → launch sigchat")
+    wait_for(log, rb"chat::ui: (read dialogue|Dialogue created)", 0, 60, "sigchat's boot screen")
+    pos = key(home, "Home → system menu")
+    wait_for(log, rb"allow_mainmenu: true", pos, 10, "system menu")
+    time.sleep(1.5)
+    key(down, "Down → Switch to App...")
+    key(enter, "Enter → app list")
+    time.sleep(2.5)
+    key(down, "Down → sigchat")
+    pos = key(enter, "Enter → launch sigchat")
+    wait_for(log, rb"sigchat: got Chat UI Event", pos, 30, "sigchat in the foreground")
 
     print("=== F1 → Link new account → Okay ===")
-    press(dpy, win, root, kc_f1, 1.5, "F1 → account and settings")
-    press(dpy, win, root, kc_down, 0.3, "Down → Link new account")
-    press(dpy, win, root, kc_return, 0.5, "Enter → record the choice")
+    pos = key(f1, "F1 → account and settings")
+    pos = wait_for(log, rb"chat::ui: Event F1", pos, 30, "F1 in sigchat")
+    wait_for(log, rb"ChatOp::GamChangeFocus", pos, 30, "account and settings dialog")
+    key(down, "Down → Link new account")
+    key(enter, "Enter → record the choice")
     for i in range(5):
-        press(dpy, win, root, kc_down, 0.3, f"Down {i + 1}/5 → [ Okay ] row")
-    press(dpy, win, root, kc_return, 1.0, "Enter → submit")
+        key(down, f"Down {i + 1}/5 → [ Okay ] row")
+    pos = key(enter, "Enter → submit")
 
-    print("done — driver returns; wrapper accepts device-name modal "
-          "via retry-Enter loop")
+    print("=== device name → accept the default ===")
+    pos = wait_for(log, rb"modals: setting growable to", pos, 30, "device name dialog")
+    wait_for(log, rb"ChatOp::GamChangeFocus", pos, 30, "device name dialog in the foreground")
+    pos = key(enter, "Enter → accept the device name")
+    wait_for(log, rb"worker: Cmd::LinkDevice received", pos, 30, "link request")
+    print("done: sigchat is asking for a link address")
 
 if __name__ == "__main__":
     main()

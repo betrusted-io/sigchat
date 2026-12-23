@@ -194,9 +194,8 @@ if ! grep -q "starting main loop" "$KERNEL_LOG" 2>/dev/null; then
     record_phase "Phase 1 (link)" "FAIL" "no boot"
     exit 3
 fi
-sleep 4
 
-WIN_HEX="$(xdotool search --name "Precursor" 2>/dev/null | head -1)"
+WIN_HEX="$(sigchat_find_window)"
 if [ -z "$WIN_HEX" ]; then
     echo "FAIL: Phase 1 — Precursor X11 window not found" >&2
     record_phase "Phase 1 (link)" "FAIL" "no X11 window"
@@ -204,10 +203,11 @@ if [ -z "$WIN_HEX" ]; then
 fi
 
 echo "    driving keystrokes to sigchat"
-python3 "$SCRIPT_DIR/drive_link.py" "$WIN_HEX" >"$LOG_DIR/drive.log" 2>&1
+python3 "$SCRIPT_DIR/drive_link.py" "$WIN_HEX" "$KERNEL_LOG" >"$LOG_DIR/drive.log" 2>&1
 DRIVE_EC=$?
 if [ $DRIVE_EC -ne 0 ]; then
     echo "FAIL: Phase 1 — keystroke driver returned $DRIVE_EC" >&2
+    tail -1 "$LOG_DIR/drive.log" >&2
     record_phase "Phase 1 (link)" "FAIL" "drive_link exit $DRIVE_EC"
     exit 3
 fi
