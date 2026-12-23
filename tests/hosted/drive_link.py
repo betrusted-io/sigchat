@@ -111,8 +111,8 @@ def main():
     wait_for(log, rb"ChatOp::GamChangeFocus", pos, 30, "account and settings dialog")
     key(down, "Down → Link new account")
     key(enter, "Enter → record the choice")
-    for i in range(5):
-        key(down, f"Down {i + 1}/5 → [ Okay ] row")
+    for i in range(2):
+        key(down, f"Down {i + 1}/2 → [ Okay ] row")
     pos = key(enter, "Enter → submit")
 
     print("=== device name → accept the default ===")

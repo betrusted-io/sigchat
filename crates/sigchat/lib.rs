@@ -143,8 +143,6 @@ impl<'a> SigChat<'a> {
         self.chat.dialogue_set(SIGCHAT_DIALOGUE, room_alias).expect("failed to set dialogue");
     }
 
-    pub fn help(&self) { self.chat.help(); }
-
     pub fn link_error(&self) {
         self.chat.set_busy_state(false);
         self.modals

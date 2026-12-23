@@ -979,24 +979,8 @@ fn boot_account_lines(app: &mut AppStub, sigchat: &SigChat) {
 }
 
 fn account_menu_labels() -> Vec<String> {
-    [
-        "Profile info",
-        "Link new account",
-        "Server address",
-        "Switch Account (Plausible Deniability)",
-        "Stranger danger",
-        "Wipe and quit",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
+    ["Profile info", "Link new account", "Wipe and quit"].iter().map(|s| s.to_string()).collect()
 }
-
-const SWITCH_ACCOUNT_TEXT: &str = "Switching accounts changes which PDDB basis sigchat uses. This is how the Xous PDDB provides plausible deniability: each basis holds its own account, hidden until unlocked with its own password. Not implemented yet. TODO.";
-
-const STRANGER_DANGER_TEXT: &str = "This blocks all new account requests. TODO.";
-
-const SERVER_ADDRESS_TEXT: &str = "Server address\n\nNot implemented yet, planned. sigchat uses Signal's own servers today. Later it will be able to use a self-hosted server such as flatline, which needs more than an address: the device must also trust that server's certificate and keys. Changing servers will need a factory reset: the app restarts, all settings are wiped, and this device is delinked. TODO.";
 
 fn account_menu(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
     let labels = account_menu_labels();
@@ -1012,10 +996,7 @@ aci:    {}",
             ));
         }
         Some(1) => start_link(app, sigchat, cmd_tx),
-        Some(2) => sigchat.notify(SERVER_ADDRESS_TEXT),
-        Some(3) => sigchat.notify(SWITCH_ACCOUNT_TEXT),
-        Some(4) => sigchat.notify(STRANGER_DANGER_TEXT),
-        Some(5) => wipe_and_quit(app, sigchat, cmd_tx, WIPE_CONFIRM_QUERY),
+        Some(2) => wipe_and_quit(app, sigchat, cmd_tx, WIPE_CONFIRM_QUERY),
         _ => {}
     }
 }
@@ -1067,19 +1048,19 @@ fn show_lookup(app: &mut AppStub, sigchat: &SigChat, username: &str) {
     app.render(sigchat);
 }
 
-const HELP_TIME_AND_MARKS: &str = "Time and delivery marks:\n\nAll times show UTC with a trailing Z (\"17:20Z\" means 17:20 UTC, also called Zulu time). Showing your own local timezone instead: TODO.\n\nOne check: the server accepted your message. Two checks: their device has it, which is the last state you will see. \"not sent\" with a cross means it failed.";
+const HELP_TIME_AND_MARKS: &str = "Time and delivery marks:\n\nA time that ends in Z is UTC (\"17:20Z\" means 17:20 UTC). To see your own time, choose 'Set timezone' in Preferences.\n\nOne check: the server accepted your message. Two checks: their device has it, which is the last state you will see. \"not sent\" with a cross means it failed.";
+
+const HELP_FIRST_STEPS: &str = "sigchat: Signal for Precursor.\n\nFirst time: press F1, pick 'Link new\naccount', then on your phone: Signal >\nSettings > Linked devices > Link new\ndevice, and scan the QR.\n\nYour chats are the home list.\nup / down : pick a chat\nright or Enter : open it\nF2 : back to the list\n\nIn a chat: type, then Enter to send.";
+
+const HELP_KEYS: &str = "Keys:\nF1 : account and settings\nF2 : chat list (home)\nF3 : new message, by username\nF4 : this help\nleft : app menu\ncenter key : system menu\n\nIn a message request: right accepts, down asks to delete, up shows who is asking.\n\nWi-Fi is set in shellchat: wlan setssid, setpass, save.";
 
 fn show_help(sigchat: &SigChat) {
-    sigchat.notify(
-        "sigchat: Signal for Precursor (alpha).\n\nFirst time: press F1, pick 'Link new\naccount', then on your phone: Signal >\nSettings > Linked devices > Link new\ndevice, and scan the QR.\n\nYour chats are the home list.\nup / down : pick a chat\nright or Enter : open it\nF2 : back to the list\n\nIn a chat: type, then Enter to send.",
-    );
+    sigchat.notify(HELP_FIRST_STEPS);
     sigchat.notify(
         "Message state (yours):\nsending : leaving this device\nsent : Signal's server has it\ndelivered : their device has it\nNOT SENT : failed, try again\n\ndelivered is the last state. Signal\nread receipts are optional and most\npeers here never send them, so\ndelivered means done.",
     );
     sigchat.notify(HELP_TIME_AND_MARKS);
-    sigchat.notify(
-        "Keys:\nF1 : account and settings\nF2 : chat list (home)\nF3 : new message, by username\nlike name.1234\nF4 : this help\n\nIn a message request: right\naccepts, down deletes, up shows\nwho is asking.\n\nThe center key raises the system\nmenu; the left arrow raises the\napp menu.\nWi-Fi lives in shellchat: wlan\nsetssid / setpass / join",
-    );
+    sigchat.notify(HELP_KEYS);
     sigchat.notify_qr(
         "Full FAQ:\nscan to open on your phone",
         "https://github.com/betrusted-io/sigchat/blob/main/FAQ.md",
@@ -1666,9 +1647,7 @@ fn wrapped_main() -> ! {
     );
 
     let cid = xous::connect(sid).unwrap();
-    for (name, op) in
-        [("Conversations...", MenuOp::Threads), ("Link device", MenuOp::Link), ("Help", MenuOp::Help)]
-    {
+    for (name, op) in [("Conversations...", MenuOp::Threads), ("Link device", MenuOp::Link)] {
         chat.menu_add(gam::MenuItem {
             name: String::from(name),
             action_conn: Some(cid),
@@ -1848,7 +1827,6 @@ fn wrapped_main() -> ! {
                     match FromPrimitive::from_usize(menu_code) {
                         Some(MenuOp::Threads) => show_overview(&mut app, &sigchat),
                         Some(MenuOp::Link) => start_link(&mut app, &sigchat, &cmd_tx),
-                        Some(MenuOp::Help) => sigchat.help(),
                         Some(MenuOp::Noop) => {}
                         _ => (),
                     }
@@ -3270,9 +3248,8 @@ mod tests {
     #[test]
     fn every_modal_string_fits_its_modal() {
         for (name, text) in [
-            ("SERVER_ADDRESS_TEXT", SERVER_ADDRESS_TEXT),
-            ("SWITCH_ACCOUNT_TEXT", SWITCH_ACCOUNT_TEXT),
-            ("STRANGER_DANGER_TEXT", STRANGER_DANGER_TEXT),
+            ("HELP_FIRST_STEPS", HELP_FIRST_STEPS),
+            ("HELP_KEYS", HELP_KEYS),
             ("HELP_TIME_AND_MARKS", HELP_TIME_AND_MARKS),
             ("MSGREQ_INSTRUCTION_BAR", MSGREQ_INSTRUCTION_BAR),
             ("MSGREQ_DELETE_CONFIRM", MSGREQ_DELETE_CONFIRM),
@@ -3311,29 +3288,6 @@ mod tests {
     fn boot_address_line_matches_the_configured_service_host() {
         assert_eq!(SIGNAL_SERVICE_HOST, "chat.signal.org");
         assert!(!SIGNAL_SERVICE_HOST.contains("://"), "host only, the scheme would break the rule");
-    }
-
-    #[test]
-    fn server_address_text_says_planned_not_available_and_names_the_reset() {
-        assert!(SERVER_ADDRESS_TEXT.contains("Not implemented yet"));
-        assert!(SERVER_ADDRESS_TEXT.contains("flatline"));
-        assert!(SERVER_ADDRESS_TEXT.contains("certificate"));
-        assert!(SERVER_ADDRESS_TEXT.contains("factory reset"));
-        assert!(SERVER_ADDRESS_TEXT.contains("delinked"));
-        assert!(
-            SERVER_ADDRESS_TEXT.lines().count() <= 4,
-            "let the modal wrap; hard breaks are what overflowed it"
-        );
-        assert!(
-            SERVER_ADDRESS_TEXT.chars().count() <= 420,
-            "too long for one modal, split it rather than clipping"
-        );
-    }
-
-    #[test]
-    fn account_menu_second_entry_is_the_server_address() {
-        let labels = account_menu_labels();
-        assert_eq!(labels[2], "Server address", "the Some(2) arm shows SERVER_ADDRESS_TEXT");
     }
 
     #[test]
@@ -3507,46 +3461,26 @@ mod tests {
 
     #[test]
     fn account_menu_labels_match_the_match_arms_order() {
-        let labels = account_menu_labels();
-        assert_eq!(
-            labels,
-            vec![
-                "Profile info",
-                "Link new account",
-                "Server address",
-                "Switch Account (Plausible Deniability)",
-                "Stranger danger",
-                "Wipe and quit",
-            ]
-        );
-    }
-
-    #[test]
-    fn account_menu_labels_has_exactly_six_entries() {
-        assert_eq!(account_menu_labels().len(), 6);
-    }
-
-    #[test]
-    fn switch_account_text_ends_in_todo() {
-        assert!(SWITCH_ACCOUNT_TEXT.contains("PDDB"));
-        assert!(SWITCH_ACCOUNT_TEXT.contains("plausible deniability"));
-        assert!(SWITCH_ACCOUNT_TEXT.ends_with("TODO."));
-    }
-
-    #[test]
-    fn stranger_danger_text_is_exact() {
-        assert_eq!(STRANGER_DANGER_TEXT, "This blocks all new account requests. TODO.");
+        assert_eq!(account_menu_labels(), ["Profile info", "Link new account", "Wipe and quit"]);
     }
 
     #[test]
     fn help_time_and_marks_explains_utc_and_checkmarks() {
         assert!(HELP_TIME_AND_MARKS.contains("UTC"));
         assert!(HELP_TIME_AND_MARKS.contains("17:20Z"));
-        assert!(HELP_TIME_AND_MARKS.contains("TODO"), "local timezone is still owed");
-        assert!(HELP_TIME_AND_MARKS.contains("Zulu"));
+        assert!(HELP_TIME_AND_MARKS.contains("Set timezone"));
         assert!(HELP_TIME_AND_MARKS.contains("One check"));
         assert!(HELP_TIME_AND_MARKS.contains("Two checks"));
         assert!(HELP_TIME_AND_MARKS.contains("not sent"));
+    }
+
+    #[test]
+    fn help_names_only_what_the_app_and_the_build_guide_do() {
+        let help = format!("{HELP_FIRST_STEPS}{HELP_TIME_AND_MARKS}{HELP_KEYS}");
+        for old in ["alpha", "TODO", "All times", "join"] {
+            assert!(!help.contains(old), "help still says {:?}", old);
+        }
+        assert!(HELP_KEYS.contains("save"));
     }
 
     #[test]

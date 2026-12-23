@@ -19,7 +19,6 @@ pub enum MenuOp {
     Noop,
     Threads,
     Link,
-    Help,
 }
 
 #[allow(dead_code)]
