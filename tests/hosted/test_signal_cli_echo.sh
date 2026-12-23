@@ -46,7 +46,7 @@ fi
 run_direction() {
     local sender="$1" receiver="$2" label="$3" log="$4"
     local marker="echo-${label}-$(date +%s%N)-$RANDOM"
-    local send_ms recv_ms latency_ms
+    local send_ms recv_ms latency_ms received
 
     echo "--- $label ---" >>"$log"
     echo "marker=$marker" >>"$log"
@@ -64,9 +64,9 @@ run_direction() {
         if [ "$((waited + chunk))" -gt "$ECHO_TIMEOUT" ]; then
             chunk=$((ECHO_TIMEOUT - waited))
         fi
-        if signal-cli -a "$receiver" receive --timeout "$chunk" \
-                >>"$log" 2>&1; then
-            if grep -qF "$marker" "$log"; then
+        if received="$(signal-cli -a "$receiver" receive --timeout "$chunk" 2>>"$log")"; then
+            printf '%s\n' "$received" >>"$log"
+            if grep -qF "$marker" <<<"$received"; then
                 recv_ms=$(date +%s%3N)
                 latency_ms=$((recv_ms - send_ms))
                 echo "  $label: PASS latency=${latency_ms}ms"
