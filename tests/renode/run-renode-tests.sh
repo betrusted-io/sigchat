@@ -112,8 +112,7 @@ ensure_image() {
     local apps_rs="$xous_core_dir/services/gam/src/apps.rs"
     if [ ! -f "$apps_rs" ] || ! grep -q '\bAPP_NAME_SIGCHAT\b' "$apps_rs"; then
         echo "error: $apps_rs missing or lacks APP_NAME_SIGCHAT." >&2
-        echo "  xous-core is likely on a branch whose apps/manifest.json doesn't" >&2
-        echo "  register sigchat. Use a branch that does." >&2
+        echo "  Write it as BUILDING.md shows, \"Create the app list\"." >&2
         exit 2
     fi
     echo "==> bundling xous.img (XIP) into $xous_core_dir (features: $features; image features: ${image_features:-none})"

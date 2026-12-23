@@ -2,7 +2,7 @@
 """Capability-parity check: Signal-Server DeviceCapability.java vs the
 libsignal-service-rs fork's LinkCapabilities / DeviceCapabilities.
 
-Spec: ignore/research-v0.4/fork-drift.md §5. Read-only; no build needed.
+Read-only; no build needed.
 
 Fetches (raw, over HTTPS):
   - signalapp/Signal-Server default branch:

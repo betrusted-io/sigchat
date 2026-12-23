@@ -29,7 +29,7 @@ refuse_if_held() {
 
 if [[ -z "${PI_HOST:-}" ]]; then
     echo "ERROR: PI_HOST not set." >&2
-    echo "  export PI_HOST=pi@10.0.0.42" >&2
+    echo "  export PI_HOST='pi@<pi-address>'" >&2
     exit 1
 fi
 if [[ ! "${EXPECT_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
