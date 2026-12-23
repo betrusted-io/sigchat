@@ -12,6 +12,12 @@ TEST_PEER_NUMBER="+15550100"
 # sigchat sends from here in the send test.
 TEST_SIGCHAT_NUMBER="+15550101"
 
+# Only for tests/precursor/device-test.sh: the Signal account that the
+# sigchat on your Precursor is linked to. signal-cli does not need it.
+# The account TEST_PEER_NUMBER writes to it and waits for an answer, so
+# the two must have exchanged messages before.
+TEST_DEVICE_NUMBER="+15550102"
+
 # Optional: override signal-cli's data dir (defaults to
 # ~/.local/share/signal-cli).
 # SIGNAL_CLI_ROOT="$HOME/.local/share/signal-cli"

@@ -1,0 +1,20 @@
+peer    after 30   morning. did the train leave on time?
+device  after 45   it did, for once. i even got a seat
+device  now        and coffee
+peer    after 40   lucky you. it is raining here again
+device  after 35   same here. i forgot my umbrella
+peer    after 45   i always leave mine at the office
+peer    now        or on the bus
+device  after 40   then we both get wet
+peer    after 30   shall we have soup for lunch?
+device  after 45   yes please. the one with lentils
+peer    after 40   good choice. i will bring bread
+device  after 35   the dark one from last week?
+peer    after 45   that one, if there is any left
+device  after 40   it was gone by noon last time
+peer    after 35   then i had better go early
+device  after 45   thanks. i will bring some cheese
+peer    after 40   perfect. see you by the door
+device  after 45   i may be a little late, wait for me
+peer    after 30   no hurry, take your time
+device  after 40   great. see you soon!
