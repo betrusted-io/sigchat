@@ -1,6 +1,13 @@
-use presage::libsignal_service::prelude::MasterKey;
+use base64::prelude::*;
+use presage::libsignal_service::prelude::{MasterKey, ProtobufMessage};
+use presage::libsignal_service::proto::{
+    ProvisionMessage, ProvisioningAddress, WebSocketMessage, WebSocketRequestMessage,
+    web_socket_message::Type,
+};
+use presage::libsignal_service::protocol::{IdentityKeyPair, PublicKey};
+use presage::libsignal_service::provisioning::ProvisioningCipher;
 use presage::libsignal_service::transport::{
-    BasicAuth, HeaderMap, HttpClient, HttpError, HttpRequest, HttpResponse, WebSocketChannels,
+    BasicAuth, HeaderMap, HttpClient, HttpError, HttpRequest, HttpResponse, WebSocketChannels, WsFrame,
 };
 use presage::store::{StateStore, Store};
 use presage_store_pddb::{Error, KvBackend, MockBackend};
@@ -101,4 +108,90 @@ fn no_link_starts_over_a_store_that_cannot_be_read() {
     assert!(matches!(events.recv_blocking().unwrap(), Event::LinkError(_)));
     assert!(connects.is_empty(), "the link went to the server");
     assert_eq!(backend.0.list_keys("signal.state").unwrap(), ["registration"]);
+}
+
+struct RefusesTheLink {
+    scanned: Receiver<String>,
+}
+
+#[async_trait::async_trait(?Send)]
+impl HttpClient for RefusesTheLink {
+    async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, HttpError> {
+        Err(HttpError::Network("five devices already".into()))
+    }
+
+    async fn connect_websocket(
+        &self,
+        _: url::Url,
+        _: HeaderMap,
+        _: Option<BasicAuth>,
+    ) -> Result<WebSocketChannels, HttpError> {
+        let (outgoing, from_client) = async_channel::unbounded();
+        let (to_client, incoming) = async_channel::unbounded();
+        let scanned = self.scanned.clone();
+        let phone = move || {
+            let put = |path: &str, body| {
+                let request = WebSocketRequestMessage {
+                    verb: Some("PUT".into()),
+                    path: Some(path.into()),
+                    id: Some(1),
+                    body: Some(body),
+                    ..Default::default()
+                };
+                let message = WebSocketMessage {
+                    r#type: Some(Type::Request.into()),
+                    request: Some(request),
+                    ..Default::default()
+                };
+                to_client.send_blocking(Ok(WsFrame::Binary(message.encode_to_vec()))).unwrap();
+            };
+            put("/v1/address", ProvisioningAddress { address: Some("test".into()) }.encode_to_vec());
+            let Ok(url) = scanned.recv_blocking() else { return };
+            put("/v1/message", account_for(&url));
+            while from_client.recv_blocking().is_ok() {}
+        };
+        thread::spawn(phone);
+        Ok(WebSocketChannels { outgoing, incoming })
+    }
+}
+
+fn account_for(url: &str) -> Vec<u8> {
+    let mut rng = rand::rng();
+    let url = url::Url::parse(url).unwrap();
+    let key = url.query_pairs().find(|(name, _)| name == "pub_key").unwrap().1.into_owned();
+    let key = BASE64_STANDARD_NO_PAD.decode(key.trim_end_matches('=')).unwrap();
+    let (aci, pni) = (IdentityKeyPair::generate(&mut rng), IdentityKeyPair::generate(&mut rng));
+    let message = ProvisionMessage {
+        aci_identity_key_public: Some(aci.public_key().serialize().to_vec()),
+        aci_identity_key_private: Some(aci.private_key().serialize().to_vec()),
+        pni_identity_key_public: Some(pni.public_key().serialize().to_vec()),
+        pni_identity_key_private: Some(pni.private_key().serialize().to_vec()),
+        number: Some("+15555550100".into()),
+        provisioning_code: Some("code".into()),
+        profile_key: Some(vec![1; 32]),
+        ..Default::default()
+    };
+    let cipher = ProvisioningCipher::from_public(PublicKey::deserialize(&key).unwrap());
+    cipher.encrypt(&mut rng, message).unwrap().encode_to_vec()
+}
+
+#[test]
+fn a_link_that_failed_after_the_scan_can_be_tried_again() {
+    let store = PddbStore::with_mock_backend();
+    let (scan, scanned) = async_channel::unbounded();
+    let (cmd_tx, events, _worker) = start(store.clone(), RefusesTheLink { scanned });
+    for _ in 0..2 {
+        cmd_tx.send_blocking(Cmd::LinkDevice { device_name: "test".into() }).unwrap();
+        match events.recv_blocking().unwrap() {
+            Event::LinkUrl(url) => scan.send_blocking(url).unwrap(),
+            other => panic!("unexpected event: {other:?}"),
+        }
+        match events.recv_blocking().unwrap() {
+            Event::LinkError(e) => assert!(e.contains("five devices already"), "{e}"),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    cmd_tx.send_blocking(Cmd::Hello).unwrap();
+    assert!(matches!(events.recv_blocking().unwrap(), Event::Pong));
+    assert!(!store.has_account_state().unwrap());
 }

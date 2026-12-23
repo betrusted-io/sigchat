@@ -223,6 +223,10 @@ fn worker_main(
                             ));
                         }
                         Err(()) => {
+                            use presage::store::Store;
+                            if let Err(e) = store.clone().clear().await {
+                                log::warn!("worker/link: cleanup after a failed link: {}", e);
+                            }
                         }
                     }
                 }

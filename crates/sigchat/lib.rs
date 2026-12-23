@@ -5,7 +5,6 @@ use chat::Chat;
 use locales::t;
 use modals::Modals;
 
-pub const SIGCHAT_ACCOUNT: &str = "sigchat.account";
 pub const SIGCHAT_DIALOGUE: &str = "sigchat.dialogue";
 
 pub fn no_first_yes_no_labels() -> [&'static str; 2] {
@@ -167,30 +166,6 @@ impl<'a> SigChat<'a> {
         self.modals
             .show_notification(t!("sigchat.account.link.fail", locales::LANG), None)
             .expect("notification failed");
-        if self.yes_no_modal(t!("sigchat.account.delete.confirm", locales::LANG)) {
-            pddb::Pddb::new()
-                .delete_dict(SIGCHAT_ACCOUNT, None)
-                .unwrap_or_else(|e| log::warn!("failed to delete unregistered account from pddb: {e}"));
-        }
-    }
-
-    fn yes_no_modal(&self, query: &str) -> bool {
-        self.modals
-            .add_list(vec![t!("sigchat.yes", locales::LANG), t!("sigchat.no", locales::LANG)])
-            .expect("couldn't build confirmation dialog");
-        match self.modals.get_radiobutton(query) {
-            Ok(response) => {
-                if &response == t!("sigchat.yes", locales::LANG) {
-                    true
-                } else {
-                    false
-                }
-            }
-            _ => {
-                log::error!("get yes/no failed");
-                false
-            }
-        }
     }
 }
 

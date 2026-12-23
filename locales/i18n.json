@@ -6,13 +6,6 @@
         "ja": "Signal Account setup aborted *EN*",
         "zh": "Signal Account setup aborted *EN*"
     },
-    "sigchat.account.delete.confirm": {
-        "en": "Delete Signal Account details from this device?",
-        "en-tts": "Delete Signal Account details from this device?",
-        "fr": "Delete Signal Account details from this device? *EN*",
-        "ja": "Delete Signal Account details from this device? *EN*",
-        "zh": "Delete Signal Account details from this device? *EN*"
-    },
     "sigchat.account.failed": {
         "en": "Failed to setup Signal Account",
         "en-tts": "Failed to setup Signal Account",
