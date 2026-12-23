@@ -84,4 +84,4 @@ echo "    size:    $SIZE"
 echo "    sha256:  $SHA"
 echo
 echo "Next: EXPECT_SHA256=$SHA bash tests/precursor/flash-via-pi.sh"
-echo "      (or flash-direct.sh)"
+echo "      (or the same with flash-direct.sh)"
