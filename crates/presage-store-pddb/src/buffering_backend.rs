@@ -65,25 +65,11 @@ impl BufferingBackend {
         let _perf_puts = puts.len();
         let _perf_deletes = deletes.len();
         let mut first_err: Option<Error> = None;
-        let mut put_batch_fell_back = false;
 
-        if !puts.is_empty() {
-            let put_views: Vec<(&str, &str, &[u8])> =
-                puts.iter().map(|(d, k, v)| (d.as_str(), k.as_str(), v.as_slice())).collect();
-            if let Err(batch_err) = self.inner.put_batch(&put_views) {
-                put_batch_fell_back = true;
-                tracing::warn!(
-                    "perf/store: BufferingBackend::commit put_batch failed ({}), \
-                     falling back to per-entry inner.put for {} entries",
-                    batch_err,
-                    puts.len()
-                );
-                for (dict, key, value) in &puts {
-                    if let Err(e) = self.inner.put(dict, key, value) {
-                        if first_err.is_none() {
-                            first_err = Some(e);
-                        }
-                    }
+        for (dict, key, value) in &puts {
+            if let Err(e) = self.inner.put(dict, key, value) {
+                if first_err.is_none() {
+                    first_err = Some(e);
                 }
             }
         }
@@ -98,11 +84,10 @@ impl BufferingBackend {
 
         self.batching.store(false, Ordering::Release);
         tracing::info!(
-            "perf/store: BufferingBackend::commit n_entries={} (puts={}, deletes={}) put_batch_fell_back={} ms={}",
+            "perf/store: BufferingBackend::commit n_entries={} (puts={}, deletes={}) ms={}",
             total_count,
             _perf_puts,
             _perf_deletes,
-            put_batch_fell_back,
             _perf_start.elapsed().as_millis()
         );
         match first_err {
@@ -329,111 +314,5 @@ mod tests {
         let n = guard.commit().unwrap();
         assert_eq!(n, 1);
         assert_eq!(b.get("d", "k").unwrap().as_deref(), Some(b"v3".as_slice()));
-    }
-
-    #[derive(Debug)]
-    struct CountingBackend {
-        inner: Arc<MockBackend>,
-        puts: std::sync::atomic::AtomicUsize,
-        batches: std::sync::atomic::AtomicUsize,
-        batch_total_entries: std::sync::atomic::AtomicUsize,
-        fail_batch: std::sync::atomic::AtomicBool,
-    }
-
-    impl CountingBackend {
-        fn new() -> Arc<Self> {
-            Arc::new(Self {
-                inner: Arc::new(MockBackend::new()),
-                puts: Default::default(),
-                batches: Default::default(),
-                batch_total_entries: Default::default(),
-                fail_batch: Default::default(),
-            })
-        }
-
-        fn puts(&self) -> usize { self.puts.load(std::sync::atomic::Ordering::Acquire) }
-
-        fn batches(&self) -> usize { self.batches.load(std::sync::atomic::Ordering::Acquire) }
-
-        fn batch_total(&self) -> usize { self.batch_total_entries.load(std::sync::atomic::Ordering::Acquire) }
-
-        fn set_fail_batch(&self, fail: bool) {
-            self.fail_batch.store(fail, std::sync::atomic::Ordering::Release);
-        }
-    }
-
-    impl KvBackend for CountingBackend {
-        fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, Error> { self.inner.get(dict, key) }
-
-        fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> {
-            self.puts.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            self.inner.put(dict, key, value)
-        }
-
-        fn put_batch(&self, entries: &[(&str, &str, &[u8])]) -> Result<(), Error> {
-            self.batches.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            self.batch_total_entries.fetch_add(entries.len(), std::sync::atomic::Ordering::AcqRel);
-            if self.fail_batch.load(std::sync::atomic::Ordering::Acquire) {
-                return Err(Error::backend("simulated batch-size overflow"));
-            }
-            for (d, k, v) in entries {
-                self.inner.put(d, k, v)?;
-            }
-            Ok(())
-        }
-
-        fn delete(&self, dict: &str, key: &str) -> Result<(), Error> { self.inner.delete(dict, key) }
-
-        fn delete_dict(&self, dict: &str) -> Result<(), Error> { self.inner.delete_dict(dict) }
-
-        fn list_keys(&self, dict: &str) -> Result<Vec<String>, Error> { self.inner.list_keys(dict) }
-    }
-
-    #[test]
-    fn commit_uses_put_batch_not_per_put_loop() {
-        let counting = CountingBackend::new();
-        let bb = BufferingBackend::new(counting.clone());
-
-        let guard = bb.begin_batch().unwrap();
-        bb.put("d", "k1", b"v1").unwrap();
-        bb.put("d", "k2", b"v2").unwrap();
-        bb.put("d", "k3", b"v3").unwrap();
-        let n = guard.commit().unwrap();
-        assert_eq!(n, 3);
-
-        assert_eq!(counting.batches(), 1);
-        assert_eq!(counting.batch_total(), 3);
-        assert_eq!(counting.puts(), 0);
-    }
-
-    #[test]
-    fn unbatched_put_uses_put_not_put_batch() {
-        let counting = CountingBackend::new();
-        let bb = BufferingBackend::new(counting.clone());
-
-        bb.put("d", "k", b"v").unwrap();
-
-        assert_eq!(counting.batches(), 0);
-        assert_eq!(counting.puts(), 1);
-    }
-
-    #[test]
-    fn commit_falls_back_to_per_put_when_put_batch_fails() {
-        let counting = CountingBackend::new();
-        counting.set_fail_batch(true);
-        let bb = BufferingBackend::new(counting.clone());
-
-        let guard = bb.begin_batch().unwrap();
-        bb.put("d", "k1", b"v1").unwrap();
-        bb.put("d", "k2", b"v2").unwrap();
-        bb.put("d", "k3", b"v3").unwrap();
-        let n = guard.commit().expect("commit must succeed via fallback");
-        assert_eq!(n, 3, "commit returns total entry count even on fallback");
-
-        assert_eq!(counting.batches(), 1);
-        assert_eq!(counting.puts(), 3);
-        assert_eq!(counting.inner.get("d", "k1").unwrap().as_deref(), Some(b"v1".as_slice()));
-        assert_eq!(counting.inner.get("d", "k2").unwrap().as_deref(), Some(b"v2".as_slice()));
-        assert_eq!(counting.inner.get("d", "k3").unwrap().as_deref(), Some(b"v3".as_slice()));
     }
 }

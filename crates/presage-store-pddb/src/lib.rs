@@ -34,13 +34,6 @@ pub trait KvBackend: Send + Sync + fmt::Debug {
 
     fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error>;
 
-    fn put_batch(&self, entries: &[(&str, &str, &[u8])]) -> Result<(), Error> {
-        for (dict, key, value) in entries {
-            self.put(dict, key, value)?;
-        }
-        Ok(())
-    }
-
     fn delete(&self, dict: &str, key: &str) -> Result<(), Error>;
 
     fn delete_dict(&self, dict: &str) -> Result<(), Error>;
@@ -62,26 +55,17 @@ pub struct PddbStore {
 }
 
 impl PddbStore {
-    pub fn new(backend: Arc<dyn KvBackend>) -> Self { Self::with_options(backend, OnNewIdentity::Trust) }
-
-    pub fn with_options(backend: Arc<dyn KvBackend>, trust_new_identities: OnNewIdentity) -> Self {
+    pub fn new(backend: Arc<dyn KvBackend>) -> Self {
         Self {
             backend,
             buffering: None,
             session_cache: Arc::new(Mutex::new(HashMap::new())),
             session_dirty: Arc::new(Mutex::new(HashSet::new())),
-            trust_new_identities,
+            trust_new_identities: OnNewIdentity::Trust,
         }
     }
 
     pub fn new_buffering(inner: Arc<dyn KvBackend>) -> Self {
-        Self::new_buffering_with_options(inner, OnNewIdentity::Trust)
-    }
-
-    pub fn new_buffering_with_options(
-        inner: Arc<dyn KvBackend>,
-        trust_new_identities: OnNewIdentity,
-    ) -> Self {
         let buffering = Arc::new(BufferingBackend::new(inner));
         let backend: Arc<dyn KvBackend> = buffering.clone();
         Self {
@@ -89,17 +73,11 @@ impl PddbStore {
             buffering: Some(buffering),
             session_cache: Arc::new(Mutex::new(HashMap::new())),
             session_dirty: Arc::new(Mutex::new(HashSet::new())),
-            trust_new_identities,
+            trust_new_identities: OnNewIdentity::Trust,
         }
     }
 
     pub fn with_mock_backend() -> Self { Self::new(Arc::new(MockBackend::new())) }
-
-    #[cfg(feature = "pddb-backend")]
-    pub fn with_pddb_backend() -> Result<Self, Error> {
-        let backend = backend_pddb::PddbBackend::connect()?;
-        Ok(Self::new_buffering(Arc::new(backend)))
-    }
 
     pub fn begin_send_batch(&self) -> Result<Option<BatchGuard<'_>>, Error> {
         match self.buffering.as_deref() {

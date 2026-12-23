@@ -89,25 +89,6 @@ impl KvBackend for PddbBackend {
         Ok(())
     }
 
-    fn put_batch(&self, entries: &[(&str, &str, &[u8])]) -> Result<(), Error> {
-        if entries.is_empty() {
-            return Ok(());
-        }
-        let _perf_start = std::time::Instant::now();
-        let _perf_n = entries.len();
-        let _perf_total: usize = entries.iter().map(|(d, k, v)| d.len() + k.len() + v.len()).sum();
-        let guard = self.lock()?;
-        let result = guard.write_batch(entries).map_err(|e| map_ipc_err(e, "write_batch"));
-        tracing::info!(
-            "perf/store: PddbBackend::put_batch n_entries={} total_bytes={} ok={} ms={}",
-            _perf_n,
-            _perf_total,
-            result.is_ok(),
-            _perf_start.elapsed().as_millis()
-        );
-        result
-    }
-
     fn delete(&self, dict: &str, key: &str) -> Result<(), Error> {
         let _perf_start = std::time::Instant::now();
         let guard = self.lock()?;

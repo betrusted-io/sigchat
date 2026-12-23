@@ -1,11 +1,8 @@
-use bitfield::bitfield;
-use num_derive::{FromPrimitive, ToPrimitive};
+use num_derive::ToPrimitive;
 
 pub const SERVER_NAME_PDDB: &str = "_Plausibly Deniable Database_";
 
 pub const SERVER_NAME_PDDB_POLLER: &str = "_PDDB Mount Poller_";
-
-pub const BASIS_NAME_LEN: usize = 64;
 
 pub const DICT_NAME_LEN: usize = 127 - 4 - 4 - 4 - 4;
 
@@ -13,28 +10,18 @@ pub const KEY_NAME_LEN: usize = 127 - 8 - 8 - 8 - 4 - 4;
 
 pub type ApiToken = [u32; 3];
 
-#[derive(Debug, Clone, Copy, FromPrimitive, ToPrimitive)]
+#[derive(Debug, Clone, Copy, ToPrimitive)]
 #[repr(u32)]
 pub enum Opcode {
-    IsMounted = 0,
     TryMount = 1,
     DeleteKey = 8,
     DeleteDict = 9,
-    KeyAttributes = 10,
     KeyCountInDict = 11,
     KeyRequest = 15,
     ReadKey = 16,
     WriteKey = 17,
-    WriteKeyFlush = 18,
     KeyDrop = 20,
     ListKeyV2 = 45,
-    WriteKeyBatch = 57,
-}
-
-#[derive(Debug, Clone, Copy)]
-#[repr(u32)]
-pub enum PollOp {
-    Poll = 0,
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Debug, Clone)]
@@ -63,14 +50,6 @@ pub enum PddbRetcode {
     UnexpectedEof = 4,
     InternalError = 5,
     DiskFull = 6,
-}
-
-bitfield! {
-    #[derive(Copy, Clone, PartialEq, Eq)]
-    pub struct KeyFlags(u32);
-    impl Debug;
-    pub valid, set_valid: 0;
-    pub unresolved, set_unresolved: 1;
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -109,16 +88,6 @@ pub struct PddbKeyList {
     pub data: [u8; MAX_PDDBKLISTLEN],
     pub retcode: PddbRetcode,
     pub end: bool,
-}
-
-pub const MAX_PDDB_WRITE_BATCH_LEN: usize = 3800;
-
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-pub struct PddbWriteBatch {
-    pub basis_specified: bool,
-    pub basis: String,
-    pub data: [u8; MAX_PDDB_WRITE_BATCH_LEN],
-    pub retcode: PddbRetcode,
 }
 
 pub const PDDB_BUF_DATA_LEN: usize = 4072;

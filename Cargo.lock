@@ -4952,8 +4952,6 @@ dependencies = [
 name = "xous-pddb-ipc"
 version = "0.4.0"
 dependencies = [
- "bitfield",
- "log",
  "num-derive 0.4.2",
  "num-traits",
  "rkyv 0.8.17",

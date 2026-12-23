@@ -14,5 +14,3 @@ xous-names = { package = "xous-api-names", version = "0.9.71" }
 rkyv = { version = "0.8.8", default-features = false, features = ["std", "alloc"] }
 num-derive = { version = "0.4.2", default-features = false }
 num-traits = { version = "0.2.14", default-features = false }
-bitfield = "0.13.2"
-log = "0.4"

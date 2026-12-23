@@ -202,10 +202,5 @@ mod tests {
             bincode_bytes.len(),
             json_bytes.len()
         );
-        assert!(
-            bincode_bytes.len() < 2048,
-            "5-device bundle ({} bytes) should fit well under a batch IPC",
-            bincode_bytes.len()
-        );
     }
 }

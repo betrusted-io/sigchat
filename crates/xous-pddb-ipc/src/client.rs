@@ -5,9 +5,9 @@ use xous::{CID, Message, send_message};
 use xous_ipc::Buffer;
 
 use crate::api::{
-    ApiToken, DICT_NAME_LEN, Error, ErrorKind, KEY_NAME_LEN, MAX_PDDB_WRITE_BATCH_LEN, MAX_PDDBKLISTLEN,
-    Opcode, PDDB_BUF_DATA_LEN, PddbBuf, PddbDictRequest, PddbKeyList, PddbKeyRequest, PddbRequestCode,
-    PddbRetcode, PddbWriteBatch, SERVER_NAME_PDDB, SERVER_NAME_PDDB_POLLER,
+    ApiToken, DICT_NAME_LEN, Error, ErrorKind, KEY_NAME_LEN, MAX_PDDBKLISTLEN, Opcode, PDDB_BUF_DATA_LEN,
+    PddbBuf, PddbDictRequest, PddbKeyList, PddbKeyRequest, PddbRequestCode, PddbRetcode, SERVER_NAME_PDDB,
+    SERVER_NAME_PDDB_POLLER,
 };
 
 #[derive(Debug)]
@@ -234,79 +234,6 @@ impl PddbClient {
         Ok(keys)
     }
 
-    pub fn write_batch(&self, entries: &[(&str, &str, &[u8])]) -> Result<(), Error> {
-        if entries.is_empty() {
-            return Ok(());
-        }
-        let mut request = PddbWriteBatch {
-            basis_specified: false,
-            basis: String::new(),
-            data: [0u8; MAX_PDDB_WRITE_BATCH_LEN],
-            retcode: PddbRetcode::Uninit,
-        };
-        let mut index = 0usize;
-        for (dict, key, value) in entries {
-            if dict.is_empty() {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
-                    "empty dict name (collides with terminator)",
-                ));
-            }
-            if dict.len() > DICT_NAME_LEN - 1 {
-                return Err(Error::new(ErrorKind::InvalidInput, "dict name too long"));
-            }
-            if key.len() > KEY_NAME_LEN - 1 {
-                return Err(Error::new(ErrorKind::InvalidInput, "key name too long"));
-            }
-            if value.len() > u16::MAX as usize {
-                return Err(Error::new(ErrorKind::InvalidInput, "value too large for one entry"));
-            }
-            let needed = 1 + dict.len() + 1 + key.len() + 2 + value.len();
-            if index + needed + 1 > MAX_PDDB_WRITE_BATCH_LEN {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
-                    "batch exceeds MAX_PDDB_WRITE_BATCH_LEN; split",
-                ));
-            }
-            request.data[index] = dict.len() as u8;
-            index += 1;
-            request.data[index..index + dict.len()].copy_from_slice(dict.as_bytes());
-            index += dict.len();
-            request.data[index] = key.len() as u8;
-            index += 1;
-            request.data[index..index + key.len()].copy_from_slice(key.as_bytes());
-            index += key.len();
-            let vlen = (value.len() as u16).to_le_bytes();
-            request.data[index] = vlen[0];
-            request.data[index + 1] = vlen[1];
-            index += 2;
-            request.data[index..index + value.len()].copy_from_slice(value);
-            index += value.len();
-        }
-        if index < MAX_PDDB_WRITE_BATCH_LEN {
-            request.data[index] = 0;
-        }
-
-        let mut buf = Buffer::into_buf(request)
-            .map_err(|_| Error::new(ErrorKind::Ipc, "Buffer::into_buf WriteKeyBatch"))?;
-        buf.lend_mut(self.main_conn, Opcode::WriteKeyBatch.to_u32().unwrap())
-            .map_err(|_| Error::new(ErrorKind::Ipc, "lend_mut WriteKeyBatch"))?;
-        let response = buf
-            .to_original::<PddbWriteBatch, _>()
-            .map_err(|_| Error::new(ErrorKind::Ipc, "to_original WriteKeyBatch"))?;
-        match response.retcode {
-            PddbRetcode::Ok => Ok(()),
-            PddbRetcode::BasisLost => Err(Error::new(ErrorKind::NotFound, "basis lost")),
-            PddbRetcode::AccessDenied => Err(Error::new(ErrorKind::AccessDenied, "access denied")),
-            PddbRetcode::DiskFull => Err(Error::new(ErrorKind::NoFreeSpace, "disk full")),
-            PddbRetcode::UnexpectedEof => Err(Error::new(ErrorKind::Internal, "unexpected EOF")),
-            PddbRetcode::InternalError => Err(Error::new(ErrorKind::Internal, "internal error")),
-            PddbRetcode::Uninit => {
-                Err(Error::new(ErrorKind::Internal, "server returned without setting retcode"))
-            }
-        }
-    }
-
     fn dict_request_send(&self, request: PddbDictRequest, op: Opcode) -> Result<PddbDictRequest, Error> {
         let mut buf =
             Buffer::into_buf(request).map_err(|_| Error::new(ErrorKind::Ipc, "Buffer::into_buf"))?;
@@ -348,44 +275,6 @@ pub struct KeyHandle<'a> {
     token: ApiToken,
     pos: u64,
     buf: Buffer<'a>,
-}
-
-impl<'a> KeyHandle<'a> {
-    pub fn flush_writes(&mut self) -> Result<(), Error> {
-        let token = self.token;
-        let resp = send_message(
-            self.conn,
-            Message::new_blocking_scalar(
-                Opcode::WriteKeyFlush.to_usize().unwrap(),
-                token[0] as usize,
-                token[1] as usize,
-                token[2] as usize,
-                0,
-            ),
-        )
-        .map_err(|e| Error::new(ErrorKind::Ipc, format!("WriteKeyFlush: {:?}", e)))?;
-        let xous::Result::Scalar1(rcode) = resp else {
-            return Err(Error::new(ErrorKind::Ipc, format!("WriteKeyFlush: unexpected {:?}", resp)));
-        };
-        match rcode {
-            r if r == PddbRetcode::Ok as usize => Ok(()),
-            r if r == PddbRetcode::BasisLost as usize => {
-                Err(Error::new(ErrorKind::Internal, "WriteKeyFlush: BasisLost"))
-            }
-            r if r == PddbRetcode::DiskFull as usize => {
-                Err(Error::new(ErrorKind::NoFreeSpace, "WriteKeyFlush: DiskFull"))
-            }
-            r if r == PddbRetcode::AccessDenied as usize => {
-                Err(Error::new(ErrorKind::AccessDenied, "WriteKeyFlush: AccessDenied"))
-            }
-            r if r == PddbRetcode::InternalError as usize => {
-                Err(Error::new(ErrorKind::Internal, "WriteKeyFlush: InternalError"))
-            }
-            other => {
-                Err(Error::new(ErrorKind::Internal, format!("WriteKeyFlush: unknown retcode={}", other)))
-            }
-        }
-    }
 }
 
 impl<'a> Read for KeyHandle<'a> {
@@ -463,9 +352,7 @@ impl<'a> Write for KeyHandle<'a> {
         }
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.flush_writes().map_err(|e| io::Error::other(format!("WriteKeyFlush: {}", e)))
-    }
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
 }
 
 impl<'a> Drop for KeyHandle<'a> {
