@@ -129,7 +129,15 @@ fn worker_main(
                 }
                 Ok(Cmd::LinkDevice { device_name }) => {
                     log::info!("worker: Cmd::LinkDevice received");
-                    if store.has_account_state() {
+                    let has_state = match store.has_account_state() {
+                        Ok(has_state) => has_state,
+                        Err(e) => {
+                            log::warn!("worker: link refused, the store cannot be read: {}", e);
+                            let _ = event_tx.send(Event::LinkError(e.to_string())).await;
+                            continue;
+                        }
+                    };
+                    if has_state {
                         log::warn!("worker: link refused — store holds prior account state; wipe first");
                         if event_tx.send(Event::StaleStoreDetected).await.is_err() {
                             tracing::warn!(

@@ -3,6 +3,7 @@ use presage::libsignal_service::transport::{
     BasicAuth, HeaderMap, HttpClient, HttpError, HttpRequest, HttpResponse, WebSocketChannels,
 };
 use presage::store::{StateStore, Store};
+use presage_store_pddb::{Error, KvBackend, MockBackend};
 
 use super::*;
 
@@ -54,7 +55,7 @@ fn nothing_is_written_after_a_logout() {
 
     drop(connects);
     thread::sleep(Duration::from_millis(600));
-    assert!(!store.has_account_state(), "a write came after the wipe");
+    assert!(!store.has_account_state().unwrap(), "a write came after the wipe");
 }
 
 #[test]
@@ -70,5 +71,34 @@ fn a_logout_during_a_link_is_answered() {
     assert!(matches!(event, Event::LoggedOut), "unexpected event: {event:?}");
     drop(connects);
     thread::sleep(Duration::from_millis(600));
-    assert!(!store.has_account_state(), "a write came after the wipe");
+    assert!(!store.has_account_state().unwrap(), "a write came after the wipe");
+}
+
+#[derive(Debug, Default)]
+struct Unreadable(MockBackend);
+
+impl KvBackend for Unreadable {
+    fn get(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, Error> { Err(Error::Backend("broken".into())) }
+
+    fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> { self.0.put(dict, key, value) }
+
+    fn delete(&self, dict: &str, key: &str) -> Result<(), Error> { self.0.delete(dict, key) }
+
+    fn delete_dict(&self, dict: &str) -> Result<(), Error> { self.0.delete_dict(dict) }
+
+    fn list_keys(&self, _: &str) -> Result<Vec<String>, Error> { Err(Error::Backend("broken".into())) }
+}
+
+#[test]
+fn no_link_starts_over_a_store_that_cannot_be_read() {
+    let backend = Arc::new(Unreadable::default());
+    backend.put("signal.state", "registration", b"account").unwrap();
+    let store = PddbStore::new(backend.clone());
+    let (connecting, connects) = async_channel::unbounded();
+    let (cmd_tx, events, _worker) = start(store.clone(), LateWriter { store, connecting });
+
+    cmd_tx.send_blocking(Cmd::LinkDevice { device_name: "test".into() }).unwrap();
+    assert!(matches!(events.recv_blocking().unwrap(), Event::LinkError(_)));
+    assert!(connects.is_empty(), "the link went to the server");
+    assert_eq!(backend.0.list_keys("signal.state").unwrap(), ["registration"]);
 }

@@ -110,7 +110,7 @@ impl PddbStore {
         self.buffering.as_deref().map(|b| b.is_batching()).unwrap_or(false)
     }
 
-    pub fn has_account_state(&self) -> bool {
+    pub fn has_account_state(&self) -> Result<bool, Error> {
         let mut dicts = vec![state::DICT.to_string()];
         for identity in [IdentityType::Aci, IdentityType::Pni] {
             dicts.push(protocol::dict_session(identity));
@@ -122,15 +122,11 @@ impl PddbStore {
             dicts.push(protocol::dict_sender_key(identity));
         }
         for dict in dicts {
-            match self.backend.list_keys(&dict) {
-                Ok(keys) if !keys.is_empty() => return true,
-                Ok(_) => {}
-                Err(e) => {
-                    tracing::warn!("has_account_state: list_keys({}) failed ({}); treating as empty", dict, e)
-                }
+            if !self.backend.list_keys(&dict)?.is_empty() {
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
     pub fn session_cache_len(&self) -> usize { self.session_cache.lock().map(|c| c.len()).unwrap_or(0) }
@@ -340,7 +336,7 @@ mod tests {
     #[test]
     fn empty_store_has_no_account_state() {
         let store = PddbStore::with_mock_backend();
-        assert!(!store.has_account_state());
+        assert!(!store.has_account_state().unwrap());
     }
 
     #[test]
@@ -348,10 +344,10 @@ mod tests {
         let mut store = PddbStore::with_mock_backend();
         block_on(async {
             store.save_registration_data(&fixture_registration()).await.unwrap();
-            assert!(store.has_account_state());
+            assert!(store.has_account_state().unwrap());
 
             store.clear().await.unwrap();
-            assert!(!store.has_account_state());
+            assert!(!store.has_account_state().unwrap());
         });
     }
 
@@ -359,7 +355,7 @@ mod tests {
     fn protocol_keys_count_as_account_state() {
         let store = PddbStore::with_mock_backend();
         store.backend.put(&protocol::dict_kyber_prekey(IdentityType::Aci), "17", &[0u8; 4]).unwrap();
-        assert!(store.has_account_state());
+        assert!(store.has_account_state().unwrap());
     }
 
     #[test]
