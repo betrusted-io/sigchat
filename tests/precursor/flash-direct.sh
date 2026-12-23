@@ -40,7 +40,8 @@ fi
 echo "==> Checking Precursor visibility on this host"
 if ! lsusb | grep -q "1209:5bf0"; then
     echo "ERROR: Precursor not seen as 1209:5bf0." >&2
-    echo "  - Check device is in loader window (hold power for 5s during boot)" >&2
+    echo "  - Check the device is on. If lsusb shows 1209:3613, run 'pddb sync' and" >&2
+    echo "    then 'usb debug' in Shellchat" >&2
     echo "  - Check USB cable is data-capable" >&2
     exit 1
 fi
@@ -49,7 +50,7 @@ echo "    OK — 1209:5bf0 present"
 echo "==> Flashing kernel-only (-k --bounce)"
 echo "    image: $XOUS_IMG"
 echo "    log:   $FLASH_LOG"
-echo "    expect ~25 min; do not unplug the Precursor"
+echo "    expect about 18 minutes; do not unplug the Precursor"
 echo
 
 RC=0

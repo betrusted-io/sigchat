@@ -57,7 +57,8 @@ fi
 echo "==> Checking Precursor visibility on $PI_HOST"
 if ! ssh "$PI_HOST" 'lsusb | grep -q "1209:5bf0"'; then
     echo "ERROR: Precursor not seen as 1209:5bf0 on the Pi." >&2
-    echo "  - Check the device is in the loader window" >&2
+    echo "  - Check the device is on. If lsusb shows 1209:3613, run 'pddb sync' and" >&2
+    echo "    then 'usb debug' in Shellchat" >&2
     echo "  - Check USB cable is data-capable, not power-only" >&2
     echo "  - Check it's plugged into the Pi, not the laptop" >&2
     exit 1
@@ -94,7 +95,7 @@ refuse_if_held
 echo "==> Launching detached kernel-only flash (-k --bounce)"
 echo "    session:   $SESSION"
 echo "    log on Pi: $FLASH_LOG"
-echo "    expect ~25 min; do not unplug the Precursor"
+echo "    expect about 18 minutes; do not unplug the Precursor"
 echo
 CHECK="echo $EXPECT_SHA256 \\*xous.img | sha256sum -c > $FLASH_LOG 2>&1"
 FLASH="nohup python3 usb_update.py -k xous.img --bounce > $FLASH_LOG 2>&1; echo FLASH_RC=\$? >> $FLASH_LOG"
