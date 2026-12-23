@@ -1207,7 +1207,7 @@ fn finish_wipe_and_quit(app: &mut AppStub, sigchat: &SigChat) {
     match wipe {
         Wipe::Complete => {
             sigchat.notify(WIPE_COMPLETE_TEXT);
-            sigchat.quit();
+            sigchat.quit("Signal data wiped, restart the device");
         }
         Wipe::StorageLocked => sigchat.notify(WIPE_LOCKED_TEXT),
         Wipe::Left(left) => sigchat.notify(&wipe_left_text(left)),

@@ -90,13 +90,12 @@ impl<'a> SigChat<'a> {
         }
     }
 
-    pub fn quit(&self) {
-        let cid = self.chat.cid();
-        if let Err(e) =
-            xous::send_message(cid, xous::Message::new_scalar(chat::ChatOp::Quit as usize, 0, 0, 0, 0))
-        {
-            log::warn!("SigChat::quit send failed: {:?}", e);
-        }
+    pub fn quit(&self, last_status: &str) -> ! {
+        self.set_status_text(last_status);
+        self.redraw();
+        // The answer comes only after the chat server has drawn the lines above.
+        let _ = self.chat.post_find("", 0);
+        std::process::exit(0)
     }
 
     pub fn radio(&self, title: &str, items: &[String]) -> Option<usize> {
