@@ -30,6 +30,8 @@ cd "$(dirname "$0")/../.." || exit 2
 fmt_toolchain=${SIGCHAT_FMT_TOOLCHAIN:-nightly-2026-09-07}
 log=${SIGCHAT_CI_LOG:-target/ci}
 mkdir -p "$log" || exit 2
+offline=
+[ "${SIGCHAT_DENY_OFFLINE:-0}" = 0 ] || offline=--offline
 fail=0
 
 step() {
@@ -78,7 +80,7 @@ for tier in "$@"; do
         ;;
     deny)
         if cargo deny --version > /dev/null 2>&1; then
-            step deny cargo deny ${SIGCHAT_DENY_OFFLINE:+--offline} check advisories bans sources
+            step deny cargo deny $offline check advisories bans sources
         else
             echo "SKIP deny: cargo-deny not installed"
         fi
