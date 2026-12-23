@@ -237,7 +237,7 @@ fn worker_main(
                     log::info!("worker: Cmd::GetAccountInfo received");
                     let outcome = if let Some(info) = cached_account_info.as_ref() {
                         log::info!("worker: GetAccountInfo — serving from cache");
-                        Ok(info.clone())
+                        Ok(Some(info.clone()))
                     } else {
                         log::info!("worker: GetAccountInfo — cache miss, retrying load_registered");
                         match Manager::load_registered(store.clone()).await {
@@ -252,8 +252,9 @@ fn worker_main(
                                         event_tx.clone(),
                                     ));
                                 }
-                                Ok(info)
+                                Ok(Some(info))
                             }
+                            Err(presage::Error::NotYetRegisteredError) => Ok(None),
                             Err(e) => {
                                 let msg = format!("{}", e);
                                 log::warn!("worker: GetAccountInfo — load_registered err: {}", msg);

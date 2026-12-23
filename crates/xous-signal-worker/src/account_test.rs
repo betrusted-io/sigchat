@@ -195,3 +195,19 @@ fn a_link_that_failed_after_the_scan_can_be_tried_again() {
     assert!(matches!(events.recv_blocking().unwrap(), Event::Pong));
     assert!(!store.has_account_state().unwrap());
 }
+
+#[test]
+fn an_account_that_cannot_be_read_is_not_a_missing_one() {
+    let (connecting, _connects) = async_channel::unbounded();
+    let empty = PddbStore::with_mock_backend();
+    let http = LateWriter { store: empty.clone(), connecting: connecting.clone() };
+    let (cmd_tx, events, _worker) = start(empty, http);
+    cmd_tx.send_blocking(Cmd::GetAccountInfo).unwrap();
+    assert!(matches!(events.recv_blocking().unwrap(), Event::AccountInfo(Ok(None))));
+
+    let broken = PddbStore::new(Arc::new(Unreadable::default()));
+    let (cmd_tx, events, _worker) = start(broken.clone(), LateWriter { store: broken, connecting });
+    cmd_tx.send_blocking(Cmd::GetAccountInfo).unwrap();
+    let event = events.recv_blocking().unwrap();
+    assert!(matches!(event, Event::AccountInfo(Err(_))), "unexpected event: {event:?}");
+}

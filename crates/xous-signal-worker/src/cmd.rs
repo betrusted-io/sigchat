@@ -61,7 +61,7 @@ pub enum Event {
 
     StaleStoreDetected,
 
-    AccountInfo(Result<AccountInfoData, String>),
+    AccountInfo(Result<Option<AccountInfoData>, String>),
 
     ReceiveStarted,
 

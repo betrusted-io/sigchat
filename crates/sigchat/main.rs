@@ -150,7 +150,7 @@ struct AppStub {
     boot_servers_ts: Option<u64>,
     boot_account_ts: Option<u64>,
     boot_device_ts: Option<u64>,
-    boot_notlinked_noted: bool,
+    boot_account_noted: Option<&'static str>,
     delivered_hint_shown: bool,
     last_status_one_shot: bool,
     localtime: llio::LocalTime,
@@ -161,6 +161,7 @@ struct AppStub {
     reqs: RequestStore,
     wipe_quit_pending: bool,
     link_refused: bool,
+    account_unreadable: bool,
 }
 
 impl AppStub {
@@ -186,7 +187,7 @@ impl AppStub {
             boot_servers_ts: None,
             boot_account_ts: None,
             boot_device_ts: None,
-            boot_notlinked_noted: false,
+            boot_account_noted: None,
             delivered_hint_shown: false,
             last_status_one_shot: false,
             localtime: llio::LocalTime::new(),
@@ -197,6 +198,7 @@ impl AppStub {
             reqs: RequestStore::new(kv_backend),
             wipe_quit_pending: false,
             link_refused: false,
+            account_unreadable: false,
         }
     }
 
@@ -254,9 +256,13 @@ impl AppStub {
         self.screen = Screen::Menu;
         self.wipe_quit_pending = false;
         self.link_refused = false;
+        self.account_unreadable = false;
     }
 
     fn status_base(&self) -> &'static str {
+        if self.account_unreadable {
+            return "sigchat (account error)";
+        }
         status_base_text(self.linked, self.account_query_pending, self.account_phone.is_some())
     }
 
@@ -929,12 +935,43 @@ fn boot_ready(app: &mut AppStub, sigchat: &SigChat) {
     );
 }
 
+fn boot_no_account(app: &mut AppStub, sigchat: &SigChat) {
+    if !matches!(app.screen, Screen::Boot) || app.linked {
+        return;
+    }
+    let (value, hint) = if app.account_unreadable {
+        ("(cannot be read)", "nothing was deleted\nrestart the device to try again")
+    } else {
+        ("(not linked)", "press [F1] to link this device\npress [enter] for the app")
+    };
+    if app.boot_account_noted.replace(value) == Some(value) {
+        return;
+    }
+    let (line, hint) = (boot_line("account", value), format!("{}\n{}", "-".repeat(BOOT_RULE_COLS), hint));
+    match app.boot_account_ts {
+        Some(ts) => {
+            boot_update(sigchat, ts, &line);
+            boot_update(sigchat, ts + 1, &hint);
+        }
+        None => {
+            boot_post(app, sigchat, &line);
+            app.boot_account_ts = Some(app.boot_ts);
+            boot_post(app, sigchat, &hint);
+        }
+    }
+}
+
 fn boot_account_lines(app: &mut AppStub, sigchat: &SigChat) {
     let phone = app.account_phone.clone().unwrap_or_else(|| "?".to_string());
     let device = app.account_device_name.clone().unwrap_or_else(|| "?".to_string());
     let account = boot_line("account", &phone);
     match app.boot_account_ts {
-        Some(ts) => boot_update(sigchat, ts, &account),
+        Some(ts) => {
+            boot_update(sigchat, ts, &account);
+            if app.boot_account_noted.take().is_some() {
+                boot_update(sigchat, ts + 1, "press [enter] for the app");
+            }
+        }
         None => {
             boot_post(app, sigchat, &account);
             app.boot_account_ts = Some(app.boot_ts);
@@ -1040,7 +1077,13 @@ fn show_help(sigchat: &SigChat) {
     );
 }
 
+const ACCOUNT_UNREADABLE_TEXT: &str = "sigchat cannot read the account stored on this device.\n\nNothing was deleted, and the account may still be good. Restart the device, enter your PIN when asked, and open sigchat again.";
+
 fn start_link(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
+    if app.account_unreadable {
+        sigchat.notify(ACCOUNT_UNREADABLE_TEXT);
+        return;
+    }
     if app.link_refused {
         wipe_and_quit(app, sigchat, cmd_tx, RELINK_CONFIRM_QUERY);
         return;
@@ -1884,6 +1927,7 @@ fn handle_worker_event(
                 presage_store_pddb::log_id(&phone)
             );
             app.linked = true;
+            app.account_unreadable = false;
             let resume = !app.linking_in_progress;
             app.linking_in_progress = false;
             sigchat.set_busy_state(false);
@@ -1918,7 +1962,9 @@ fn handle_worker_event(
             log::warn!("sigchat/gam_app: StaleStoreDetected — link refused");
             app.linking_in_progress = false;
             app.screen = Screen::Menu;
-            if let Ok(modals) = modals::Modals::new(modals_xns) {
+            if app.account_unreadable {
+                sigchat.notify(ACCOUNT_UNREADABLE_TEXT);
+            } else if let Ok(modals) = modals::Modals::new(modals_xns) {
                 let _ = modals.show_notification(
                     "Settings from a previous\n\
                      link are still stored.\n\
@@ -2079,8 +2125,9 @@ fn handle_worker_event(
             flush_holds(app, sigchat, FlushCause::Terminal);
             app.set_persistent_status("worker shutdown");
         }
-        Event::AccountInfo(Ok(info)) => {
+        Event::AccountInfo(Ok(Some(info))) => {
             app.account_query_pending = false;
+            app.account_unreadable = false;
             log::info!(
                 "sigchat/gam_app: AccountInfo OK device={} aci={} phone={}",
                 presage_store_pddb::log_private(&info.device_name),
@@ -2110,22 +2157,17 @@ fn handle_worker_event(
                 app.render(sigchat);
             }
         }
+        Event::AccountInfo(Ok(None)) => {
+            app.account_query_pending = false;
+            app.account_unreadable = false;
+            log::info!("sigchat/gam_app: AccountInfo: not linked");
+            boot_no_account(app, sigchat);
+        }
         Event::AccountInfo(Err(reason)) => {
             app.account_query_pending = false;
+            app.account_unreadable = true;
             log::warn!("sigchat/gam_app: AccountInfo Err: {}", reason);
-            if matches!(app.screen, Screen::Boot) && !app.linked && !app.boot_notlinked_noted {
-                app.boot_notlinked_noted = true;
-                boot_post(app, sigchat, &boot_line("account", "(not linked)"));
-                app.boot_account_ts = Some(app.boot_ts);
-                boot_post(
-                    app,
-                    sigchat,
-                    &format!(
-                        "{}\npress [F1] to link this device\npress [enter] for the app",
-                        "-".repeat(BOOT_RULE_COLS)
-                    ),
-                );
-            }
+            boot_no_account(app, sigchat);
         }
         Event::ContactResolved { aci_uuid, name } => {
             flush_holds(app, sigchat, FlushCause::Resolved(aci_uuid));
@@ -3197,6 +3239,7 @@ mod tests {
             ("WIPE_CONFIRM_QUERY", WIPE_CONFIRM_QUERY),
             ("LINK_REFUSED_TEXT", LINK_REFUSED_TEXT),
             ("RELINK_CONFIRM_QUERY", RELINK_CONFIRM_QUERY),
+            ("ACCOUNT_UNREADABLE_TEXT", ACCOUNT_UNREADABLE_TEXT),
             ("WIPE_LOCKED_TEXT", WIPE_LOCKED_TEXT),
             ("WIPE_UNCHECKED_TEXT", WIPE_UNCHECKED_TEXT),
             ("WIPE_COMPLETE_TEXT", WIPE_COMPLETE_TEXT),
@@ -3457,6 +3500,13 @@ mod tests {
         let kept = LINK_REFUSED_TEXT.find("Nothing stored here has been deleted").unwrap();
         assert!(phone < link && link < kept);
         assert!(!LINK_REFUSED_TEXT.to_lowercase().contains("wipe"));
+    }
+
+    #[test]
+    fn account_unreadable_text_leads_neither_to_a_link_nor_to_a_wipe() {
+        let text = ACCOUNT_UNREADABLE_TEXT.to_lowercase();
+        assert!(text.contains("nothing was deleted") && text.contains("restart"));
+        assert!(!text.contains("wipe") && !text.contains("link"));
     }
 
     #[test]
