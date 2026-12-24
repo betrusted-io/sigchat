@@ -6,12 +6,12 @@ open-hardware handheld that runs the
 [Xous](https://github.com/betrusted-io/xous-core) operating system. It
 joins your Signal account as a linked device, as Signal Desktop does,
 and sends and receives text messages. Your phone remains the primary
-device.
+device though you can also link via signal-cli.
 
-This is version 1.0.0. It is a prototype. It has had no independent
+This is a prototype currently in alpha development. It has had no independent
 security review, and in several ways it protects you less than Signal's
-own apps do; the [Security](#security) section lists them. Signal
-neither makes nor supports it.
+own apps do; the [Security](#security) section lists them. The Signal
+Foundation neither makes nor supports the app.
 
 ## Running it
 
@@ -211,5 +211,6 @@ libsignal can be reused in other Xous projects.
 
 The sigchat code of 2023 and 2024 is kept on the branch
 [legacy](https://github.com/betrusted-io/sigchat/tree/legacy) of this
-repository. The releases v0.1 to v0.4 are in the
-[earlier repository](https://github.com/tunnell/xous-app-signal/releases).
+repository, as is the [first prototype](https://github.com/tunnell/xous-signal-client)
+based on this branch that resulted in linking being successful.
+The releases v0.1 to v0.4 are in the [earlier repository](https://github.com/tunnell/xous-app-signal/releases).  
