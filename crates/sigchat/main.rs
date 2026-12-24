@@ -534,7 +534,7 @@ fn log_mark_dropped(ts: u64, status: &str) {
     log::info!("sigchat/mark: ts={} DROPPED status={} reason=no-matching-row", ts, status);
 }
 
-fn thread_key(uuid: &Uuid) -> String { format!("{}", uuid.simple()) }
+const THREAD_DIALOGUE: &str = "thread";
 
 fn open_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     app.clear_stale_hint();
@@ -544,7 +544,7 @@ fn open_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     }
     app.store.mark_thread_read(uuid);
     sigchat.set_post_style(chat::GlyphStyle::Regular, true);
-    sigchat.dialogue_set(Some(&thread_key(&uuid)));
+    sigchat.dialogue_set(Some(THREAD_DIALOGUE));
     sigchat.author_right_align("You");
     let offset_ms = app.tz_offset_ms;
     let rows = rows_in_draw_order(
@@ -582,7 +582,7 @@ const MSGREQ_DELETE_CONFIRM: &str = "Delete this message request?\n\nYou will no
 
 fn open_pending_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     sigchat.set_post_style(chat::GlyphStyle::Regular, true);
-    sigchat.dialogue_set(Some(&thread_key(&uuid)));
+    sigchat.dialogue_set(Some(THREAD_DIALOGUE));
     sigchat.author_right_align("You");
     let offset_ms = app.tz_offset_ms;
     let rows = rows_in_draw_order(
