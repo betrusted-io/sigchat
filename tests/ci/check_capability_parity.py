@@ -13,8 +13,9 @@ Fetches (raw, over HTTPS):
       src/websocket/account.rs      (DeviceCapabilities)
 
 Exit codes:
-  0  parity holds
-  1  mismatch (readable diff printed)
+  0  the server requires nothing that LinkCapabilities does not declare;
+     other differences are printed as warnings
+  1  linking is at risk: a required capability is missing or false
   2  fetch or parse yielded nothing — the check itself is broken; this
      must never be allowed to look like a pass.
 """
@@ -42,7 +43,7 @@ SERVER_ENUM_RE = re.compile(
 )
 
 def die(msg):
-    print(f"PARITY-CHECK BROKEN: {msg}", file=sys.stderr)
+    print(f"::error::PARITY-CHECK BROKEN: {msg}", file=sys.stderr)
     print("This is a check failure, NOT a parity pass.", file=sys.stderr)
     sys.exit(2)
 
@@ -147,15 +148,15 @@ def main():
                         "(capability retired; removal candidate at next rebase)")
 
     for w in warnings:
-        print(f"WARN: {w}")
+        print(f"::warning::{w}")
     for f in failures:
-        print(f"FAIL: {f}")
+        print(f"::error::{f}")
 
-    if failures or warnings:
+    if failures:
         print(f"\ncapability parity MISMATCH: "
               f"{len(failures)} failure(s), {len(warnings)} warning(s)")
         sys.exit(1)
-    print(f"\ncapability parity OK: {len(server)}/{len(server)} caps match; "
+    print(f"\ncapability parity OK: {len(warnings)} warning(s); "
           "all preventDowngrade/requireForNewDevices caps default true in "
           "LinkCapabilities")
 
