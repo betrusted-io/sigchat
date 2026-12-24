@@ -218,4 +218,4 @@ The sigchat code of 2023 and 2024 is kept on the branch
 [legacy](https://github.com/betrusted-io/sigchat/tree/legacy) of this
 repository, as is the [first prototype](https://github.com/tunnell/xous-signal-client)
 based on this branch that resulted in linking being successful.
-The releases v0.1 to v0.4 are in the [earlier repository](https://github.com/tunnell/xous-app-signal/releases).  
+The releases v0.1 to v0.4 are in the [earlier repository](https://github.com/tunnell/xous-app-signal/releases).
