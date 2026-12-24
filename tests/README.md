@@ -7,7 +7,7 @@ and how much of the real system they include.
 |---|---|---|---|
 | Unit tests | the logic of the crates, as ordinary Rust tests on your computer | seconds, once built | anything between processes: the screen, the PDDB (the Precursor's encrypted storage), linking |
 | [Hosted mode](hosted/README.md) | Xous, its services and sigchat as Linux programs, with the screen in a window and the real Signal servers | minutes | the Precursor's processor, Wi-Fi chip, network code and timing |
-| Renode | an image like the device's, in an emulator | minutes | the network: the robots, as test scripts for Renode are called, do not use it |
+| Renode | an image like the device's, in an emulator | minutes | sigchat's screen, which never appears, and the network: the robots, as test scripts for Renode are called, do not use it |
 | [Precursor](precursor/README.md) | the device itself, watched over its serial port | about 30 minutes to build and flash, and you need a Precursor | the inside of the running program: there is no debugger, so you see the screen and, through a Raspberry Pi, the serial log |
 
 Setting up each of them is described in [BUILDING.md](../BUILDING.md).
@@ -83,8 +83,7 @@ right version of Renode.
   open. Its image has a storage area of 8 MiB, so that this takes less
   time.
 
-Both fail if any process panics. Neither opens sigchat's screen or links
-an account.
+Both fail if any process panics. Neither links an account.
 
 The serial logs are in `target/sigchat-ci/`, two for each test:
 `<test>-console.log`, which is the one to read, and `<test>-kernel.log`.
