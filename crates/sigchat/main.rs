@@ -138,6 +138,8 @@ struct AppStub {
     wipe_quit_pending: bool,
     link_refused: bool,
     account_unreadable: bool,
+    pddb: pddb::Pddb,
+    bases_looked: Vec<Vec<String>>,
 }
 
 impl AppStub {
@@ -172,6 +174,8 @@ impl AppStub {
             wipe_quit_pending: false,
             link_refused: false,
             account_unreadable: false,
+            pddb: pddb::Pddb::new(),
+            bases_looked: Vec::new(),
         }
     }
 
@@ -1045,6 +1049,19 @@ fn show_help(sigchat: &SigChat) {
 const ACCOUNT_UNREADABLE_TEXT: &str = "sigchat cannot read the account stored on this device.\n\nNothing was deleted, and the account may still be good. Restart the device, enter your PIN when asked, and open sigchat again.";
 
 fn start_link(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
+    match look_elsewhere(&app.pddb) {
+        Ok(found) if refuses_link(&found) => {
+            log::info!("sigchat/basis: link refused");
+            sigchat.notify(&elsewhere_text(&found).unwrap_or_default());
+            return;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            log::warn!("sigchat/basis: link refused, look failed: {:?}", e);
+            sigchat.notify(LOOK_FAILED_TEXT);
+            return;
+        }
+    }
     if app.account_unreadable {
         sigchat.notify(ACCOUNT_UNREADABLE_TEXT);
         return;
@@ -1112,6 +1129,7 @@ fn is_sigchat_owned_dict(name: &str) -> bool { name.starts_with("signal.") || na
 trait WipeStorage {
     fn bases(&self) -> Vec<String>;
     fn dicts(&self, basis: Option<&str>) -> std::io::Result<Vec<String>>;
+    fn keys(&self, dict: &str, basis: &str) -> std::io::Result<Vec<String>>;
     fn delete_dict(&self, dict: &str, basis: &str) -> std::io::Result<()>;
 }
 
@@ -1119,6 +1137,13 @@ impl WipeStorage for pddb::Pddb {
     fn bases(&self) -> Vec<String> { self.list_basis() }
 
     fn dicts(&self, basis: Option<&str>) -> std::io::Result<Vec<String>> { self.list_dict(basis) }
+
+    fn keys(&self, dict: &str, basis: &str) -> std::io::Result<Vec<String>> {
+        match self.list_keys(dict, Some(basis)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            listed => listed,
+        }
+    }
 
     fn delete_dict(&self, dict: &str, basis: &str) -> std::io::Result<()> {
         pddb::Pddb::delete_dict(self, dict, Some(basis))
@@ -1162,6 +1187,93 @@ fn wipe_every_open_basis(storage: &impl WipeStorage) -> Wipe {
             log::warn!("sigchat/wipe: last list_dict failed: {:?}", e);
             Wipe::Unchecked
         }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Elsewhere {
+    Nothing,
+    Leftovers(Vec<String>),
+    OnlyThere(Vec<String>),
+    SystemLocked,
+}
+
+fn look_elsewhere(storage: &impl WipeStorage) -> std::io::Result<Elsewhere> {
+    let bases = storage.bases();
+    if bases.is_empty() {
+        return Ok(Elsewhere::Nothing);
+    }
+    if !bases.iter().any(|b| b == SYSTEM_BASIS) {
+        return Ok(Elsewhere::SystemLocked);
+    }
+    let mut holding = Vec::new();
+    for basis in bases.iter().filter(|b| *b != SYSTEM_BASIS) {
+        for dict in storage.dicts(Some(basis))?.iter().filter(|d| d.starts_with("signal.")) {
+            if !storage.keys(dict, basis)?.is_empty() {
+                holding.push(basis.clone());
+                break;
+            }
+        }
+    }
+    if holding.is_empty() {
+        return Ok(Elsewhere::Nothing);
+    }
+    let linked = storage.keys("signal.state", SYSTEM_BASIS)?.iter().any(|k| k == "registration");
+    Ok(if linked { Elsewhere::Leftovers(holding) } else { Elsewhere::OnlyThere(holding) })
+}
+
+fn look_once(storage: &impl WipeStorage, looked: &mut Vec<Vec<String>>) -> std::io::Result<Elsewhere> {
+    let mut bases = storage.bases();
+    bases.sort();
+    if looked.contains(&bases) {
+        return Ok(Elsewhere::Nothing);
+    }
+    let found = look_elsewhere(storage)?;
+    looked.push(bases);
+    Ok(found)
+}
+
+fn refuses_link(found: &Elsewhere) -> bool {
+    matches!(found, Elsewhere::OnlyThere(_) | Elsewhere::SystemLocked)
+}
+
+fn elsewhere_text(found: &Elsewhere) -> Option<String> {
+    match found {
+        Elsewhere::Nothing => None,
+        Elsewhere::Leftovers(bases) => Some(format!(
+            "Signal data also lies in the PDDB basis {}.\n\nsigchat uses only the system basis now, and the account that is there. The data in the other basis is not used. Nothing was deleted.",
+            basis_names(bases)
+        )),
+        Elsewhere::OnlyThere(bases) => Some(format!(
+            "Signal data lies in the PDDB basis {}, and the system basis has no account.\n\nsigchat uses only the system basis now. Nothing was deleted. Before you link, lock that basis, or delete the data with 'Wipe and quit'.",
+            basis_names(bases)
+        )),
+        Elsewhere::SystemLocked => Some(SYSTEM_LOCKED_TEXT.to_string()),
+    }
+}
+
+fn basis_names(bases: &[String]) -> String {
+    let names = bases.join(", ");
+    if names.chars().count() <= BASIS_NAMES_MAX {
+        return names;
+    }
+    names.chars().take(BASIS_NAMES_MAX - 3).chain("...".chars()).collect()
+}
+
+const BASIS_NAMES_MAX: usize = 48;
+
+const SYSTEM_LOCKED_TEXT: &str = "The system basis of the storage (PDDB) is locked.\n\nsigchat keeps its account there and cannot read or save it now. Nothing was deleted. Restart the device and enter your PIN when asked.";
+
+const LOOK_FAILED_TEXT: &str = "sigchat could not check the storage (PDDB). Try again.";
+
+fn notice_elsewhere(app: &mut AppStub, sigchat: &SigChat) {
+    match look_once(&app.pddb, &mut app.bases_looked) {
+        Ok(found) => {
+            if let Some(text) = elsewhere_text(&found) {
+                sigchat.notify(&text);
+            }
+        }
+        Err(e) => log::warn!("sigchat/basis: look failed: {:?}", e),
     }
 }
 
@@ -1701,6 +1813,7 @@ fn wrapped_main() -> ! {
                             }
                             app.refresh_tz_offset(false);
                             app.render(&sigchat);
+                            notice_elsewhere(&mut app, &sigchat);
                         }
                         Some(ChatEvent::F1) => account_menu(&mut app, &sigchat, &cmd_tx),
                         Some(ChatEvent::F2) => show_overview(&mut app, &sigchat),
@@ -3149,6 +3262,10 @@ mod tests {
             ("PHONE_NUMBER_TEXT", PHONE_NUMBER_TEXT),
             ("NO_RECIPIENT_TEXT", NO_RECIPIENT_TEXT),
             ("wipe_left_text", &wipe_left_text(28)),
+            ("SYSTEM_LOCKED_TEXT", SYSTEM_LOCKED_TEXT),
+            ("LOOK_FAILED_TEXT", LOOK_FAILED_TEXT),
+            ("Leftovers", &elsewhere_text(&Elsewhere::Leftovers(vec!["x".repeat(64)])).unwrap()),
+            ("OnlyThere", &elsewhere_text(&Elsewhere::OnlyThere(vec!["x".repeat(64)])).unwrap()),
         ] {
             let rows = estimated_modal_lines(text);
             assert!(
@@ -3460,12 +3577,21 @@ mod tests {
     struct FakePddb {
         bases: std::cell::RefCell<Vec<(&'static str, Vec<&'static str>)>>,
         stuck: &'static str,
+        empty: &'static [&'static str],
+        state_key: &'static str,
+        busy: bool,
     }
 
     impl FakePddb {
         fn new(bases: &[(&'static str, &[&'static str])]) -> Self {
             let bases = bases.iter().map(|(name, dicts)| (*name, dicts.to_vec())).collect();
-            Self { bases: std::cell::RefCell::new(bases), stuck: "" }
+            Self {
+                bases: std::cell::RefCell::new(bases),
+                stuck: "",
+                empty: &[],
+                state_key: "registration",
+                busy: false,
+            }
         }
     }
 
@@ -3476,6 +3602,16 @@ mod tests {
             let bases = self.bases.borrow();
             let listed = bases.iter().filter(|(b, _)| basis.is_none_or(|name| name == *b));
             Ok(listed.flat_map(|(_, dicts)| dicts.iter().map(|d| d.to_string())).collect())
+        }
+
+        fn keys(&self, dict: &str, basis: &str) -> std::io::Result<Vec<String>> {
+            if self.busy {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            if self.empty.contains(&dict) || !self.dicts(Some(basis))?.iter().any(|d| d == dict) {
+                return Ok(Vec::new());
+            }
+            Ok(vec![if dict == "signal.state" { self.state_key } else { "one" }.to_string()])
         }
 
         fn delete_dict(&self, dict: &str, basis: &str) -> std::io::Result<()> {
@@ -3514,6 +3650,91 @@ mod tests {
     #[test]
     fn a_wipe_of_a_locked_storage_does_not_say_complete() {
         assert_eq!(wipe_every_open_basis(&FakePddb::new(&[])), Wipe::StorageLocked);
+    }
+
+    const LINKED: (&str, &[&str]) = (".System", &["signal.state", "sigchat.dialogue", "wifi.networks"]);
+
+    fn second() -> Vec<String> { vec!["second".to_string()] }
+
+    #[test]
+    fn a_normal_device_raises_nothing() {
+        for bases in
+            [&[][..], &[LINKED], &[(".System", &["wifi.networks"])], &[LINKED, ("second", &["vault.totp"])]]
+        {
+            assert_eq!(look_elsewhere(&FakePddb::new(bases)).unwrap(), Elsewhere::Nothing);
+        }
+        assert_eq!(elsewhere_text(&Elsewhere::Nothing), None);
+        assert!(!refuses_link(&Elsewhere::Nothing));
+    }
+
+    #[test]
+    fn leftovers_beside_a_working_account_are_reported_and_never_lead_to_a_wipe() {
+        let pddb = FakePddb::new(&[LINKED, ("second", &["signal.protocol.aci.session"])]);
+        let found = look_elsewhere(&pddb).unwrap();
+        assert_eq!(found, Elsewhere::Leftovers(second()));
+        assert!(!refuses_link(&found));
+        let text = elsewhere_text(&found).unwrap();
+        assert!(text.contains("basis second") && text.contains("Nothing was deleted"));
+        assert!(!text.to_lowercase().contains("wipe"));
+    }
+
+    #[test]
+    fn an_account_only_in_a_second_basis_is_reported_and_refuses_a_link() {
+        let mut pddb = FakePddb::new(&[(".System", &["wifi.networks"]), ("second", &["signal.state"])]);
+        let found = look_elsewhere(&pddb).unwrap();
+        assert_eq!(found, Elsewhere::OnlyThere(second()));
+        assert!(refuses_link(&found));
+        let text = elsewhere_text(&found).unwrap();
+        assert!(text.contains("basis second") && text.contains("Nothing was deleted"));
+        pddb = FakePddb::new(&[(".System", &["signal.state"]), ("second", &["signal.contacts"])]);
+        pddb.state_key = "aci_identity_key_pair";
+        assert_eq!(look_elsewhere(&pddb).unwrap(), Elsewhere::OnlyThere(second()));
+    }
+
+    #[test]
+    fn a_locked_system_basis_is_reported_and_refuses_a_link() {
+        let found = look_elsewhere(&FakePddb::new(&[("second", &["signal.state"])])).unwrap();
+        assert_eq!(found, Elsewhere::SystemLocked);
+        assert!(refuses_link(&found));
+        assert!(!elsewhere_text(&found).unwrap().to_lowercase().contains("wipe"));
+    }
+
+    #[test]
+    fn the_chat_librarys_record_or_an_empty_dictionary_raises_nothing() {
+        let mut pddb = FakePddb::new(&[LINKED, ("second", &["sigchat.dialogue", "signal.contacts"])]);
+        pddb.empty = &["signal.contacts"];
+        assert_eq!(look_elsewhere(&pddb).unwrap(), Elsewhere::Nothing);
+    }
+
+    #[test]
+    fn the_same_open_bases_are_reported_once() {
+        let mut looked = Vec::new();
+        let mut pddb = FakePddb::new(&[LINKED, ("second", &["signal.contacts"])]);
+        pddb.busy = true;
+        assert!(look_once(&pddb, &mut looked).is_err());
+        pddb.busy = false;
+        assert_eq!(look_once(&pddb, &mut looked).unwrap(), Elsewhere::Leftovers(second()));
+        assert_eq!(look_once(&pddb, &mut looked).unwrap(), Elsewhere::Nothing);
+        assert_eq!(look_once(&FakePddb::new(&[LINKED]), &mut looked).unwrap(), Elsewhere::Nothing);
+        assert_eq!(look_once(&pddb, &mut looked).unwrap(), Elsewhere::Nothing);
+    }
+
+    #[test]
+    fn the_same_bases_opened_in_another_order_are_not_reported_again() {
+        let (two, three) = (("second", &["signal.contacts"][..]), ("third", &["vault.totp"][..]));
+        let mut looked = Vec::new();
+        let first = FakePddb::new(&[LINKED, two, three]);
+        assert_eq!(look_once(&first, &mut looked).unwrap(), Elsewhere::Leftovers(second()));
+        let swapped = FakePddb::new(&[LINKED, three, two]);
+        assert_eq!(look_once(&swapped, &mut looked).unwrap(), Elsewhere::Nothing);
+    }
+
+    #[test]
+    fn long_basis_names_are_cut_to_fit_the_notice() {
+        assert_eq!(basis_names(&["a".to_string(), "b".to_string()]), "a, b");
+        let long = basis_names(&["x".repeat(64)]);
+        assert_eq!(long.chars().count(), BASIS_NAMES_MAX);
+        assert!(long.ends_with("..."));
     }
 
     #[test]
