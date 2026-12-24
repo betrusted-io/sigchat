@@ -4,6 +4,8 @@ pub const SERVER_NAME_PDDB: &str = "_Plausibly Deniable Database_";
 
 pub const SERVER_NAME_PDDB_POLLER: &str = "_PDDB Mount Poller_";
 
+pub const SYSTEM_BASIS: &str = ".System";
+
 pub const DICT_NAME_LEN: usize = 127 - 4 - 4 - 4 - 4;
 
 pub const KEY_NAME_LEN: usize = 127 - 8 - 8 - 8 - 4 - 4;

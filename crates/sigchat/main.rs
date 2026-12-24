@@ -15,7 +15,7 @@ use chat::{Chat, Event as ChatEvent};
 use gam::MenuPayload;
 use locales::t;
 use num_traits::*;
-use presage_store_pddb::{KvBackend, PddbStore};
+use presage_store_pddb::{KvBackend, PddbStore, SYSTEM_BASIS};
 use sigchat::SigChat;
 use uuid::Uuid;
 use xous::{CID, Message};
@@ -861,10 +861,6 @@ fn boot_post(app: &mut AppStub, sigchat: &SigChat, text: &str) {
 
 fn boot_update(sigchat: &SigChat, ts: u64, text: &str) { sigchat.post_add("boot", ts, &nbsp(text)); }
 
-fn pddb_basis_name() -> String {
-    pddb::Pddb::new().latest_basis().unwrap_or_else(|| pddb::PDDB_DEFAULT_SYSTEM_BASIS.to_string())
-}
-
 fn boot_pddb_line(store_mounted: bool, basis: &str) -> String {
     if store_mounted { boot_line("pddb", basis) } else { boot_line("pddb", "not mounted") }
 }
@@ -882,7 +878,7 @@ fn show_boot(app: &mut AppStub, sigchat: &SigChat, store_mounted: bool) {
         sigchat,
         &format!("sigchat v{} :: betrusted\n{}", env!("CARGO_PKG_VERSION"), "-".repeat(BOOT_RULE_COLS)),
     );
-    boot_post(app, sigchat, &boot_pddb_line(store_mounted, &pddb_basis_name()));
+    boot_post(app, sigchat, &boot_pddb_line(store_mounted, SYSTEM_BASIS));
     boot_post(app, sigchat, &boot_line("signal status", "off"));
     app.boot_servers_ts = Some(app.boot_ts);
     boot_post(app, sigchat, &boot_subline("address", SIGNAL_SERVICE_HOST));
@@ -3070,6 +3066,11 @@ mod tests {
 
         let sel = overview_step(Some(sel), 1, last);
         assert_eq!(overview_resolve(&uuids, sel), Some(uuids[1]));
+    }
+
+    #[test]
+    fn the_basis_sigchat_names_is_the_system_basis_of_the_pddb() {
+        assert_eq!(SYSTEM_BASIS, pddb::PDDB_DEFAULT_SYSTEM_BASIS);
     }
 
     #[test]
