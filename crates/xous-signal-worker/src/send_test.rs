@@ -14,7 +14,8 @@ use presage::libsignal_service::proto::{
 use presage::libsignal_service::protocol::{
     DeviceId, GenericSignedPreKey, IdentityKeyPair, IdentityKeyStore, InMemSignalProtocolStore, KeyPair,
     KyberPreKeyRecord, KyberPreKeyStore, PreKeyBundle, ProtocolAddress, SenderCertificate, ServerCertificate,
-    SignedPreKeyRecord, SignedPreKeyStore, Timestamp, kem, message_encrypt, process_prekey_bundle,
+    SessionStore, SignedPreKeyRecord, SignedPreKeyStore, Timestamp, kem, message_encrypt,
+    process_prekey_bundle,
 };
 use presage::libsignal_service::transport::{
     self, BasicAuth, HeaderMap, HttpClient, HttpError, HttpRequest, HttpResponse, WebSocketChannels, WsFrame,
@@ -416,8 +417,6 @@ async fn sync_requests(executor: &'static LocalExecutor<'static>) {
 fn a_new_session_is_written_once_when_the_stream_goes_quiet() { on_big_stack(quiet_stream); }
 
 async fn quiet_stream(executor: &'static LocalExecutor<'static>) {
-    const SESSIONS: &str = "signal.protocol.aci.session";
-
     let backend = Arc::new(MockBackend::new());
     let store = linked_store_on(backend.clone()).await;
     let message = DataMessage { body: Some("hi".into()), timestamp: Some(1), ..Default::default() };
@@ -530,4 +529,106 @@ async fn copy_from_the_phone(executor: &'static LocalExecutor<'static>) {
         }
         other => panic!("unexpected event: {other:?}"),
     }
+}
+
+const SESSIONS: &str = "signal.protocol.aci.session";
+
+async fn stored_session(backend: &Arc<MockBackend>) -> bool {
+    let peer = ProtocolAddress::new(PEER.into(), DeviceId::new(1).unwrap());
+    PddbStore::new(backend.clone()).aci_protocol_store().load_session(&peer).await.unwrap().is_some()
+}
+
+async fn send_completes(ops: &Sender<WorkerOp>, events: &Receiver<Event>) {
+    let send = InnerSend { recipient: PEER.into(), body: "hi".into(), timestamp: 2 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    loop {
+        match next_event(events).await {
+            Event::ContactResolved { .. } => {}
+            Event::SendComplete { timestamp } => break assert_eq!(timestamp, 2),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_new_first_message_replaces_a_damaged_session() { on_big_stack(damaged_session_receive); }
+
+async fn damaged_session_receive(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(MockBackend::new());
+    let store = linked_store_on(backend.clone()).await;
+    let envelope = message_from_peer(&store).await;
+    backend.put(SESSIONS, PEER, &[]).unwrap();
+    let (_log, ops, events) = start(executor, store, vec![vec![envelope]]).await;
+    assert!(matches!(next_event(&events).await, Event::Message { body, .. } if body == "hi"));
+    send_completes(&ops, &events).await;
+    assert!(stored_session(&backend).await);
+}
+
+#[test]
+fn a_send_replaces_a_damaged_session() { on_big_stack(damaged_session_send); }
+
+async fn damaged_session_send(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(MockBackend::new());
+    let store = linked_store_on(backend.clone()).await;
+    backend.put(SESSIONS, PEER, &[1, 2, 3]).unwrap();
+    let (log, ops, events) = start(executor, store, vec![]).await;
+    send_completes(&ops, &events).await;
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 1);
+    assert!(stored_session(&backend).await);
+}
+
+#[test]
+fn a_damaged_signed_prekey_is_replaced() {
+    on_big_stack(|e| damaged_prekey(e, "signal.protocol.aci.signed_prekey", "50", 1));
+}
+
+#[test]
+fn a_damaged_last_resort_prekey_is_replaced() {
+    on_big_stack(|e| damaged_prekey(e, "signal.protocol.aci.kyber_prekey", "60", 1));
+}
+
+#[test]
+fn a_damaged_one_time_kyber_prekey_is_passed_over() {
+    on_big_stack(|e| damaged_prekey(e, "signal.protocol.aci.kyber_prekey", "59", 0));
+}
+
+async fn damaged_prekey(executor: &'static LocalExecutor<'static>, dict: &str, key: &str, uploads: usize) {
+    use presage::libsignal_service::pre_keys::{KyberPreKeyStoreExt, PreKeysStore};
+
+    let mut rng = rand::rng();
+    let backend = Arc::new(MockBackend::new());
+    let store = linked_store_on(backend.clone()).await;
+    let mut keys = store.aci_protocol_store();
+    let identity = keys.get_identity_key_pair().await.unwrap();
+    let pair = KeyPair::generate(&mut rng);
+    let signature =
+        identity.private_key().calculate_signature(&pair.public_key.serialize(), &mut rng).unwrap();
+    let signed = SignedPreKeyRecord::new(50.into(), Timestamp::from_epoch_millis(0), &pair, &signature);
+    let kyber = |id: u32| {
+        KyberPreKeyRecord::generate(kem::KeyType::Kyber1024, id.into(), identity.private_key()).unwrap()
+    };
+    keys.save_signed_pre_key(50.into(), &signed).await.unwrap();
+    keys.save_kyber_pre_key(59.into(), &kyber(59)).await.unwrap();
+    keys.store_last_resort_kyber_pre_key(60.into(), &kyber(60)).await.unwrap();
+    let whole = backend.get(dict, key).unwrap().unwrap();
+    backend.put(dict, key, &whole[..whole.len() / 4]).unwrap();
+
+    let (log, _ops, _events) = start(executor, store.clone(), vec![]).await;
+    wait_for(&log, "PUT /v2/keys?identity=PNI", 1).await;
+
+    println!("{}", log.lock().unwrap().join("\n"));
+    assert_eq!(count(&log, "PUT /v2/keys?identity=PNI"), 1, "the other identity has its turn");
+    assert_eq!(count(&log, "PUT /v2/keys?identity=ACI"), uploads, "uploads for the account");
+    assert!(keys.signed_prekey_id().await.unwrap().is_some());
+    assert!(keys.last_resort_kyber_prekey_id().await.unwrap().is_some());
+}
+
+#[test]
+fn an_account_with_a_damaged_certificate_loads() { on_big_stack(damaged_certificate); }
+
+async fn damaged_certificate(_: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(MockBackend::new());
+    let store = linked_store_on(backend.clone()).await;
+    backend.put("signal.state", "sender_certificate", &[]).unwrap();
+    assert!(Manager::load_registered(store).await.is_ok());
 }

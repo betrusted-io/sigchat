@@ -1,0 +1,425 @@
+use std::fmt::Write;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use futures_lite::future::block_on;
+use presage::libsignal_service::pre_keys::{KyberPreKeyStoreExt, PreKeysStore};
+use presage::libsignal_service::prelude::{MasterKey, SessionStoreExt};
+use presage::libsignal_service::protocol::*;
+use presage::store::{StateStore, Store};
+use rand::{RngCore, SeedableRng, rngs::StdRng};
+use tracing::field::{Field, Visit};
+use tracing::span;
+
+use crate::IdentityType::{Aci, Pni};
+use crate::protocol::session_store::{SessionBundle, serialize_session_bundle};
+use crate::protocol::{
+    dict_identity, dict_kyber_prekey, dict_prekey_bundle, dict_session, dict_signed_prekey,
+};
+use crate::{Error, KvBackend, MockBackend, PddbStore, state};
+
+// A damaged read in a thread that does not listen can switch the warning off for the whole process.
+static DAMAGED_READS: Mutex<()> = Mutex::new(());
+
+const PEER: &str = "00000000-0000-4000-8000-000000000003";
+const KINDS: [Kind; 6] =
+    [Kind::Session, Kind::Certificate, Kind::OneTime, Kind::Signed, Kind::LastResort, Kind::Kyber];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Session,
+    Certificate,
+    OneTime,
+    Signed,
+    LastResort,
+    Kyber,
+}
+
+impl Kind {
+    fn place(self) -> (String, &'static str) {
+        match self {
+            Kind::Session => (dict_session(Aci), PEER),
+            Kind::Certificate => (state::DICT.into(), "sender_certificate"),
+            Kind::OneTime => (dict_prekey_bundle(Aci), "all"),
+            Kind::Signed => (dict_signed_prekey(Aci), "5"),
+            Kind::LastResort => (dict_kyber_prekey(Aci), "6"),
+            Kind::Kyber => (dict_kyber_prekey(Aci), "7"),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Storage {
+    records: MockBackend,
+    unreadable: AtomicBool,
+    changes: AtomicUsize,
+}
+
+impl Storage {
+    fn change(&self) -> &MockBackend {
+        self.changes.fetch_add(1, Ordering::Relaxed);
+        &self.records
+    }
+}
+
+impl KvBackend for Storage {
+    fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, Error> {
+        if self.unreadable.load(Ordering::Relaxed) {
+            return Err(Error::backend("unreadable"));
+        }
+        self.records.get(dict, key)
+    }
+
+    fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> {
+        self.change().put(dict, key, value)
+    }
+
+    fn delete(&self, dict: &str, key: &str) -> Result<(), Error> { self.change().delete(dict, key) }
+
+    fn delete_dict(&self, dict: &str) -> Result<(), Error> { self.change().delete_dict(dict) }
+
+    fn list_keys(&self, dict: &str) -> Result<Vec<String>, Error> { self.records.list_keys(dict) }
+}
+
+#[derive(Clone, Default)]
+struct Warnings(Arc<Mutex<Vec<String>>>);
+
+struct Text(String);
+
+impl Visit for Text {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        write!(self.0, "{field}={value:?} ").unwrap();
+    }
+}
+
+impl tracing::Subscriber for Warnings {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool { true }
+
+    fn new_span(&self, _: &span::Attributes<'_>) -> span::Id { span::Id::from_u64(1) }
+
+    fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if *event.metadata().level() <= tracing::Level::WARN {
+            let mut text = Text(String::new());
+            event.record(&mut text);
+            self.0.lock().unwrap().push(text.0);
+        }
+    }
+
+    fn enter(&self, _: &span::Id) {}
+
+    fn exit(&self, _: &span::Id) {}
+}
+
+fn warnings_of<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let warnings = Warnings::default();
+    let result = tracing::subscriber::with_default(warnings.clone(), f);
+    let texts = warnings.0.lock().unwrap().clone();
+    (result, texts)
+}
+
+fn peer() -> ProtocolAddress { ProtocolAddress::new(PEER.into(), DeviceId::new(1).unwrap()) }
+
+fn peer_id() -> ServiceId { ServiceId::parse_from_service_id_string(PEER).unwrap() }
+
+fn write(store: &PddbStore, kind: Kind) {
+    let mut rng = rand::rng();
+    let mut keys = store.aci_protocol_store();
+    let identity = IdentityKeyPair::generate(&mut rng);
+    let pair = KeyPair::generate(&mut rng);
+    let kyber = |id: u32| {
+        KyberPreKeyRecord::generate(kem::KeyType::Kyber1024, id.into(), identity.private_key()).unwrap()
+    };
+    block_on(async {
+        match kind {
+            Kind::Session => {
+                keys.store_session(&peer(), &SessionRecord::new_fresh()).await.unwrap();
+                store.flush_sessions().unwrap();
+            }
+            Kind::Certificate => {
+                let (root, server) = (KeyPair::generate(&mut rng), KeyPair::generate(&mut rng));
+                let server_cert =
+                    ServerCertificate::new(1, server.public_key, &root.private_key, &mut rng).unwrap();
+                let cert = SenderCertificate::new(
+                    PEER.into(),
+                    None,
+                    pair.public_key,
+                    DeviceId::new(2).unwrap(),
+                    Timestamp::from_epoch_millis(1),
+                    server_cert,
+                    &server.private_key,
+                    &mut rng,
+                );
+                store.save_sender_certificate(&cert.unwrap()).await.unwrap();
+            }
+            Kind::OneTime => {
+                keys.save_pre_key(3.into(), &PreKeyRecord::new(3.into(), &pair)).await.unwrap();
+            }
+            Kind::Signed => {
+                let signature = identity
+                    .private_key()
+                    .calculate_signature(&pair.public_key.serialize(), &mut rng)
+                    .unwrap();
+                let time = Timestamp::from_epoch_millis(1);
+                let record = SignedPreKeyRecord::new(5.into(), time, &pair, &signature);
+                keys.save_signed_pre_key(5.into(), &record).await.unwrap();
+            }
+            Kind::LastResort => {
+                keys.store_last_resort_kyber_pre_key(6.into(), &kyber(6)).await.unwrap();
+            }
+            Kind::Kyber => keys.save_kyber_pre_key(7.into(), &kyber(7)).await.unwrap(),
+        }
+    })
+}
+
+fn read(storage: &Arc<Storage>, kind: Kind) -> Result<bool, String> {
+    let store = PddbStore::new(storage.clone());
+    let keys = store.aci_protocol_store();
+    let found = |r: Result<(), SignalProtocolError>| match r {
+        Ok(()) => Ok(true),
+        Err(
+            SignalProtocolError::InvalidPreKeyId
+            | SignalProtocolError::InvalidSignedPreKeyId
+            | SignalProtocolError::InvalidKyberPreKeyId,
+        ) => Ok(false),
+        Err(e) => Err(e.to_string()),
+    };
+    block_on(async {
+        match kind {
+            Kind::Session => keys.load_session(&peer()).await.map(|s| s.is_some()).map_err(|e| e.to_string()),
+            Kind::Certificate => {
+                store.sender_certificate().await.map(|c| c.is_some()).map_err(|e| e.to_string())
+            }
+            Kind::OneTime => found(keys.get_pre_key(3.into()).await.map(|_| ())),
+            Kind::Signed => found(keys.get_signed_pre_key(5.into()).await.map(|_| ())),
+            Kind::LastResort => found(keys.get_kyber_pre_key(6.into()).await.map(|_| ())),
+            Kind::Kyber => found(keys.get_kyber_pre_key(7.into()).await.map(|_| ())),
+        }
+    })
+}
+
+fn filled() -> Arc<Storage> {
+    let storage = Arc::new(Storage::default());
+    let store = PddbStore::new(storage.clone());
+    for kind in KINDS {
+        write(&store, kind);
+    }
+    let pair = KeyPair::generate(&mut rand::rng());
+    let mut keys = store.aci_protocol_store();
+    for id in 10..100u32 {
+        block_on(keys.save_pre_key(id.into(), &PreKeyRecord::new(id.into(), &pair))).unwrap();
+    }
+    let session = SessionRecord::new_fresh().serialize().unwrap();
+    let sessions: SessionBundle = (1..=500).map(|device| (device, session.clone())).collect();
+    storage.put(&dict_session(Aci), PEER, &serialize_session_bundle(&sessions).unwrap()).unwrap();
+    storage
+}
+
+fn cut(whole: &[u8], lengths: &[usize]) -> Vec<Vec<u8>> {
+    let mut noise = vec![0; whole.len()];
+    StdRng::seed_from_u64(1).fill_bytes(&mut noise);
+    let cuts = lengths.iter().filter(|n| **n < whole.len()).map(|n| whole[..*n].to_vec());
+    cuts.chain([noise]).collect()
+}
+
+fn damaged(whole: &[u8]) -> Vec<Vec<u8>> {
+    let n = whole.len();
+    cut(whole, &[0, 1, 2, 37, n / 4, n / 2, n - 1, 4072])
+}
+
+#[test]
+fn a_damaged_record_reads_as_absent_until_the_next_write() {
+    let _alone = DAMAGED_READS.lock().unwrap();
+    let storage = filled();
+    for kind in KINDS {
+        let (dict, key) = kind.place();
+        let whole = storage.get(&dict, key).unwrap().unwrap();
+        for bytes in damaged(&whole) {
+            let what = format!("{kind:?}, {} of {} bytes", bytes.len(), whole.len());
+            storage.put(&dict, key, &bytes).unwrap();
+            let (found, warnings) = warnings_of(|| read(&storage, kind));
+            assert_eq!(found, Ok(false), "{what}");
+            assert_eq!(warnings.len(), 1, "{what}: {warnings:?}");
+            assert!(warnings[0].contains(&dict), "{what}: {warnings:?}");
+            assert!(warnings[0].contains(&format!("{} bytes", bytes.len())), "{what}: {warnings:?}");
+            assert!(!warnings[0].contains(PEER), "{what}: {warnings:?}");
+            assert_eq!(storage.get(&dict, key).unwrap(), Some(bytes), "{what}: a read changed it");
+
+            write(&PddbStore::new(storage.clone()), kind);
+            assert_eq!(warnings_of(|| read(&storage, kind)), (Ok(true), vec![]), "{what}: written again");
+        }
+        storage.put(&dict, key, &whole).unwrap();
+    }
+}
+
+#[test]
+fn whole_records_read_without_a_warning() {
+    let storage = filled();
+    for kind in KINDS {
+        assert_eq!(warnings_of(|| read(&storage, kind)), (Ok(true), vec![]), "{kind:?}");
+    }
+    for kind in [Kind::Session, Kind::OneTime, Kind::LastResort, Kind::Kyber] {
+        let (dict, key) = kind.place();
+        assert!(storage.get(&dict, key).unwrap().unwrap().len() > 4072, "{kind:?} is cut at 4072");
+    }
+    let keys = PddbStore::new(storage.clone()).aci_protocol_store();
+    block_on(async {
+        assert_eq!(keys.signed_prekey_id().await.unwrap(), Some(5.into()));
+        assert_eq!(keys.last_resort_kyber_prekey_id().await.unwrap(), Some(6.into()));
+        assert_eq!(keys.next_pre_key_id().await.unwrap(), 100);
+    });
+}
+
+#[test]
+fn a_signed_prekey_cut_after_its_keys_is_still_used() {
+    let storage = filled();
+    let (dict, key) = Kind::Signed.place();
+    let whole = storage.get(&dict, key).unwrap().unwrap();
+    for length in [71, 137] {
+        storage.put(&dict, key, &whole[..length]).unwrap();
+        assert_eq!(read(&storage, Kind::Signed), Ok(true), "{length} of {} bytes", whole.len());
+    }
+}
+
+#[test]
+fn a_damaged_session_record_can_be_listed_and_deleted() {
+    let _alone = DAMAGED_READS.lock().unwrap();
+    let storage = filled();
+    let (dict, key) = Kind::Session.place();
+    let whole = storage.get(&dict, key).unwrap().unwrap();
+    for bytes in damaged(&whole) {
+        storage.put(&dict, key, &bytes).unwrap();
+        let keys = PddbStore::new(storage.clone()).aci_protocol_store();
+        block_on(async {
+            assert!(keys.get_sub_device_sessions(&peer_id()).await.unwrap().is_empty());
+            keys.delete_session(&peer()).await.unwrap();
+            assert_eq!(keys.delete_all_sessions(&peer_id()).await.unwrap(), 0);
+        });
+        assert_eq!(storage.get(&dict, key).unwrap(), Some(bytes));
+    }
+}
+
+#[test]
+fn the_number_of_a_damaged_prekey_stays_taken() {
+    let _alone = DAMAGED_READS.lock().unwrap();
+    let storage = filled();
+    let whole = storage.get(&dict_signed_prekey(Aci), "5").unwrap().unwrap();
+    storage.put(&dict_signed_prekey(Aci), "4", &whole).unwrap();
+    for kind in [Kind::Signed, Kind::LastResort, Kind::Kyber] {
+        let (dict, key) = kind.place();
+        let whole = storage.get(&dict, key).unwrap().unwrap();
+        for bytes in damaged(&whole) {
+            storage.put(&dict, key, &bytes).unwrap();
+            let keys = PddbStore::new(storage.clone()).aci_protocol_store();
+            block_on(async {
+                let signed = (kind != Kind::Signed).then_some(5.into());
+                assert_eq!(keys.signed_prekey_id().await.unwrap(), signed, "{kind:?}");
+                let last_resort = (kind != Kind::LastResort).then_some(6.into());
+                assert_eq!(keys.last_resort_kyber_prekey_id().await.unwrap(), last_resort, "{kind:?}");
+                let loaded = keys.load_last_resort_kyber_pre_keys().await.unwrap();
+                assert_eq!(loaded.len(), last_resort.iter().count(), "{kind:?}");
+                assert_eq!(keys.next_signed_pre_key_id().await.unwrap(), 6, "{kind:?}");
+                assert_eq!(keys.next_pq_pre_key_id().await.unwrap(), 8, "{kind:?}");
+            });
+        }
+        storage.put(&dict, key, &whole).unwrap();
+    }
+}
+
+#[test]
+fn a_storage_error_stays_an_error_and_nothing_is_written() {
+    let storage = filled();
+    let store = PddbStore::new(storage.clone());
+    let mut keys = store.aci_protocol_store();
+    block_on(keys.store_session(&peer(), &SessionRecord::new_fresh())).unwrap();
+    storage.unreadable.store(true, Ordering::Relaxed);
+    let before = storage.changes.load(Ordering::Relaxed);
+
+    for kind in KINDS {
+        let (found, warnings) = warnings_of(|| read(&storage, kind));
+        assert!(found.as_ref().is_err_and(|e| e.contains("unreadable")), "{kind:?}: {found:?}");
+        assert_eq!(warnings, Vec::<String>::new(), "{kind:?}");
+    }
+    let pair = KeyPair::generate(&mut rand::rng());
+    block_on(async {
+        assert!(keys.signed_prekey_id().await.is_err());
+        assert!(keys.last_resort_kyber_prekey_id().await.is_err());
+        assert!(keys.save_pre_key(3.into(), &PreKeyRecord::new(3.into(), &pair)).await.is_err());
+        assert!(keys.remove_pre_key(3.into()).await.is_err());
+    });
+    assert!(store.flush_sessions().is_err());
+    assert_eq!(store.session_dirty_len(), 1, "the session is still to be written");
+    block_on(async {
+        assert!(keys.delete_session(&peer()).await.is_err());
+        assert!(keys.delete_all_sessions(&peer_id()).await.is_err());
+    });
+    assert_eq!(storage.changes.load(Ordering::Relaxed), before, "something was written");
+}
+
+#[test]
+fn a_damaged_registration_or_identity_is_an_error() {
+    let storage = Arc::new(Storage::default());
+    let store = PddbStore::new(storage.clone());
+    let mut rng = rand::rng();
+    let (aci, pni) = (store.aci_protocol_store(), store.pni_protocol_store());
+    let registration = serde_json::json!({
+        "signal_servers": "Production", "device_name": "test",
+        "phone_number": serde_json::to_value(phonenumber::parse(None, "+15555550100").unwrap()).unwrap(),
+        "uuid": "00000000-0000-4000-8000-000000000001", "pni": "00000000-0000-4000-8000-000000000002",
+        "password": "test", "device_id": 2, "registration_id": 1, "pni_registration_id": 2,
+        "profile_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    });
+    storage.put(state::DICT, "registration", registration.to_string().as_bytes()).unwrap();
+    block_on(async {
+        store.set_aci_identity_key_pair(IdentityKeyPair::generate(&mut rng)).await.unwrap();
+        store.set_pni_identity_key_pair(IdentityKeyPair::generate(&mut rng)).await.unwrap();
+        store.store_master_key(Some(&MasterKey::from_slice(&[7; 32]).unwrap())).await.unwrap();
+        let key = *IdentityKeyPair::generate(&mut rng).identity_key();
+        for mut keys in [aci.clone(), pni.clone()] {
+            keys.save_identity(&peer(), &key).await.unwrap();
+        }
+    });
+    let is_error = || {
+        block_on(async {
+            [
+                store.load_registration_data().await.is_err(),
+                aci.get_identity_key_pair().await.is_err(),
+                pni.get_identity_key_pair().await.is_err(),
+                store.fetch_master_key().await.is_err(),
+                aci.get_identity(&peer()).await.is_err(),
+                pni.get_identity(&peer()).await.is_err(),
+            ]
+        })
+    };
+    assert_eq!(is_error(), [false; 6]);
+    let contact = |identity| {
+        let dict = dict_identity(identity);
+        let key = storage.list_keys(&dict).unwrap().remove(0);
+        (dict, key)
+    };
+    let places = [
+        (state::DICT.to_string(), "registration".to_string()),
+        (state::DICT.to_string(), "aci_identity_key_pair".to_string()),
+        (state::DICT.to_string(), "pni_identity_key_pair".to_string()),
+        (state::DICT.to_string(), "master_key".to_string()),
+        contact(Aci),
+        contact(Pni),
+    ];
+    for (i, (dict, key)) in places.iter().enumerate() {
+        let whole = storage.get(dict, key).unwrap().unwrap();
+        let n = whole.len();
+        for bytes in cut(&whole, &[0, 1, n / 2, n - 1]) {
+            if key == "master_key" && bytes.len() == n {
+                continue;
+            }
+            storage.put(dict, key, &bytes).unwrap();
+            let mut expected = [false; 6];
+            expected[i] = true;
+            assert_eq!(is_error(), expected, "{dict} {key}, {} of {n} bytes", bytes.len());
+        }
+        storage.put(dict, key, &whole).unwrap();
+    }
+}

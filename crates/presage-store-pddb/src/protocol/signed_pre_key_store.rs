@@ -4,7 +4,7 @@ use presage::libsignal_service::protocol::{
 };
 
 use super::{PddbProtocolStore, dict_signed_prekey, protocol_backend_err};
-use crate::list_keys_as_u32s;
+use crate::{get_or_absent, list_keys_as_u32s};
 
 #[async_trait(?Send)]
 impl SignedPreKeyStore for PddbProtocolStore {
@@ -12,15 +12,7 @@ impl SignedPreKeyStore for PddbProtocolStore {
         &self,
         signed_prekey_id: SignedPreKeyId,
     ) -> Result<SignedPreKeyRecord, SignalProtocolError> {
-        let dict = dict_signed_prekey(self.identity);
-        let key = u32::from(signed_prekey_id).to_string();
-        let bytes = self
-            .store
-            .backend
-            .get(&dict, &key)
-            .map_err(protocol_backend_err)?
-            .ok_or(SignalProtocolError::InvalidSignedPreKeyId)?;
-        SignedPreKeyRecord::deserialize(&bytes)
+        load_signed_pre_key(self, signed_prekey_id)?.ok_or(SignalProtocolError::InvalidSignedPreKeyId)
     }
 
     async fn save_signed_pre_key(
@@ -33,6 +25,19 @@ impl SignedPreKeyStore for PddbProtocolStore {
         let bytes = record.serialize()?;
         self.store.backend.put(&dict, &key, &bytes).map_err(protocol_backend_err)
     }
+}
+
+pub(super) fn load_signed_pre_key(
+    store: &PddbProtocolStore,
+    id: SignedPreKeyId,
+) -> Result<Option<SignedPreKeyRecord>, SignalProtocolError> {
+    let dict = dict_signed_prekey(store.identity);
+    get_or_absent(&*store.store.backend, &dict, &u32::from(id).to_string(), |bytes| {
+        // An empty or shortened record can decode; its keys are then missing.
+        let record = SignedPreKeyRecord::deserialize(bytes)?;
+        record.key_pair().map(|_| record)
+    })
+    .map_err(protocol_backend_err)
 }
 
 pub(super) fn count_signed_pre_keys(store: &PddbProtocolStore) -> Result<usize, SignalProtocolError> {

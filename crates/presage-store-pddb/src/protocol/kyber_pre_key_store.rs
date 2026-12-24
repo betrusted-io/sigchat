@@ -35,7 +35,7 @@ pub(super) fn load_envelope(
 ) -> Result<Option<KyberStored>, SignalProtocolError> {
     let dict = dict_kyber_prekey(proto.identity);
     let key = u32::from(id).to_string();
-    backend_get_json_protocol(&*proto.store.backend, &dict, &key, "decode kyber envelope")
+    backend_get_json_protocol(&*proto.store.backend, &dict, &key)
 }
 
 #[async_trait(?Send)]
