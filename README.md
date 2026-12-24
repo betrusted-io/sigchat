@@ -122,10 +122,11 @@ Known weaknesses:
   remove the device under Linked devices in Signal on your phone. That
   stops the device from connecting. It does not change the account's
   identity key, which the device held as well.
-- sigchat expects to be alone in the storage. If a second PDDB basis is
-  open while you link or use sigchat, the account's data is written
-  there, and it is not found again without it. Use sigchat with the
-  system basis only.
+- sigchat keeps the account in the storage's system basis only. Version
+  1.0.0 wrote it into whichever PDDB basis was unlocked last, so a device
+  that used it with a second basis open may hold Signal data there. This
+  version says so and does not use that data; see
+  [FAQ.md](FAQ.md#what-does-signal-data-lies-in-the-pddb-basis-mean).
 - The time server's answer in the clock check is not authenticated, so
   whoever controls the network can choose the time it offers;
   [FAQ.md](FAQ.md#why-does-sigchat-ask-change-the-clock) says within
