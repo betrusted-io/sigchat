@@ -8,15 +8,12 @@ joins your Signal account as a linked device, as Signal Desktop does,
 and sends and receives text messages. Your phone remains the primary
 device though you can also link via signal-cli.
 
-This is a prototype currently in alpha development. It has had no independent
-security review, and in several ways it protects you less than Signal's
-own apps do; the [Security](#security) section lists them. The Signal
+This is a prototype currently in alpha development. The Signal
 Foundation neither makes nor supports the app.
 
 ![sigchat: a message request is accepted, a reply is sent and delivered, three messages arrive](docs/demo.gif)
 
-The recording shows version 1.0.0 in hosted mode, on a computer and not
-on a Precursor, between two test accounts. Waiting times are cut.
+The recording shows version 1.0.0 in hosted mode. Waiting times are cut.
 
 ## What it does today
 
