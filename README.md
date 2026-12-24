@@ -13,6 +13,11 @@ security review, and in several ways it protects you less than Signal's
 own apps do; the [Security](#security) section lists them. The Signal
 Foundation neither makes nor supports the app.
 
+![sigchat: a message request is accepted, a reply is sent and delivered, three messages arrive](docs/demo.gif)
+
+The recording shows version 1.0.0 in hosted mode, on a computer and not
+on a Precursor, between two test accounts. Waiting times are cut.
+
 ## Running it
 
 There is no ready-made image. You build sigchat together with Xous, and
