@@ -1049,7 +1049,7 @@ fn show_help(sigchat: &SigChat) {
 const ACCOUNT_UNREADABLE_TEXT: &str = "sigchat cannot read the account stored on this device.\n\nNothing was deleted, and the account may still be good. Restart the device, enter your PIN when asked, and open sigchat again.";
 
 fn start_link(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
-    match look_elsewhere(&app.pddb) {
+    match look_and_log(&app.pddb) {
         Ok(found) if refuses_link(&found) => {
             log::info!("sigchat/basis: link refused");
             sigchat.notify(&elsewhere_text(&found).unwrap_or_default());
@@ -1222,13 +1222,30 @@ fn look_elsewhere(storage: &impl WipeStorage) -> std::io::Result<Elsewhere> {
     Ok(if linked { Elsewhere::Leftovers(holding) } else { Elsewhere::OnlyThere(holding) })
 }
 
+fn look_and_log(storage: &impl WipeStorage) -> std::io::Result<Elsewhere> {
+    let start = std::time::Instant::now();
+    let found = look_elsewhere(storage)?;
+    log::info!("{}", look_line(start.elapsed().as_millis(), &found));
+    Ok(found)
+}
+
+fn look_line(ms: u128, found: &Elsewhere) -> String {
+    let (word, bases) = match found {
+        Elsewhere::Nothing => ("nothing", 0),
+        Elsewhere::Leftovers(bases) => ("leftovers", bases.len()),
+        Elsewhere::OnlyThere(bases) => ("only-there", bases.len()),
+        Elsewhere::SystemLocked => ("system-locked", 0),
+    };
+    format!("sigchat/basis: look ms={} found={} bases={}", ms, word, bases)
+}
+
 fn look_once(storage: &impl WipeStorage, looked: &mut Vec<Vec<String>>) -> std::io::Result<Elsewhere> {
     let mut bases = storage.bases();
     bases.sort();
     if looked.contains(&bases) {
         return Ok(Elsewhere::Nothing);
     }
-    let found = look_elsewhere(storage)?;
+    let found = look_and_log(storage)?;
     looked.push(bases);
     Ok(found)
 }
@@ -3734,6 +3751,18 @@ mod tests {
         assert_eq!(look_once(&first, &mut looked).unwrap(), Elsewhere::Leftovers(second()));
         let swapped = FakePddb::new(&[LINKED, three, two]);
         assert_eq!(look_once(&swapped, &mut looked).unwrap(), Elsewhere::Nothing);
+    }
+
+    #[test]
+    fn the_log_line_of_a_look_counts_the_bases_and_names_none() {
+        for (found, expected) in [
+            (Elsewhere::Nothing, "sigchat/basis: look ms=12 found=nothing bases=0"),
+            (Elsewhere::Leftovers(second()), "sigchat/basis: look ms=12 found=leftovers bases=1"),
+            (Elsewhere::OnlyThere(second()), "sigchat/basis: look ms=12 found=only-there bases=1"),
+            (Elsewhere::SystemLocked, "sigchat/basis: look ms=12 found=system-locked bases=0"),
+        ] {
+            assert_eq!(look_line(12, &found), expected);
+        }
     }
 
     #[test]
