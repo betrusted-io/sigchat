@@ -91,6 +91,10 @@ class CapabilityParity(unittest.TestCase):
         for name, sources in {
             "empty": ("",),
             "no entries": ("<html>moved</html>",),
+            "an entry of a new shape": (good.replace("SELF, true)", "SELF, true, 2)"),),
+            "an entry over several lines": (good.replace('NEEDED("', 'NEEDED(\n      "'),),
+            "two entries on one line": (good.replace(",\n", ", "),),
+            "a name that is not in quotes": (good.replace('"neededThing"', "Names.NEEDED"),),
             "no link struct": (good, "// moved\n"),
             "no device struct": (good, LINK, "// moved\n"),
             "no default": (good, LINK.split("impl")[0]),

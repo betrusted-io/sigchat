@@ -76,6 +76,10 @@ def parse_server(java):
     if not caps:
         die("parsed 0 enum entries from DeviceCapability.java "
             "(server-side refactor? regex needs updating)")
+    entries = len(re.findall(r'^\s*[A-Z_0-9]+\(|\(\s*"', java, re.M))
+    if len(caps) != entries:
+        die(f"parsed {len(caps)} of {entries} enum entries from DeviceCapability.java "
+            "(regex needs updating)")
     return caps
 
 def camel(snake):
