@@ -18,6 +18,27 @@ Foundation neither makes nor supports the app.
 The recording shows version 1.0.0 in hosted mode, on a computer and not
 on a Precursor, between two test accounts. Waiting times are cut.
 
+## What it does today
+
+| | |
+|---|---|
+| Account | linked from your phone, as a linked device; it cannot register one |
+| Text with one person | read and write, with marks for sent and delivered |
+| Groups | read only; marks appear only on what you wrote to the group on your phone |
+| First message from someone new | arrives as a request that you accept or delete; sigchat cannot block anyone |
+| Starting a conversation | by username (not tried on the device) or account identifier, not by phone number |
+| Messages kept | the five most recent over all conversations, and none after a restart |
+| Contacts | not taken from your phone; names come from Signal profiles |
+| Pictures, voice notes, stickers, reactions, calls | not shown; a picture with a caption appears as its caption only |
+| Edited, deleted and disappearing messages | the text stays as it first came |
+| Notice of a new message | the device vibrates, but not for a request |
+| Safety numbers | cannot be shown or compared |
+| Language | English |
+
+The table is read from the source. [What works](#what-works) says what
+was seen on a device, and [What does not work](#what-does-not-work) has
+the details of the limits.
+
 ## Running it
 
 There is no ready-made image. You build sigchat together with Xous, and
@@ -33,11 +54,12 @@ There is no ready-made image. You build sigchat together with Xous, and
 
 [FAQ.md](FAQ.md) then says how to use it, from the first message on.
 
-You need a Linux computer with about 30 GB of free disk and a phone with
-Signal on it. For the device you also need a Precursor, a 2.4 GHz Wi-Fi
+You need a Linux computer with about 30 GB of free disk. A phone with
+Signal on it is needed for linking, not for looking at sigchat on the
+computer. For the device you also need a Precursor, a 2.4 GHz Wi-Fi
 network, and a Raspberry Pi with the Precursor debug board or only a USB
-cable. All device tests so far used one Precursor of the hardware
-revision PVT2.
+data cable. The way with only a USB cable has not been tried yet. All
+device tests so far used one Precursor of the hardware revision PVT2.
 
 Before you start:
 
@@ -49,7 +71,10 @@ Before you start:
   password manager included. It does not write to your stored data, the
   loader, the gateware or the EC firmware. BUILDING.md says
   [what to do first](BUILDING.md#before-you-flash), a backup included,
-  and [how to go back](BUILDING.md#going-back).
+  and [how to go back](BUILDING.md#going-back). The return to the stock
+  system has not been tried from a sigchat build. The
+  [list of words](BUILDING.md#words-on-this-page) explains loader,
+  gateware and EC.
 
 ## What works
 
@@ -80,7 +105,8 @@ task again after a fault.
 
 ## What does not work
 
-- Groups. Messages sent to a group are shown and cannot be answered.
+The [table](#what-it-does-today) names more limits, such as groups.
+
 - History. sigchat shows the five most recent messages, counted across
   all conversations, and keeps none of them: after a restart the list is
   empty. A sixth message pushes out the oldest, read or not, and one of

@@ -12,26 +12,33 @@ differ in detail.
 
 1. Open sigchat: the centre key, "Switch to App...", "sigchat". The
    first screen shows "(not linked)".
-2. If a question "Change the clock?" comes up, see
+2. If the question "Change the clock?" comes up on a Precursor, see
    [below](#why-does-sigchat-ask-change-the-clock). If you are not
    sure, choose No.
 3. [Link sigchat to your account](#how-do-i-link-sigchat-to-my-account).
    This uses your real Signal account; the [README](README.md#security)
    says what that means.
 4. The conversation list is empty at first: sigchat gets neither your
-   contacts nor your earlier messages. A conversation appears when
-   someone writes to you. One that you begin on your phone should
-   appear too, some seconds after you send; that has not been tried
-   with this version.
-5. Up and down choose a conversation, right or Enter opens it. Type,
-   and Enter sends. F2 goes back to the list.
+   contacts nor your earlier messages.
 
-After each start sigchat shows its first screen; Enter or F2 leads to
-the list, and no key leads back. From then on, trouble with the
-connection is shown in the line at the top.
+For the first message, take the way that was seen on a Precursor, with
+earlier builds:
 
-A first message from another person arrives as a
-[message request](#what-is-a-message-request).
+1. Ask someone you have already written to in Signal to write to you. A
+   first message from someone who has only your phone number does not
+   arrive. The message appears in the list as a
+   [message request](#what-is-a-message-request), marked with `?`.
+2. Up and down choose it, and right or Enter opens it.
+3. Press right to accept.
+4. Type your answer, and Enter sends it. F2 goes back to the list.
+
+[How do I write to someone new?](#how-do-i-write-to-someone-new) has the
+other ways.
+
+After each start sigchat shows its first screen, with your own phone
+number in full once it is linked. Enter or F2 leads to the list, and no
+key leads back. From then on, trouble with the connection is shown in the
+line at the top.
 
 ## Linking
 
@@ -157,9 +164,10 @@ most 20 open requests and drops the oldest for a new one.
 sigchat does not know the name yet. It takes the name from the sender's
 Signal profile, which it fetches when a message from them arrives. If
 that fails, you see the phone number if sigchat has it, or `uuid:` and
-the first eight characters of the account identifier. sigchat tries
-again when that person writes again, and the name can appear one message
-later.
+the first eight characters of the account identifier, and sigchat does
+not ask again for that person until it is restarted. If the profile
+came back without a name, sigchat asks again when that person next
+writes, and the name can appear one message later.
 
 sigchat does not ask your phone for your contacts, so do not expect the
 names you gave people there.
@@ -172,17 +180,42 @@ pushes out the oldest, whether you have read it or not. After a restart the
 list is empty until something new arrives, and requests you had not
 answered are gone from it too.
 
+A conversation leaves the list with its last message, and comes back with
+the next one. While a conversation is open, more than five messages can
+stand on the screen; when you open it again, only those that are left of
+the five are there.
+
 ### Why did a message not arrive?
 
 - It had no text. Pictures, voice notes, stickers and reactions are not
-  shown.
+  shown. A picture with a caption appears as its caption only, and
+  nothing marks that a picture is missing.
 - It was a first message from someone who has only your phone number.
   Write to them first.
 - It is waiting as a message request.
 - sigchat is not [connected](#sigchat-does-not-connect-what-can-i-check).
 
-Messages to a group are shown, but you cannot reply to them. A long
-message is cut after about 2900 characters and then ends in "…".
+Messages to a group are shown, but you cannot reply to them.
+
+### Why is a long message cut?
+
+By the source, there are two limits. What does not fit on one screen is
+not drawn, and nothing marks that. Apart from that, sigchat keeps about
+2900 characters of a message from someone else, fewer in scripts other
+than Latin, and then ends it in "…". The first limit has not been tried;
+a unit test covers the second.
+
+### How do I notice a new message?
+
+By the source:
+
+- The device vibrates twice, whichever app is open. It does not vibrate
+  for a [message request](#what-is-a-message-request), so look at the
+  list for those.
+- In the list, a conversation with unread messages has a `*` before its
+  name and their number in brackets, such as `(2)`.
+- The line at the top of sigchat ends in the number for all
+  conversations, such as `(2 unread)`. Requests are not counted there.
 
 ### What do the marks on my messages mean?
 
@@ -239,6 +272,11 @@ If they differ by more than five minutes, it shows both times and asks.
 - Yes sets the clock to the network's time.
 - No, which is selected at first, leaves the clock alone. sigchat does
   not ask again until its next start.
+
+If sigchat [does not connect](#sigchat-does-not-connect-what-can-i-check)
+after you answered No, the clock may really be wrong. Compare it with a
+watch. If it is, set it by hand as described below, or restart the
+Precursor and answer Yes.
 
 The server's answer is not authenticated. Whoever controls the network
 can choose the time it offers, within limits: not before sigchat was
