@@ -7,10 +7,9 @@ use presage::libsignal_service::protocol::{
 
 use super::{
     PddbProtocolStore, dict_kyber_prekey,
-    kyber_pre_key_store::{KyberStored, load_envelope, store_envelope},
+    kyber_pre_key_store::{KyberStored, last_resort_ids, load_envelope, store_envelope},
     protocol_backend_err,
 };
-use crate::list_keys_as_u32s;
 
 #[async_trait(?Send)]
 impl KyberPreKeyStoreExt for PddbProtocolStore {
@@ -23,10 +22,8 @@ impl KyberPreKeyStoreExt for PddbProtocolStore {
     }
 
     async fn load_last_resort_kyber_pre_keys(&self) -> Result<Vec<KyberPreKeyRecord>, SignalProtocolError> {
-        let dict = dict_kyber_prekey(self.identity);
-        let ids = list_keys_as_u32s(&*self.store.backend, &dict).map_err(protocol_backend_err)?;
         let mut out = Vec::new();
-        for id in ids {
+        for id in last_resort_ids(self)? {
             if let Some(KyberStored { record, is_last_resort: true }) =
                 load_envelope(self, KyberPreKeyId::from(id))?
             {

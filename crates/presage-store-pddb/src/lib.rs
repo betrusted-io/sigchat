@@ -55,6 +55,8 @@ pub struct PddbStore {
 
     pub(crate) session_dirty: Arc<Mutex<HashSet<protocol::session_store::SessionKey>>>,
 
+    pub(crate) kyber_last_resort: Arc<Mutex<HashMap<(IdentityType, u32), bool>>>,
+
     pub(crate) trust_new_identities: OnNewIdentity,
 }
 
@@ -65,6 +67,7 @@ impl PddbStore {
             buffering: None,
             session_cache: Arc::new(Mutex::new(HashMap::new())),
             session_dirty: Arc::new(Mutex::new(HashSet::new())),
+            kyber_last_resort: Arc::new(Mutex::new(HashMap::new())),
             trust_new_identities: OnNewIdentity::Trust,
         }
     }
@@ -77,6 +80,7 @@ impl PddbStore {
             buffering: Some(buffering),
             session_cache: Arc::new(Mutex::new(HashMap::new())),
             session_dirty: Arc::new(Mutex::new(HashSet::new())),
+            kyber_last_resort: Arc::new(Mutex::new(HashMap::new())),
             trust_new_identities: OnNewIdentity::Trust,
         }
     }

@@ -1101,7 +1101,7 @@ fn wipe_and_quit(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, que
 fn logged_out(app: &mut AppStub, sigchat: &SigChat) {
     flush_holds(app, sigchat, FlushCause::Terminal);
     let wipe_quit = app.wipe_quit_pending;
-    app.reqs.wipe();
+    app.reqs.clear();
     app.reset_to_unlinked();
     app.clear_status();
     if wipe_quit {
@@ -1139,7 +1139,7 @@ enum Wipe {
 
 fn wipe_every_open_basis(storage: &impl WipeStorage) -> Wipe {
     let bases = storage.bases();
-    if bases.is_empty() {
+    if !bases.iter().any(|b| b == pddb::PDDB_DEFAULT_SYSTEM_BASIS) {
         return Wipe::StorageLocked;
     }
     for basis in &bases {
@@ -1169,7 +1169,7 @@ fn wipe_every_open_basis(storage: &impl WipeStorage) -> Wipe {
     }
 }
 
-const WIPE_LOCKED_TEXT: &str = "Nothing was wiped.\n\nThe storage (PDDB) is locked, so sigchat cannot delete its data. Choose 'Wipe and quit' again and enter your PIN when asked.";
+const WIPE_LOCKED_TEXT: &str = "Nothing was wiped.\n\nThe system basis of the storage (PDDB) is locked, so sigchat cannot delete all its data. Restart the device, enter your PIN when asked, and choose 'Wipe and quit' again.\n\nUntil the restart, sigchat receives no messages.";
 
 const WIPE_UNCHECKED_TEXT: &str = "The wipe is not complete.\n\nsigchat could not check what is left. Signal data may still be on this device. Choose 'Wipe and quit' again.";
 
@@ -3513,6 +3513,21 @@ mod tests {
     #[test]
     fn a_wipe_of_a_locked_storage_does_not_say_complete() {
         assert_eq!(wipe_every_open_basis(&FakePddb::new(&[])), Wipe::StorageLocked);
+    }
+
+    #[test]
+    fn a_wipe_with_the_system_basis_locked_deletes_nothing() {
+        let pddb = FakePddb::new(&[("second", &["signal.state", "sigchat.dialogue"])]);
+        assert_eq!(wipe_every_open_basis(&pddb), Wipe::StorageLocked);
+        assert_eq!(pddb.dicts(None).unwrap(), ["signal.state", "sigchat.dialogue"]);
+        assert!(WIPE_LOCKED_TEXT.contains("Restart the device, enter your PIN"));
+        assert!(WIPE_LOCKED_TEXT.contains("Until the restart, sigchat receives no messages."));
+    }
+
+    #[test]
+    fn the_closing_text_claims_only_the_storage_that_is_open() {
+        assert!(WIPE_COMPLETE_TEXT.contains("covers the storage that is unlocked now"));
+        assert!(WIPE_COMPLETE_TEXT.contains("unlock that basis and wipe again"));
     }
 
     #[test]

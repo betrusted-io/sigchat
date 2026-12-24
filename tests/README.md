@@ -25,7 +25,7 @@ tests/ci/run.sh t0 t1
 
 | Tier | What it does |
 |---|---|
-| `t0` | `cargo metadata --locked`, rustfmt on all five crates, trailing whitespace, shell syntax, and a check that no log call prints an account identifier or message text in full |
+| `t0` | `cargo metadata --locked`, rustfmt on all five crates, trailing whitespace, shell syntax, a check that no log call prints an account identifier or message text in full, and the tests of the capability check described below |
 | `t1` | `cargo check` and the unit tests of every crate, with the feature `hosted` |
 | `t3` | release build of sigchat for the device; needs the [Xous library](../BUILDING.md#pin-the-rust-toolchain) |
 | `deny` | `cargo deny` on advisories, bans and sources, but not licences; skipped with a message if cargo-deny is not installed |
@@ -50,7 +50,9 @@ demand. `renode-ci.yml` builds an image and runs the smoke robot, which
 checks only that the image boots and sigchat starts.
 `capability-parity.yml` compares the capabilities that Signal's server
 knows, the features a device can say it supports, with those sigchat
-sends when it links.
+sends when it links. It fails when the server requires one that sigchat
+does not send, or when it cannot read the lists. Other differences are
+warnings on the page of the run.
 
 ## Hosted mode
 

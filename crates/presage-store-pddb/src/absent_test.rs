@@ -19,7 +19,7 @@ use crate::protocol::{
 use crate::{Error, KvBackend, MockBackend, PddbStore, state};
 
 // A damaged read in a thread that does not listen can switch the warning off for the whole process.
-static DAMAGED_READS: Mutex<()> = Mutex::new(());
+pub(crate) static DAMAGED_READS: Mutex<()> = Mutex::new(());
 
 const PEER: &str = "00000000-0000-4000-8000-000000000003";
 const KINDS: [Kind; 6] =
