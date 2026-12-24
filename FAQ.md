@@ -299,8 +299,9 @@ answers to message requests, and whatever messages an earlier build
 stored, and it cannot be undone. sigchat then looks at what is left. It
 says "Signal data wiped" only if nothing is, and closes; restart the
 Precursor before you use it again. If it says that the wipe is not
-complete, or that nothing was wiped because the storage is locked,
-repeat it and enter your PIN when asked.
+complete, repeat it. If it says that nothing was wiped because the system
+basis is locked, restart the Precursor, enter your PIN when asked, and
+repeat it.
 
 The wipe covers the storage that is unlocked at that moment. If you
 ever used version 1.0.0 while another PDDB basis was open, unlock that

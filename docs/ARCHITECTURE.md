@@ -169,7 +169,8 @@ When you change this:
   is written at the next of the moments above.
 - "Wipe and quit" first ends the worker, then deletes every dictionary
   whose name begins with `signal.` or `sigchat.` in every basis that is
-  open, lists again, and says "wiped" only when none is left.
+  open, lists again, and says "wiped" only when none is left. While the
+  system basis is locked it deletes nothing and says so.
 - Every request of the store names the system basis, `.System`. Version
   1.0.0 named none, and the PDDB then writes to the basis that was opened
   last. So the app looks into the other open bases when it comes to the

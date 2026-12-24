@@ -1160,7 +1160,7 @@ enum Wipe {
 
 fn wipe_every_open_basis(storage: &impl WipeStorage) -> Wipe {
     let bases = storage.bases();
-    if bases.is_empty() {
+    if !bases.iter().any(|b| b == SYSTEM_BASIS) {
         return Wipe::StorageLocked;
     }
     for basis in &bases {
@@ -1277,7 +1277,7 @@ fn notice_elsewhere(app: &mut AppStub, sigchat: &SigChat) {
     }
 }
 
-const WIPE_LOCKED_TEXT: &str = "Nothing was wiped.\n\nThe storage (PDDB) is locked, so sigchat cannot delete its data. Choose 'Wipe and quit' again and enter your PIN when asked.";
+const WIPE_LOCKED_TEXT: &str = "Nothing was wiped.\n\nThe system basis of the storage (PDDB) is locked, so sigchat cannot delete the account. Restart the device, enter your PIN when asked, and choose 'Wipe and quit' again.";
 
 const WIPE_UNCHECKED_TEXT: &str = "The wipe is not complete.\n\nsigchat could not check what is left. Signal data may still be on this device. Choose 'Wipe and quit' again.";
 
@@ -3650,6 +3650,13 @@ mod tests {
     #[test]
     fn a_wipe_of_a_locked_storage_does_not_say_complete() {
         assert_eq!(wipe_every_open_basis(&FakePddb::new(&[])), Wipe::StorageLocked);
+    }
+
+    #[test]
+    fn a_wipe_with_the_system_basis_locked_does_not_say_complete() {
+        let pddb = FakePddb::new(&[("second", &["signal.state"])]);
+        assert_eq!(wipe_every_open_basis(&pddb), Wipe::StorageLocked);
+        assert_eq!(pddb.dicts(None).unwrap(), ["signal.state"]);
     }
 
     const LINKED: (&str, &[&str]) = (".System", &["signal.state", "sigchat.dialogue", "wifi.networks"]);
