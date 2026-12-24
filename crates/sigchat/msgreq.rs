@@ -270,13 +270,10 @@ impl RequestStore {
         self.pending.iter().map(|(u, p)| (*u, p))
     }
 
-    pub fn wipe(&mut self) {
+    pub fn clear(&mut self) {
         self.states.clear();
         self.pending.clear();
         self.arrivals.clear();
-        if let Err(e) = self.backend.delete_dict(DICT_REQUEST_STATE) {
-            log::warn!("sigchat/msgreq: request_state wipe failed ({})", e);
-        }
         self.loaded = true;
     }
 }
@@ -567,16 +564,15 @@ mod tests {
     }
 
     #[test]
-    fn wipe_clears_ram_and_dict() {
+    fn clear_forgets_the_answers_in_memory_and_deletes_nothing() {
         let backend = Arc::new(MockBackend::new());
         let mut a = store_over(&backend);
         a.buffer_pending(uuid_a(), msg("hi", 1), None);
         a.accept(uuid_b());
-        a.wipe();
+        a.clear();
         assert_eq!(a.state(uuid_a()), None);
         assert!(a.pending(uuid_a()).is_none());
-        let mut b = store_over(&backend);
-        assert_eq!(b.state(uuid_a()), None);
-        assert_eq!(b.state(uuid_b()), None);
+        assert_eq!(a.state(uuid_b()), None);
+        assert_eq!(store_over(&backend).state(uuid_b()), Some(RequestState::Accepted));
     }
 }
