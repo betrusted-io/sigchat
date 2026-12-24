@@ -57,8 +57,9 @@ rewrites every JSON file below the folder it is started in.
 - `src/http.rs` starts a thread and opens a connection for each request.
 - `src/ws_pump.rs` gives each WebSocket a reader and a writer thread and
   connects them to async code by channels. tungstenite cannot read and
-  write at once, so the two threads share it behind a lock. The socket's
-  read timeout of five seconds is what lets the writer in.
+  write at once, so the two threads share it behind a lock. The reader
+  waits for data without the lock and takes it only to read, so the
+  writer need not wait for a frame to arrive.
 
 ## presage-store-pddb
 
