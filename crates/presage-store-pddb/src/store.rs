@@ -26,6 +26,9 @@ impl Store for PddbStore {
         if let Ok(mut dirty) = self.session_dirty.lock() {
             dirty.clear();
         }
+        if let Ok(mut last_resort) = self.kyber_last_resort.lock() {
+            last_resort.clear();
+        }
 
         Ok(())
     }
