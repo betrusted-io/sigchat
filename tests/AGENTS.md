@@ -41,6 +41,12 @@ server does not require, or one that is gone there, is only a warning, so
 nobody is told of it who does not open the run. GitHub runs a schedule only
 from the default branch.
 
+What the server requires is decided by `isCapabilityDowngrade` in its
+`DeviceController.java`: entries with `preventDowngrade`, except those
+marked `ALWAYS_CAPABLE`. `linkDevice` in the same file also asks for
+`optionalPhoneNumber`, but only for accounts without a phone number. The
+check does not read that file.
+
 People and the workflows both call `ci/run.sh`, so that they cannot drift
 apart. No tier runs the hosted tests or the Renode robots. The `deny` tier
 fetches the advisory database; with `SIGCHAT_DENY_OFFLINE=1` it uses the

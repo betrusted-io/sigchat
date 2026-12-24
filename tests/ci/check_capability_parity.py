@@ -70,8 +70,8 @@ def pinned_fork_rev():
 
 def parse_server(java):
     caps = {}
-    for name, _mode, _vis, prevent, require in SERVER_ENUM_RE.findall(java):
-        caps[name] = {"preventDowngrade": prevent == "true",
+    for name, mode, _vis, prevent, require in SERVER_ENUM_RE.findall(java):
+        caps[name] = {"preventDowngrade": prevent == "true" and mode != "ALWAYS_CAPABLE",
                       "requireForNewDevices": require == "true"}
     if not caps:
         die("parsed 0 enum entries from DeviceCapability.java "
@@ -161,8 +161,7 @@ def main():
               f"{len(failures)} failure(s), {len(warnings)} warning(s)")
         sys.exit(1)
     print(f"\ncapability parity OK: {len(warnings)} warning(s); "
-          "all preventDowngrade/requireForNewDevices caps default true in "
-          "LinkCapabilities")
+          "all caps that the server requires default true in LinkCapabilities")
 
 if __name__ == "__main__":
     main()

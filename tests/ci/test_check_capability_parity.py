@@ -86,6 +86,12 @@ class CapabilityParity(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(len(marked(lines, "error")), 1)
 
+    def test_a_capability_the_server_always_assumes_is_not_required(self):
+        code, lines = check(java(NEEDED, OPTIONAL, ("OLD", "oldThing", "ALWAYS_CAPABLE", "true")))
+        self.assertEqual(code, 0)
+        self.assertEqual(len(marked(lines, "warning")), 1)
+        self.assertEqual(marked(lines, "error"), [])
+
     def test_sources_that_cannot_be_read_are_an_error(self):
         good = java(NEEDED, OPTIONAL)
         for name, sources in {
