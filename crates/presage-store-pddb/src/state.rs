@@ -3,7 +3,7 @@ use presage::libsignal_service::protocol::{IdentityKeyPair, SenderCertificate};
 use presage::manager::RegistrationData;
 use presage::store::StateStore;
 
-use crate::{Error, PddbStore, backend_get_json, backend_put_json};
+use crate::{Error, PddbStore, backend_get_json, backend_put_json, get_or_absent};
 
 pub(crate) const DICT: &str = "signal.state";
 
@@ -37,10 +37,7 @@ impl StateStore for PddbStore {
     }
 
     async fn sender_certificate(&self) -> Result<Option<SenderCertificate>, Error> {
-        match self.backend.get(DICT, KEY_SENDER_CERTIFICATE)? {
-            Some(bytes) => Ok(Some(SenderCertificate::deserialize(&bytes)?)),
-            None => Ok(None),
-        }
+        get_or_absent(&*self.backend, DICT, KEY_SENDER_CERTIFICATE, SenderCertificate::deserialize)
     }
 
     async fn save_sender_certificate(&self, certificate: &SenderCertificate) -> Result<(), Error> {

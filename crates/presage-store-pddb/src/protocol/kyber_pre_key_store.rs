@@ -67,7 +67,7 @@ pub(super) fn load_envelope(
 ) -> Result<Option<KyberStored>, SignalProtocolError> {
     let dict = dict_kyber_prekey(proto.identity);
     let key = u32::from(id).to_string();
-    backend_get_json_protocol(&*proto.store.backend, &dict, &key, "decode kyber envelope")
+    backend_get_json_protocol(&*proto.store.backend, &dict, &key)
 }
 
 #[async_trait(?Send)]
@@ -383,16 +383,17 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_record_is_an_error_each_time() {
+    fn a_damaged_record_is_absent_each_time() {
+        let _alone = crate::absent_test::DAMAGED_READS.lock().unwrap();
         let (storage, store) = make();
         storage.put_as_version_1(IdentityType::Aci, 1, true);
         storage.records.put(&dict_kyber_prekey(IdentityType::Aci), "2", b"{\"record\":[8,").unwrap();
         let keys = store.aci_protocol_store();
         block_on(async {
             for _ in 0..2 {
-                assert!(keys.kyber_pre_keys_count(true).await.is_err());
-                assert!(keys.last_resort_kyber_prekey_id().await.is_err());
-                assert!(keys.load_last_resort_kyber_pre_keys().await.is_err());
+                assert_eq!(keys.kyber_pre_keys_count(true).await.unwrap(), 1);
+                assert_eq!(keys.last_resort_kyber_prekey_id().await.unwrap(), Some(1.into()));
+                assert_eq!(keys.load_last_resort_kyber_pre_keys().await.unwrap().len(), 1);
                 assert_eq!(keys.kyber_pre_keys_count(false).await.unwrap(), 2);
             }
         });
