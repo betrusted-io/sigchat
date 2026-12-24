@@ -141,8 +141,13 @@ impl MessageStore {
     }
 
     pub fn mark_receipt(&mut self, timestamps: &[u64], sender: Uuid) -> Vec<u64> {
-        let last = timestamps.iter().rev().take(RECEIPT_TIMESTAMPS_MAX);
-        last.copied().filter(|&ts| self.mark_send_delivered(ts, sender)).collect()
+        let mut marked = Vec::new();
+        for &ts in timestamps.iter().rev().take(RECEIPT_TIMESTAMPS_MAX) {
+            if !marked.contains(&ts) && self.mark_send_delivered(ts, sender) {
+                marked.push(ts);
+            }
+        }
+        marked
     }
 
     fn mark_send_delivered(&mut self, timestamp: u64, sender: Uuid) -> bool {
@@ -443,6 +448,13 @@ mod tests {
         let mut s = store();
         s.push_synced_outgoing(uuid_a(), "to the group".into(), 500, true);
         assert_eq!(s.mark_receipt(&[500], uuid_b()), [500]);
+    }
+
+    #[test]
+    fn a_timestamp_listed_a_hundred_times_marks_its_row_once() {
+        let mut s = store();
+        s.push_outgoing_pending(uuid_a(), "one".into(), 500);
+        assert_eq!(s.mark_receipt(&[500; 100], uuid_a()), [500]);
     }
 
     #[test]

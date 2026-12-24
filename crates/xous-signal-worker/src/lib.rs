@@ -26,6 +26,8 @@ const REFUSED_RETRY_DELAY: Duration = Duration::from_secs(600);
 const MAX_RESTART_DELAY: Duration = Duration::from_secs(300);
 const SESSION_WRITE_RETRY: Duration = Duration::from_secs(60);
 
+const RECEIPT_TIMESTAMPS_MAX: usize = 100;
+
 const NOT_LINKED: &str = "not linked yet";
 const STOPPED: &str = "Signal has stopped, restart the device";
 const NOT_CONNECTED: &str = "not connected to Signal, trying again";
@@ -402,11 +404,14 @@ fn keep_panics_off_the_screen() {
     });
 }
 
+type PendingSends =
+    std::collections::HashMap<u64, (presage::libsignal_service::protocol::ServiceId, std::time::Instant)>;
+
 #[derive(Default)]
 struct KeptState {
     receiving: bool,
     fetched_or_failed: std::collections::HashSet<presage::libsignal_service::prelude::Uuid>,
-    pending_unconfirmed_sends: std::collections::HashMap<u64, std::time::Instant>,
+    pending_unconfirmed_sends: PendingSends,
 }
 
 fn restart_delay(panics: u32) -> Duration { Duration::from_secs(1 << panics.min(16)).min(MAX_RESTART_DELAY) }
@@ -840,7 +845,7 @@ async fn process_received(
     store: &PddbStore,
     event_tx: &Sender<Event>,
     pending_profile_fetches: &mut Vec<(presage::libsignal_service::prelude::Uuid, [u8; 32])>,
-    pending_unconfirmed_sends: &mut std::collections::HashMap<u64, std::time::Instant>,
+    pending_unconfirmed_sends: &mut PendingSends,
 ) -> bool {
     use presage::libsignal_service::content::ContentBody;
     use presage::model::messages::Received;
@@ -857,18 +862,36 @@ async fn process_received(
         Received::Content(content) => {
             if let ContentBody::ReceiptMessage(rm) = &content.body {
                 use presage::libsignal_service::proto::receipt_message::Type as RType;
-                let rtype = RType::try_from(rm.r#type.unwrap_or_default()).unwrap_or(RType::Delivery);
                 let sender = content.metadata.sender.service_id_string();
+                let Some(rtype) = rm.r#type.and_then(|t| RType::try_from(t).ok()) else {
+                    log::warn!(
+                        "worker/receipt: unknown type={:?} from={} device={} ignored",
+                        rm.r#type,
+                        presage_store_pddb::log_id(&sender),
+                        content.metadata.sender_device,
+                    );
+                    return true;
+                };
+                let mut timestamps = Vec::new();
+                if rtype == RType::Delivery {
+                    let start = rm.timestamp.len().saturating_sub(RECEIPT_TIMESTAMPS_MAX);
+                    timestamps.extend_from_slice(&rm.timestamp[start..]);
+                    timestamps.sort_unstable();
+                    timestamps.dedup();
+                }
                 log::info!(
-                    "worker/receipt: type={:?} from={} device={} for_ts={:?}",
+                    "worker/receipt: type={:?} from={} device={} listed={} taken={}",
                     rtype,
                     presage_store_pddb::log_id(&sender),
                     content.metadata.sender_device,
-                    rm.timestamp,
+                    rm.timestamp.len(),
+                    timestamps.len(),
                 );
                 if rtype == RType::Delivery {
-                    for ts in &rm.timestamp {
-                        if pending_unconfirmed_sends.remove(ts).is_some() {
+                    for ts in &timestamps {
+                        let waiting = pending_unconfirmed_sends.get(ts);
+                        if waiting.is_some_and(|(recipient, _)| *recipient == content.metadata.sender) {
+                            pending_unconfirmed_sends.remove(ts);
                             log::info!(
                                 "worker/send: ts={} confirmed by DELIVERY receipt; emitting SendComplete \
                                  cause=delivery-receipt",
@@ -879,21 +902,10 @@ async fn process_received(
                             }
                         }
                     }
-                    if !rm.timestamp.is_empty() {
-                        for ts in &rm.timestamp {
-                            log::info!(
-                                "worker/receipt: emitting DeliveryReceipt ts={} peer={}",
-                                ts,
-                                presage_store_pddb::log_id(&sender),
-                            );
-                        }
-                        if event_tx
-                            .send(Event::DeliveryReceipt { timestamps: rm.timestamp.clone(), sender })
-                            .await
-                            .is_err()
-                        {
-                            return false;
-                        }
+                    if !timestamps.is_empty()
+                        && event_tx.send(Event::DeliveryReceipt { timestamps, sender }).await.is_err()
+                    {
+                        return false;
                     }
                 }
                 return true;
@@ -1037,16 +1049,15 @@ async fn process_received(
     }
 }
 
-async fn sweep_expired_pending_sends(
-    pending: &mut std::collections::HashMap<u64, std::time::Instant>,
-    event_tx: &Sender<Event>,
-) {
+async fn sweep_expired_pending_sends(pending: &mut PendingSends, event_tx: &Sender<Event>) {
     if pending.is_empty() {
         return;
     }
     let now = std::time::Instant::now();
-    let expired: Vec<u64> =
-        pending.iter().filter_map(|(ts, deadline)| if now >= *deadline { Some(*ts) } else { None }).collect();
+    let expired: Vec<u64> = pending
+        .iter()
+        .filter_map(|(ts, (_, deadline))| if now >= *deadline { Some(*ts) } else { None })
+        .collect();
     for ts in expired {
         pending.remove(&ts);
         log::info!(
@@ -1063,7 +1074,7 @@ async fn run_manager_op(
     manager: &mut Manager<PddbStore, Registered>,
     op: WorkerOp,
     event_tx: &Sender<Event>,
-    pending_unconfirmed_sends: &mut std::collections::HashMap<u64, std::time::Instant>,
+    pending_unconfirmed_sends: &mut PendingSends,
     pending_grace: std::time::Duration,
 ) {
     match op {
@@ -1110,7 +1121,7 @@ async fn handle_send(
     manager: &mut Manager<PddbStore, Registered>,
     send: InnerSend,
     event_tx: &Sender<Event>,
-    pending_unconfirmed_sends: &mut std::collections::HashMap<u64, std::time::Instant>,
+    pending_unconfirmed_sends: &mut PendingSends,
     pending_grace: std::time::Duration,
 ) {
     use futures::FutureExt;
@@ -1278,7 +1289,7 @@ async fn handle_send(
                 }
                 if retryable {
                     let deadline = std::time::Instant::now() + pending_grace;
-                    pending_unconfirmed_sends.insert(timestamp, deadline);
+                    pending_unconfirmed_sends.insert(timestamp, (recipient, deadline));
                     log::info!(
                         "worker/send: ts={} retries exhausted with WsClosing-shaped error; \
                          deferring SendError for {:?} pending delivery receipt",
@@ -1333,15 +1344,15 @@ mod tests {
 
     #[test]
     fn sweep_expired_pending_sends_emits_send_error_for_expired_entries_only() {
-        use std::collections::HashMap;
         use std::time::{Duration, Instant};
 
         let (event_tx, event_rx) = async_channel::bounded::<Event>(8);
-        let mut pending: HashMap<u64, Instant> = HashMap::new();
+        let mut pending = PendingSends::new();
+        let recipient = || test_metadata().destination;
         let now = Instant::now();
-        pending.insert(100, now - Duration::from_secs(1));
-        pending.insert(200, now + Duration::from_secs(60));
-        pending.insert(300, now - Duration::from_millis(1));
+        pending.insert(100, (recipient(), now - Duration::from_secs(1)));
+        pending.insert(200, (recipient(), now + Duration::from_secs(60)));
+        pending.insert(300, (recipient(), now - Duration::from_millis(1)));
 
         futures::executor::block_on(super::sweep_expired_pending_sends(&mut pending, &event_tx));
 
@@ -1466,6 +1477,7 @@ mod tests {
     use presage::libsignal_service::content::{
         Content, ContentBody, DataMessage, GroupContextV2, Metadata, SyncMessage, sync_message,
     };
+    use presage::libsignal_service::proto::ReceiptMessage;
     use presage::libsignal_service::protocol::{Aci, ServiceId};
 
     const MASTER_KEY: [u8; 32] = [7u8; 32];
@@ -1503,10 +1515,7 @@ mod tests {
         process_one_with_pending(body, &mut pending)
     }
 
-    fn process_one_with_pending(
-        body: ContentBody,
-        pending: &mut std::collections::HashMap<u64, std::time::Instant>,
-    ) -> Vec<Event> {
+    fn process_one_with_pending(body: ContentBody, pending: &mut PendingSends) -> Vec<Event> {
         let store = PddbStore::with_mock_backend();
         let (event_tx, event_rx) = async_channel::bounded::<Event>(8);
         let content = Content::from_body(body, test_metadata());
@@ -1617,7 +1626,8 @@ mod tests {
 
         use presage::libsignal_service::proto::receipt_message::Type as RType;
         let mut pending = std::collections::HashMap::new();
-        pending.insert(333u64, Instant::now() + Duration::from_secs(30));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        pending.insert(333u64, (test_metadata().sender, deadline));
         let events = process_one_with_pending(receipt_message(RType::Delivery, &[333]), &mut pending);
         match events.as_slice() {
             [Event::SendComplete { timestamp: 333 }, Event::DeliveryReceipt { timestamps, .. }] => {
@@ -1626,6 +1636,62 @@ mod tests {
             other => panic!("unexpected events: {other:?}"),
         }
         assert!(pending.is_empty(), "grace-window entry must be consumed");
+    }
+
+    #[test]
+    fn a_receipt_from_someone_else_confirms_no_waiting_send() {
+        use presage::libsignal_service::proto::receipt_message::Type as RType;
+        let mut pending = std::collections::HashMap::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        pending.insert(333u64, (test_metadata().destination, deadline));
+        let events = process_one_with_pending(receipt_message(RType::Delivery, &[333]), &mut pending);
+        assert!(
+            matches!(events.as_slice(), [Event::DeliveryReceipt { .. }]),
+            "unexpected events: {events:?}"
+        );
+        assert!(pending.contains_key(&333), "the send still waits for its recipient");
+    }
+
+    #[test]
+    fn a_receipt_of_an_unknown_kind_emits_nothing() {
+        for kind in [None, Some(99)] {
+            let events = process_one(ContentBody::ReceiptMessage(ReceiptMessage {
+                r#type: kind,
+                timestamp: vec![444],
+            }));
+            assert!(events.is_empty(), "kind {kind:?}: unexpected events: {events:?}");
+        }
+    }
+
+    thread_local! {
+        static LOG_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    struct CountLines;
+
+    impl log::Log for CountLines {
+        fn enabled(&self, _: &log::Metadata) -> bool { true }
+
+        fn log(&self, _: &log::Record) { LOG_LINES.set(LOG_LINES.get() + 1); }
+
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn a_long_receipt_is_read_only_at_its_end_and_logged_once() {
+        use presage::libsignal_service::proto::receipt_message::Type as RType;
+        log::set_logger(&CountLines).unwrap();
+        log::set_max_level(log::LevelFilter::Info);
+        let mut listed: Vec<u64> = (1..=49_999).collect();
+        listed.push(49_950);
+        let events = process_one(receipt_message(RType::Delivery, &listed));
+        assert_eq!(LOG_LINES.get(), 2, "one line for the message and one for the receipt");
+        match events.as_slice() {
+            [Event::DeliveryReceipt { timestamps, .. }] => {
+                assert_eq!(timestamps, &(49_901..=49_999).collect::<Vec<u64>>());
+            }
+            other => panic!("{} unexpected events", other.len()),
+        }
     }
 
     #[test]
