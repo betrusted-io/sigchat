@@ -63,7 +63,7 @@ rewrites every JSON file below the folder it is started in.
 
 ## presage-store-pddb
 
-The store writes through the trait `KvBackend`, which has four
+The store writes through the trait `KvBackend`, which has five
 implementations:
 
 - `PddbBackend`, the real one. It needs the feature `pddb-backend`, which
@@ -74,6 +74,8 @@ implementations:
   `pddb-real`.
 - `BufferingBackend`, which wraps another one and collects the writes of
   one send.
+- `SkipUnchanged`, which wraps `PddbBackend` and does not write a record
+  whose stored bytes are already the new ones.
 
 `src/redact.rs` has the functions that shorten identifiers and texts for
 the log. The other crates use them too.

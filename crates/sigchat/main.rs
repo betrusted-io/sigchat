@@ -89,7 +89,7 @@ fn build_store() -> (PddbStore, bool, Arc<dyn KvBackend>) {
     match presage_store_pddb::PddbBackend::connect() {
         Ok(b) => {
             log::info!("sigchat: store=PDDB (real)");
-            let backend: Arc<dyn KvBackend> = Arc::new(b);
+            let backend: Arc<dyn KvBackend> = Arc::new(presage_store_pddb::SkipUnchanged::new(Arc::new(b)));
             (PddbStore::new_buffering(backend.clone()), true, backend)
         }
         Err(e) => {
