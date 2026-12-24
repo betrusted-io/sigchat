@@ -164,9 +164,10 @@ most 20 open requests and drops the oldest for a new one.
 sigchat does not know the name yet. It takes the name from the sender's
 Signal profile, which it fetches when a message from them arrives. If
 that fails, you see the phone number if sigchat has it, or `uuid:` and
-the first eight characters of the account identifier. sigchat tries
-again when that person writes again, and the name can appear one message
-later.
+the first eight characters of the account identifier, and sigchat does
+not ask again for that person until it is restarted. If the profile
+came back without a name, sigchat asks again when that person next
+writes, and the name can appear one message later.
 
 sigchat does not ask your phone for your contacts, so do not expect the
 names you gave people there.
