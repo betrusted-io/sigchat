@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 use presage::libsignal_service::protocol::SessionRecord;
 use presage::model::identity::OnNewIdentity;
 
+#[cfg(test)]
+mod absent_test;
 mod backend_mock;
 mod backend_none;
 mod backend_pddb;
@@ -15,6 +17,7 @@ mod protocol;
 #[cfg(feature = "pddb-backend")]
 mod put_truncate_smoke;
 mod redact;
+mod skip_unchanged;
 mod state;
 mod store;
 
@@ -28,6 +31,7 @@ pub use protocol::{IdentityType, PddbProtocolStore};
 #[cfg(feature = "pddb-backend")]
 pub use put_truncate_smoke::{SmokeResult, smoke_put_truncates};
 pub use redact::{log_id, log_private, log_text, redact_id, redact_text};
+pub use skip_unchanged::SkipUnchanged;
 pub use xous_pddb_ipc::SYSTEM_BASIS;
 
 pub trait KvBackend: Send + Sync + fmt::Debug {
@@ -52,6 +56,8 @@ pub struct PddbStore {
 
     pub(crate) session_dirty: Arc<Mutex<HashSet<protocol::session_store::SessionKey>>>,
 
+    pub(crate) kyber_last_resort: Arc<Mutex<HashMap<(IdentityType, u32), bool>>>,
+
     pub(crate) trust_new_identities: OnNewIdentity,
 }
 
@@ -62,6 +68,7 @@ impl PddbStore {
             buffering: None,
             session_cache: Arc::new(Mutex::new(HashMap::new())),
             session_dirty: Arc::new(Mutex::new(HashSet::new())),
+            kyber_last_resort: Arc::new(Mutex::new(HashMap::new())),
             trust_new_identities: OnNewIdentity::Trust,
         }
     }
@@ -74,6 +81,7 @@ impl PddbStore {
             buffering: Some(buffering),
             session_cache: Arc::new(Mutex::new(HashMap::new())),
             session_dirty: Arc::new(Mutex::new(HashSet::new())),
+            kyber_last_resort: Arc::new(Mutex::new(HashMap::new())),
             trust_new_identities: OnNewIdentity::Trust,
         }
     }
@@ -163,6 +171,23 @@ impl fmt::Debug for PddbStore {
             .field("trust_new_identities", &self.trust_new_identities)
             .finish_non_exhaustive()
     }
+}
+
+pub(crate) fn get_or_absent<T, E>(
+    backend: &dyn KvBackend,
+    dict: &str,
+    key: &str,
+    decode: impl FnOnce(&[u8]) -> Result<T, E>,
+) -> Result<Option<T>, Error> {
+    let Some(bytes) = backend.get(dict, key)? else {
+        return Ok(None);
+    };
+    let record = decode(&bytes).ok();
+    if record.is_none() {
+        // The decoder's error stays out of the log: it can quote the record.
+        tracing::warn!("{dict}/{}: {} bytes do not decode, read as absent", log_id(key), bytes.len());
+    }
+    Ok(record)
 }
 
 pub(crate) fn backend_get_json<T: for<'de> serde::Deserialize<'de>>(

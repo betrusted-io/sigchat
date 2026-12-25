@@ -103,9 +103,9 @@ not pushed out by a newer one.
    the first, and so does the message, unless the contact's profile key
    is known; then it goes over the second, which does not tell the
    server who sends. On each, a reader and a writer thread share the
-   connection behind a lock. The reader holds the lock while it waits
-   for a frame, for five seconds at most, so a write can wait about that
-   long.
+   connection behind a lock. The reader waits for data without the lock
+   and takes it only to read, for ten milliseconds at most when nothing
+   is there, so a write leaves almost at once.
 4. When the server has accepted both, the display changes to "sent". A
    delivery receipt from the person written to changes it to
    "delivered".
@@ -155,6 +155,11 @@ Messages are not stored. Builds before version 1.0.0 wrote every
 message to `signal.threads.<hash>` and sticker packs to
 `signal.sticker_packs`; this version leaves such records alone and can
 only delete them with a wipe.
+
+A session, a prekey or a sender certificate that does not decode, as an
+interrupted write can leave it, is logged and read as absent, so that a
+new one can be made. Reading does not delete it. An error of the PDDB
+stays an error, and so does a damaged registration or identity key.
 
 When you change this:
 

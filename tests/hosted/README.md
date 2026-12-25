@@ -31,6 +31,12 @@ the default device name included, and checks each step in the log.
   cargo build --locked --release -p sigchat --features pddb-real,hosted,link-uri-uart
   ```
 
+  After a link test, build again without `link-uri-uart` before you link
+  an account of your own;
+  [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md#the-serial-log) says
+  why. A hosted run prints the address in any case, so keep its output to
+  yourself.
+
 - Close any window named "Precursor". The tests refuse to start while one
   is open, because their keys could land in it.
 

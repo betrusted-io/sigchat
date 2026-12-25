@@ -6,12 +6,35 @@ open-hardware handheld that runs the
 [Xous](https://github.com/betrusted-io/xous-core) operating system. It
 joins your Signal account as a linked device, as Signal Desktop does,
 and sends and receives text messages. Your phone remains the primary
-device.
+device though you can also link via signal-cli.
 
-This is version 1.0.0. It is a prototype. It has had no independent
-security review, and in several ways it protects you less than Signal's
-own apps do; the [Security](#security) section lists them. Signal
-neither makes nor supports it.
+This is a prototype currently in alpha development. The Signal
+Foundation neither makes nor supports the app.
+
+![sigchat: a message request is accepted, a reply is sent and delivered, three messages arrive](docs/demo.gif)
+
+The recording shows version 1.0.0 in hosted mode. Waiting times are cut.
+
+## What it does today
+
+| | |
+|---|---|
+| Account | linked from your phone, as a linked device; it cannot register one |
+| Text with one person | read and write, with marks for sent and delivered |
+| Groups | read only; marks appear only on what you wrote to the group on your phone |
+| First message from someone new | arrives as a request that you accept or delete; sigchat cannot block anyone |
+| Starting a conversation | by username (not tried on the device) or account identifier, not by phone number |
+| Messages kept | the five most recent over all conversations, and none after a restart |
+| Contacts | not taken from your phone; names come from Signal profiles |
+| Pictures, voice notes, stickers, reactions, calls | not shown; a picture with a caption appears as its caption only |
+| Edited, deleted and disappearing messages | the text stays as it first came |
+| Notice of a new message | the device vibrates, but not for a request |
+| Safety numbers | cannot be shown or compared |
+| Language | English |
+
+The table is read from the source. [What works](#what-works) says what
+was seen on a device, and [What does not work](#what-does-not-work) has
+the details of the limits.
 
 ## Running it
 
@@ -28,11 +51,12 @@ There is no ready-made image. You build sigchat together with Xous, and
 
 [FAQ.md](FAQ.md) then says how to use it, from the first message on.
 
-You need a Linux computer with about 30 GB of free disk and a phone with
-Signal on it. For the device you also need a Precursor, a 2.4 GHz Wi-Fi
+You need a Linux computer with about 30 GB of free disk. A phone with
+Signal on it is needed for linking, not for looking at sigchat on the
+computer. For the device you also need a Precursor, a 2.4 GHz Wi-Fi
 network, and a Raspberry Pi with the Precursor debug board or only a USB
-cable. All device tests so far used one Precursor of the hardware
-revision PVT2.
+data cable. The way with only a USB cable has not been tried yet. All
+device tests so far used one Precursor of the hardware revision PVT2.
 
 Before you start:
 
@@ -44,7 +68,10 @@ Before you start:
   password manager included. It does not write to your stored data, the
   loader, the gateware or the EC firmware. BUILDING.md says
   [what to do first](BUILDING.md#before-you-flash), a backup included,
-  and [how to go back](BUILDING.md#going-back).
+  and [how to go back](BUILDING.md#going-back). The return to the stock
+  system has not been tried from a sigchat build. The
+  [list of words](BUILDING.md#words-on-this-page) explains loader,
+  gateware and EC.
 
 ## What works
 
@@ -75,7 +102,8 @@ task again after a fault.
 
 ## What does not work
 
-- Groups. Messages sent to a group are shown and cannot be answered.
+The [table](#what-it-does-today) names more limits, such as groups.
+
 - History. sigchat shows the five most recent messages, counted across
   all conversations, and keeps none of them: after a restart the list is
   empty. A sixth message pushes out the oldest, read or not, and one of
@@ -212,5 +240,6 @@ libsignal can be reused in other Xous projects.
 
 The sigchat code of 2023 and 2024 is kept on the branch
 [legacy](https://github.com/betrusted-io/sigchat/tree/legacy) of this
-repository. The releases v0.1 to v0.4 are in the
-[earlier repository](https://github.com/tunnell/xous-app-signal/releases).
+repository, as is the [first prototype](https://github.com/tunnell/xous-signal-client)
+based on this branch that resulted in linking being successful.
+The releases v0.1 to v0.4 are in the [earlier repository](https://github.com/tunnell/xous-app-signal/releases).

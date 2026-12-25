@@ -1,4 +1,7 @@
+use std::io;
+use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use libsignal_service::transport::{BasicAuth, HeaderMap, HttpError, WebSocketChannels, WsFrame};
 use rustls::ClientConfig;
@@ -9,6 +12,8 @@ use tungstenite::protocol::{CloseFrame, Message, WebSocket};
 use crate::tls::{RustlsStream, tls_connect_with_config};
 
 const FRAME_CHANNEL_CAPACITY: usize = 16;
+const READ_WITH_LOCK: Duration = Duration::from_millis(10);
+const WAIT_WITHOUT_LOCK: Duration = Duration::from_secs(5);
 
 pub const SIGNED_IN_403: &str = "403 on the signed-in websocket";
 
@@ -25,8 +30,13 @@ pub(crate) async fn connect_websocket(
     std::thread::Builder::new()
         .name("xous-net-bridge-ws-setup".into())
         .spawn(move || {
-            let ws = match handshake(config, url, headers, auth) {
-                Ok(ws) => ws,
+            let connected = handshake(config, url, headers, auth).and_then(|ws| {
+                let sock =
+                    reader_socket(&ws).map_err(|e| HttpError::Network(format!("ws reader socket: {e}")))?;
+                Ok((ws, sock))
+            });
+            let (ws, sock) = match connected {
+                Ok(connected) => connected,
                 Err(e) => {
                     let _ = handshake_done_tx.send_blocking(Err(e));
                     return;
@@ -39,7 +49,7 @@ pub(crate) async fn connect_websocket(
             let reader_tx = in_tx.clone();
             let reader = std::thread::Builder::new()
                 .name("xous-net-bridge-ws-reader".into())
-                .spawn(move || reader_loop(reader_ws, reader_tx))
+                .spawn(move || reader_loop(reader_ws, sock, reader_tx))
                 .expect("ws reader thread spawn");
 
             let writer_ws = Arc::clone(&ws);
@@ -101,8 +111,22 @@ fn handshake_error<R: HandshakeRole>(e: HandshakeError<R>, signed_in: bool) -> H
     }
 }
 
+fn reader_socket(ws: &WebSocket<RustlsStream>) -> io::Result<TcpStream> {
+    let sock = ws.get_ref().sock.try_clone()?;
+    sock.set_read_timeout(Some(READ_WITH_LOCK))?;
+    Ok(sock)
+}
+
+// Not a non-blocking read: on Xous that never reports that the server has closed.
+fn wait_for_data(sock: &TcpStream) -> io::Result<()> {
+    sock.set_read_timeout(Some(WAIT_WITHOUT_LOCK))?;
+    let _ = sock.peek(&mut [0]);
+    sock.set_read_timeout(Some(READ_WITH_LOCK))
+}
+
 fn reader_loop(
     ws: Arc<Mutex<WebSocket<RustlsStream>>>,
+    sock: TcpStream,
     tx: async_channel::Sender<Result<WsFrame, HttpError>>,
 ) {
     let mut frame_count: u64 = 0;
@@ -163,7 +187,9 @@ fn reader_loop(
                     tracing::info!(frame_count, "ws reader: receiver dropped, exiting");
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                if let Err(e) = wait_for_data(&sock) {
+                    tracing::warn!(frame_count, error = %e, "ws reader: setting the read timeout failed");
+                }
                 continue;
             }
             Err(e) => {
@@ -260,18 +286,18 @@ fn writer_loop(ws: Arc<Mutex<WebSocket<RustlsStream>>>, rx: async_channel::Recei
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::mpsc;
     use std::thread;
-    use std::time::Duration;
+    use std::time::Instant;
 
     use rustls::pki_types::PrivatePkcs8KeyDer;
     use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 
     use super::*;
 
-    #[test]
-    fn abandoned_pump_tears_down_on_idle_ws() {
+    fn tls_configs() -> (Arc<ServerConfig>, Arc<ClientConfig>) {
         let key_pair = rcgen::KeyPair::generate().expect("keypair");
         let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
             .expect("params")
@@ -292,6 +318,12 @@ mod tests {
         let client_config =
             Arc::new(ClientConfig::builder().with_root_certificates(roots).with_no_client_auth());
 
+        (server_config, client_config)
+    }
+
+    #[test]
+    fn abandoned_pump_tears_down_on_idle_ws() {
+        let (server_config, client_config) = tls_configs();
         let listener = TcpListener::bind("localhost:0").expect("bind localhost");
         let port = listener.local_addr().expect("addr").port();
 
@@ -326,6 +358,111 @@ mod tests {
                 panic!("test server thread exited without signalling (harness failure, not the leak)")
             }
         }
+    }
+
+    #[test]
+    fn a_write_does_not_wait_for_the_reader() {
+        let (server_config, client_config) = tls_configs();
+        let listener = TcpListener::bind("localhost:0").expect("bind localhost");
+        let port = listener.local_addr().expect("addr").port();
+
+        let (arrived_tx, arrived_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let (tcp, _) = listener.accept().expect("accept");
+            let conn = ServerConnection::new(server_config).expect("server conn");
+            let mut ws = tungstenite::accept(StreamOwned::new(conn, tcp)).expect("ws accept");
+            while let Ok(Message::Binary(_)) = ws.read() {
+                let _ = arrived_tx.send(Instant::now());
+            }
+        });
+
+        let url = url::Url::parse(&format!("wss://localhost:{port}/")).expect("url");
+        let channels =
+            futures_lite::future::block_on(connect_websocket(client_config, url, HeaderMap::new(), None))
+                .expect("connect_websocket");
+
+        let mut waits = Vec::new();
+        let after_the_first_wait = WAIT_WITHOUT_LOCK + Duration::from_millis(300);
+        let pauses = [Duration::from_millis(300); 5].into_iter().chain([after_the_first_wait]);
+        for pause in pauses {
+            thread::sleep(pause);
+            let sent = Instant::now();
+            channels.outgoing.send_blocking(WsFrame::Binary(vec![0; 1000])).expect("writer is alive");
+            let arrived = arrived_rx.recv_timeout(Duration::from_secs(20)).expect("the frame arrives");
+            waits.push(arrived.duration_since(sent));
+        }
+        println!("waits: {waits:?}");
+        assert!(waits.iter().all(|w| *w < Duration::from_millis(200)), "{waits:?}");
+    }
+
+    #[test]
+    fn frames_in_pieces_arrive_whole_while_writing() {
+        const TO_SERVER: u8 = 100;
+        const TO_CLIENT: u8 = 10;
+        let (server_config, client_config) = tls_configs();
+        let listener = TcpListener::bind("localhost:0").expect("bind localhost");
+        let server_addr = listener.local_addr().expect("addr");
+        let relay = TcpListener::bind("localhost:0").expect("bind localhost");
+        let relay_port = relay.local_addr().expect("addr").port();
+
+        thread::spawn(move || {
+            let (mut client, _) = relay.accept().expect("accept");
+            let mut server = TcpStream::connect(server_addr).expect("connect");
+            let (mut from_client, mut to_server) =
+                (client.try_clone().expect("clone"), server.try_clone().expect("clone"));
+            thread::spawn(move || std::io::copy(&mut from_client, &mut to_server));
+            let mut piece = [0; 700];
+            while let Ok(n @ 1..) = server.read(&mut piece) {
+                if client.write_all(&piece[..n]).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+        });
+
+        let (all_read_tx, all_read_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let (tcp, _) = listener.accept().expect("accept");
+            let conn = ServerConnection::new(server_config).expect("server conn");
+            let mut ws = tungstenite::accept(StreamOwned::new(conn, tcp)).expect("ws accept");
+            for i in 0..TO_SERVER {
+                assert_eq!(ws.read().expect("read"), Message::Binary(vec![i; 3000]));
+                if i % (TO_SERVER / TO_CLIENT) == 0 {
+                    ws.send(Message::Binary(vec![i; 20_000])).expect("send");
+                }
+            }
+            all_read_tx.send(()).expect("test is waiting");
+            let _ = ws.read();
+        });
+
+        let url = url::Url::parse(&format!("wss://localhost:{relay_port}/")).expect("url");
+        let channels =
+            futures_lite::future::block_on(connect_websocket(client_config, url, HeaderMap::new(), None))
+                .expect("connect_websocket");
+
+        let outgoing = channels.outgoing.clone();
+        thread::spawn(move || {
+            for i in 0..TO_SERVER {
+                outgoing.send_blocking(WsFrame::Binary(vec![i; 3000])).expect("writer is alive");
+            }
+        });
+        let (frame_tx, frame_rx) = mpsc::channel();
+        let incoming = channels.incoming.clone();
+        thread::spawn(move || {
+            while let Ok(frame) = incoming.recv_blocking() {
+                let _ = frame_tx.send(frame);
+            }
+        });
+        for i in 0..TO_CLIENT {
+            match frame_rx.recv_timeout(Duration::from_secs(60)).expect("a frame in time") {
+                Ok(WsFrame::Binary(b)) => {
+                    assert!(b == vec![i * (TO_SERVER / TO_CLIENT); 20_000], "frame {i}")
+                }
+                Ok(_) => panic!("frame {i} is not binary"),
+                Err(e) => panic!("frame {i}: {e}"),
+            }
+        }
+        all_read_rx.recv_timeout(Duration::from_secs(60)).expect("the server got every frame whole");
     }
 
     struct CannedServer(std::io::Cursor<Vec<u8>>);

@@ -7,7 +7,7 @@ and how much of the real system they include.
 |---|---|---|---|
 | Unit tests | the logic of the crates, as ordinary Rust tests on your computer | seconds, once built | anything between processes: the screen, the PDDB (the Precursor's encrypted storage), linking |
 | [Hosted mode](hosted/README.md) | Xous, its services and sigchat as Linux programs, with the screen in a window and the real Signal servers | minutes | the Precursor's processor, Wi-Fi chip, network code and timing |
-| Renode | an image like the device's, in an emulator | minutes | the network: the robots, as test scripts for Renode are called, do not use it |
+| Renode | an image like the device's, in an emulator | minutes | sigchat's screen, which never appears, and the network: the robots, as test scripts for Renode are called, do not use it |
 | [Precursor](precursor/README.md) | the device itself, watched over its serial port | about 30 minutes to build and flash, and you need a Precursor | the inside of the running program: there is no debugger, so you see the screen and, through a Raspberry Pi, the serial log |
 
 Setting up each of them is described in [BUILDING.md](../BUILDING.md).
@@ -25,7 +25,7 @@ tests/ci/run.sh t0 t1
 
 | Tier | What it does |
 |---|---|
-| `t0` | `cargo metadata --locked`, rustfmt on all five crates, trailing whitespace, shell syntax, and a check that no log call prints an account identifier or message text in full |
+| `t0` | `cargo metadata --locked`, rustfmt on all five crates, trailing whitespace, shell syntax, a check that no log call prints an account identifier or message text in full, and the tests of the capability check described below |
 | `t1` | `cargo check` and the unit tests of every crate, with the feature `hosted` |
 | `t3` | release build of sigchat for the device; needs the [Xous library](../BUILDING.md#pin-the-rust-toolchain) |
 | `deny` | `cargo deny` on advisories, bans and sources, but not licences; skipped with a message if cargo-deny is not installed |
@@ -50,7 +50,9 @@ demand. `renode-ci.yml` builds an image and runs the smoke robot, which
 checks only that the image boots and sigchat starts.
 `capability-parity.yml` compares the capabilities that Signal's server
 knows, the features a device can say it supports, with those sigchat
-sends when it links.
+sends when it links. It fails when the server requires one that sigchat
+does not send, or when it cannot read the lists. Other differences are
+warnings on the page of the run.
 
 ## Hosted mode
 
@@ -83,8 +85,7 @@ right version of Renode.
   open. Its image has a storage area of 8 MiB, so that this takes less
   time.
 
-Both fail if any process panics. Neither opens sigchat's screen or links
-an account.
+Both fail if any process panics. Neither links an account.
 
 The serial logs are in `target/sigchat-ci/`, two for each test:
 `<test>-console.log`, which is the one to read, and `<test>-kernel.log`.
