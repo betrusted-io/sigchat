@@ -106,9 +106,9 @@ not pushed out by a newer one.
    connection behind a lock. The reader waits for data without the lock
    and takes it only to read, for ten milliseconds at most when nothing
    is there, so a write leaves almost at once.
-4. When the server has accepted both, the display changes to "sent". A
-   delivery receipt from the person written to changes it to
-   "delivered".
+4. When the server has accepted both, the display changes to "sent", and
+   only then are the sessions written to the PDDB. A delivery receipt from
+   the person written to changes it to "delivered".
 
 If the connection closes during a send, the worker tries up to six
 times, with growing pauses, and with the same time stamp. If the server

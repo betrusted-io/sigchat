@@ -629,6 +629,54 @@ async fn send_completes(ops: &Sender<WorkerOp>, events: &Receiver<Event>) {
     }
 }
 
+#[derive(Debug, Default)]
+struct RefusesSessions {
+    records: MockBackend,
+    events: Mutex<Option<Receiver<Event>>>,
+    events_at_put: Mutex<Vec<usize>>,
+}
+
+impl KvBackend for RefusesSessions {
+    fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, presage_store_pddb::Error> {
+        self.records.get(dict, key)
+    }
+
+    fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), presage_store_pddb::Error> {
+        if dict != SESSIONS {
+            return self.records.put(dict, key, value);
+        }
+        let waiting = self.events.lock().unwrap().as_ref().unwrap().len();
+        self.events_at_put.lock().unwrap().push(waiting);
+        Err(presage_store_pddb::Error::Backend("refused".into()))
+    }
+
+    fn delete(&self, dict: &str, key: &str) -> Result<(), presage_store_pddb::Error> {
+        self.records.delete(dict, key)
+    }
+
+    fn delete_dict(&self, dict: &str) -> Result<(), presage_store_pddb::Error> {
+        self.records.delete_dict(dict)
+    }
+
+    fn list_keys(&self, dict: &str) -> Result<Vec<String>, presage_store_pddb::Error> {
+        self.records.list_keys(dict)
+    }
+}
+
+#[test]
+fn a_message_is_sent_before_its_session_is_saved() { on_big_stack(sent_before_saved); }
+
+async fn sent_before_saved(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(RefusesSessions::default());
+    let store = linked_store_on(backend.clone()).await;
+    let (log, ops, events) = start(executor, store, vec![]).await;
+    *backend.events.lock().unwrap() = Some(events.clone());
+    send_completes(&ops, &events).await;
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 1, "the server has the message");
+    assert_eq!(*backend.events_at_put.lock().unwrap(), [1, 1], "both saves find the event waiting");
+    assert!(events.is_empty(), "a failed save does not take the mark back");
+}
+
 #[test]
 fn a_new_first_message_replaces_a_damaged_session() { on_big_stack(damaged_session_receive); }
 
