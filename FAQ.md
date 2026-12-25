@@ -92,6 +92,37 @@ Look under Linked devices in Signal on your phone:
   restarted in the meantime: wait until the message about the refusal
   comes back.
 
+### What does "Signal data lies in the PDDB basis" mean?
+
+The Precursor's storage, the PDDB, can hold several separately locked
+parts, called bases. sigchat keeps your account in the system basis, the
+one your PIN opens. Version 1.0.0 wrote into the basis that was unlocked
+last. If you used it with a second basis open, part of the account or all
+of it may lie there. sigchat looks when it comes to the front and when
+you link, tells you once, and neither uses, moves nor deletes that data.
+
+- If the message says that the system basis has no account, the account
+  is only in the other basis, and sigchat does not link while that basis
+  is open. Lock it and link again, or delete the data with "Wipe and
+  quit" and then link.
+- If it says that the data "also" lies there, your account in the system
+  basis is in use. Do not choose "Wipe and quit" to clean up: it deletes
+  that account too.
+- If messages fail after that second notice, the newer part of the
+  account lies in the other basis, and there is no safe way to join the
+  two. Remove the device under Linked devices in Signal on your phone,
+  unlock the other basis, choose "Wipe and quit", restart the Precursor
+  and link again.
+
+sigchat does not report the empty records that version 1.0.0 left for
+each conversation opened with a second basis open. Their names are the
+contacts' identifiers. A wipe with that basis open deletes them.
+
+### What does "The system basis is locked" mean?
+
+Your account is in the system basis, so sigchat can neither read nor save
+anything, and it does not link. Restart the Precursor and enter your PIN.
+
 ## Keys and menus
 
 ### What do the keys do?
@@ -311,8 +342,8 @@ wiped because the system basis is locked, restart the Precursor, enter
 your PIN when asked, and repeat it.
 
 The wipe covers the storage that is unlocked at that moment. If you
-ever used sigchat while another PDDB basis was open, unlock that basis
-and wipe again.
+ever used version 1.0.0 while another PDDB basis was open, unlock that
+basis first, so that one wipe covers both.
 
 The wipe does not tell Signal. Remove the device under Linked devices on
 your phone as well.
