@@ -5,6 +5,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 XOUS_CORE_DIR="${XOUS_CORE_DIR:-$REPO_ROOT/../xous-core}"
 XOUS_TARGET="${XOUS_TARGET:-riscv32imac-unknown-xous-elf}"
 BUILD_LOG="${BUILD_LOG:-/tmp/xous-build-$(date +%s).log}"
+SIGCHAT_EXTRA_FEATURES="${SIGCHAT_EXTRA_FEATURES:-}"
+FEATURES="pddb-real,precursor${SIGCHAT_EXTRA_FEATURES:+,$SIGCHAT_EXTRA_FEATURES}"
 if [[ -z "${GIT_DESCRIBE:-}" || -z "${GIT_REV:-}" ]]; then
     echo "WARNING: GIT_DESCRIBE or GIT_REV is not set; the image takes another device's version (BUILDING.md)." >&2
 fi
@@ -35,6 +37,7 @@ echo "==> Building sigchat (release, hardware target)"
 echo "    repo:        $REPO_ROOT"
 echo "    xous-core:   $XOUS_CORE_DIR"
 echo "    target:      $XOUS_TARGET"
+echo "    features:    $FEATURES"
 echo "    build log:   $BUILD_LOG"
 echo
 
@@ -42,7 +45,7 @@ cd "$REPO_ROOT"
 cargo build --release \
     --target riscv32imac-unknown-xous-elf \
     -p sigchat \
-    --features pddb-real,precursor \
+    --features "$FEATURES" \
     > "$BUILD_LOG" 2>&1 || {
         echo "sigchat build FAILED — see $BUILD_LOG" >&2
         tail -50 "$BUILD_LOG" >&2

@@ -241,9 +241,6 @@ the sigchat process writes:
   usernames
 - names of PDDB dictionaries, sizes, times, durations and errors
 - the servers contacted and the start of each request path
-- the time stamp of each message and of every other envelope that comes
-  in, such as a receipt or a typing notice, with a clock in milliseconds
-  at each step of its way (`perf/mark:`)
 
 It does not write message text, contacts' names, the device name, typed
 keys or the link address, the text inside the QR code. Where a text would
@@ -256,6 +253,10 @@ Someone who reads the log still learns when you write and how much.
   keys. The feature `link-uri-uart`, made for automated tests, prints
   the link address; whoever reads it while you link can attach your
   sigchat to an account of theirs. Use neither in a build for yourself.
+- The feature `timing-marks`, made for measuring, adds the time stamp of
+  each message and of every other envelope that comes in, such as a
+  receipt or a typing notice, with a clock in milliseconds at each step
+  of its way (`perf/mark:`).
 - The filter for typed keys, for identifiers inside error texts and for
   the Signal libraries' own messages (`sigchat/log_filter.rs`) works only
   on the device. A hosted run prints typed keys in its terminal.

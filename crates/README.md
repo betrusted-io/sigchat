@@ -36,6 +36,7 @@ Cargo features:
 | `pddb-real` | Stores in the PDDB. Without it, everything is in memory only. |
 | `link-uri-uart` | Prints the link address, the text inside the QR code, to the log, for automated linking. |
 | `verbose-pii` | Prints message text, names, whole identifiers and typed keys to the log; see [The serial log](../docs/ARCHITECTURE.md#the-serial-log). |
+| `timing-marks` | Writes a line with a clock to the log at each step of a message, for measuring; see [The serial log](../docs/ARCHITECTURE.md#the-serial-log). |
 | `verbose-upstream-logs` | Also prints the info lines of the Signal libraries, the link address among them. Has no effect in hosted mode, where they are not filtered. |
 
 The screen texts are in `locales/i18n.json` at the top of the repository

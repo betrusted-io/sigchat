@@ -324,9 +324,11 @@ async fn two_sends(executor: &'static LocalExecutor<'static>) {
     assert_eq!(count(&log, "signed-in open"), 1, "one connection");
 }
 
+#[cfg(feature = "timing-marks")]
 #[test]
 fn a_send_is_marked_when_taken_returned_and_saved() { on_big_stack(marked_send); }
 
+#[cfg(feature = "timing-marks")]
 async fn marked_send(executor: &'static LocalExecutor<'static>) {
     let (_log, ops, events) = start(executor, linked_store().await, vec![]).await;
     super::tests::log_this_thread();

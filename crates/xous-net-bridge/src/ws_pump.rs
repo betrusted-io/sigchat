@@ -231,7 +231,7 @@ fn reader_loop(
         );
 
         let time = match &frame {
-            Ok(WsFrame::Binary(b)) => envelope_time(b),
+            Ok(WsFrame::Binary(b)) if cfg!(feature = "timing-marks") => envelope_time(b),
             _ => None,
         };
         if tx.send_blocking(frame).is_err() {

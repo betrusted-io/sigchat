@@ -1701,6 +1701,7 @@ mod tests {
         MARKS.take();
     }
 
+    #[cfg(feature = "timing-marks")]
     pub(super) fn assert_marks(ts: u64, moments: &[&str]) {
         let mut before = 0;
         let marks = MARKS.take();
@@ -1713,6 +1714,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "timing-marks")]
     #[test]
     fn a_message_with_text_is_marked_and_a_receipt_is_not() {
         use presage::libsignal_service::proto::receipt_message::Type as RType;
