@@ -85,15 +85,9 @@ pub(crate) fn backend_get_json_protocol<T: for<'de> serde::Deserialize<'de>>(
     backend: &dyn crate::KvBackend,
     dict: &str,
     key: &str,
-    decode_context: &'static str,
 ) -> Result<Option<T>, presage::libsignal_service::protocol::SignalProtocolError> {
-    use presage::libsignal_service::protocol::SignalProtocolError;
-    match backend.get(dict, key).map_err(protocol_backend_err)? {
-        Some(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|e| SignalProtocolError::InvalidState(decode_context, e.to_string())),
-        None => Ok(None),
-    }
+    crate::get_or_absent(backend, dict, key, |bytes| serde_json::from_slice(bytes))
+        .map_err(protocol_backend_err)
 }
 
 pub(crate) fn backend_put_json_protocol<T: serde::Serialize + ?Sized>(

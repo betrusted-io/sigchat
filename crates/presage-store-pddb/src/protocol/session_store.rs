@@ -6,7 +6,7 @@ use presage::libsignal_service::protocol::{
 };
 
 use super::{IdentityType, PddbProtocolStore, dict_session, protocol_backend_err};
-use crate::{Error, KvBackend};
+use crate::{Error, KvBackend, get_or_absent};
 
 pub(crate) type SessionKey = (IdentityType, String, u32);
 
@@ -40,10 +40,7 @@ pub(crate) fn backend_get_session_bundle(
     dict: &str,
     key: &str,
 ) -> Result<Option<SessionBundle>, Error> {
-    match backend.get(dict, key)? {
-        Some(bytes) => Ok(Some(deserialize_session_bundle(&bytes)?)),
-        None => Ok(None),
-    }
+    get_or_absent(backend, dict, key, deserialize_session_bundle)
 }
 
 pub(crate) fn backend_put_session_bundle(
@@ -61,12 +58,7 @@ pub(crate) fn backend_get_session_bundle_protocol(
     dict: &str,
     key: &str,
 ) -> Result<Option<SessionBundle>, SignalProtocolError> {
-    match backend.get(dict, key).map_err(protocol_backend_err)? {
-        Some(bytes) => deserialize_session_bundle(&bytes)
-            .map(Some)
-            .map_err(|e| SignalProtocolError::InvalidState("decode session bundle", e.to_string())),
-        None => Ok(None),
-    }
+    backend_get_session_bundle(backend, dict, key).map_err(protocol_backend_err)
 }
 
 pub(crate) fn backend_put_session_bundle_protocol(

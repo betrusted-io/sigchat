@@ -13,8 +13,9 @@ Fetches (raw, over HTTPS):
       src/websocket/account.rs      (DeviceCapabilities)
 
 Exit codes:
-  0  parity holds
-  1  mismatch (readable diff printed)
+  0  the server requires nothing that LinkCapabilities does not declare;
+     other differences are printed as warnings
+  1  linking is at risk: a required capability is missing or false
   2  fetch or parse yielded nothing — the check itself is broken; this
      must never be allowed to look like a pass.
 """
@@ -42,7 +43,7 @@ SERVER_ENUM_RE = re.compile(
 )
 
 def die(msg):
-    print(f"PARITY-CHECK BROKEN: {msg}", file=sys.stderr)
+    print(f"::error::PARITY-CHECK BROKEN: {msg}", file=sys.stderr)
     print("This is a check failure, NOT a parity pass.", file=sys.stderr)
     sys.exit(2)
 
@@ -69,12 +70,16 @@ def pinned_fork_rev():
 
 def parse_server(java):
     caps = {}
-    for name, _mode, _vis, prevent, require in SERVER_ENUM_RE.findall(java):
-        caps[name] = {"preventDowngrade": prevent == "true",
+    for name, mode, _vis, prevent, require in SERVER_ENUM_RE.findall(java):
+        caps[name] = {"preventDowngrade": prevent == "true" and mode != "ALWAYS_CAPABLE",
                       "requireForNewDevices": require == "true"}
     if not caps:
         die("parsed 0 enum entries from DeviceCapability.java "
             "(server-side refactor? regex needs updating)")
+    entries = len(re.findall(r'^\s*[A-Z_0-9]+\(|\(\s*"', java, re.M))
+    if len(caps) != entries:
+        die(f"parsed {len(caps)} of {entries} enum entries from DeviceCapability.java "
+            "(regex needs updating)")
     return caps
 
 def camel(snake):
@@ -147,17 +152,16 @@ def main():
                         "(capability retired; removal candidate at next rebase)")
 
     for w in warnings:
-        print(f"WARN: {w}")
+        print(f"::warning::{w}")
     for f in failures:
-        print(f"FAIL: {f}")
+        print(f"::error::{f}")
 
-    if failures or warnings:
+    if failures:
         print(f"\ncapability parity MISMATCH: "
               f"{len(failures)} failure(s), {len(warnings)} warning(s)")
         sys.exit(1)
-    print(f"\ncapability parity OK: {len(server)}/{len(server)} caps match; "
-          "all preventDowngrade/requireForNewDevices caps default true in "
-          "LinkCapabilities")
+    print(f"\ncapability parity OK: {len(warnings)} warning(s); "
+          "all caps that the server requires default true in LinkCapabilities")
 
 if __name__ == "__main__":
     main()

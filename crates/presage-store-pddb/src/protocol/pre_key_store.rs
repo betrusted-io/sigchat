@@ -8,13 +8,8 @@ use super::{
 
 fn load_bundle(store: &PddbProtocolStore) -> Result<Vec<(u32, Vec<u8>)>, SignalProtocolError> {
     let dict = dict_prekey_bundle(store.identity);
-    Ok(backend_get_json_protocol::<Vec<(u32, Vec<u8>)>>(
-        &*store.store.backend,
-        &dict,
-        PREKEY_BUNDLE_KEY,
-        "decode prekey bundle",
-    )?
-    .unwrap_or_default())
+    Ok(backend_get_json_protocol::<Vec<(u32, Vec<u8>)>>(&*store.store.backend, &dict, PREKEY_BUNDLE_KEY)?
+        .unwrap_or_default())
 }
 
 fn save_bundle(store: &PddbProtocolStore, bundle: &[(u32, Vec<u8>)]) -> Result<(), SignalProtocolError> {

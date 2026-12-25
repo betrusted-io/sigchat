@@ -6,7 +6,7 @@ use super::{
     PddbProtocolStore,
     kyber_pre_key_store::{count_kyber_pre_keys, max_kyber_pre_key_id, max_last_resort_kyber_pre_key_id},
     pre_key_store::max_pre_key_id,
-    signed_pre_key_store::{count_signed_pre_keys, max_signed_pre_key_id},
+    signed_pre_key_store::{count_signed_pre_keys, load_signed_pre_key, max_signed_pre_key_id},
 };
 
 #[async_trait(?Send)]
@@ -32,7 +32,10 @@ impl PreKeysStore for PddbProtocolStore {
     }
 
     async fn signed_prekey_id(&self) -> Result<Option<SignedPreKeyId>, SignalProtocolError> {
-        Ok(max_signed_pre_key_id(self)?.map(SignedPreKeyId::from))
+        let Some(id) = max_signed_pre_key_id(self)?.map(SignedPreKeyId::from) else {
+            return Ok(None);
+        };
+        Ok(load_signed_pre_key(self, id)?.map(|_| id))
     }
 
     async fn last_resort_kyber_prekey_id(&self) -> Result<Option<KyberPreKeyId>, SignalProtocolError> {

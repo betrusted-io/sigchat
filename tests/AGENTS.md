@@ -36,9 +36,16 @@ other robot needs an image of its own.
 
 `capability-parity.yml` exists because the server refuses a link with 409
 when the new device does not declare a capability that it asks for. The
-check should find that before a device does. A capability that is new or
-gone on the server fails it too. GitHub runs a schedule only from the
-default branch.
+check should find that before a device does. A new capability that the
+server does not require, or one that is gone there, is only a warning, so
+nobody is told of it who does not open the run. GitHub runs a schedule only
+from the default branch.
+
+What the server requires is decided by `isCapabilityDowngrade` in its
+`DeviceController.java`: entries with `preventDowngrade`, except those
+marked `ALWAYS_CAPABLE`. `linkDevice` in the same file also asks for
+`optionalPhoneNumber`, but only for accounts without a phone number. The
+check does not read that file.
 
 People and the workflows both call `ci/run.sh`, so that they cannot drift
 apart. No tier runs the hosted tests or the Renode robots. The `deny` tier

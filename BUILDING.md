@@ -15,6 +15,29 @@ Precursor with this version (the test device kept an earlier link;
 linking was tested in hosted mode), setting up Wi-Fi from the keyboard,
 and the return to the stock system.
 
+If you only want sigchat on your Precursor, read these sections in order:
+[What you need](#what-you-need),
+[Clone the two repositories](#clone-the-two-repositories),
+[Pin the Rust toolchain](#pin-the-rust-toolchain),
+[Create the app list](#create-the-app-list), and then everything from
+[Build the device image](#build-the-device-image) to
+[First boot](#first-boot). Skip the unit tests, hosted mode and Renode:
+the script for the device image builds its own sigchat and uses nothing
+from them. Read [Going back](#going-back) before you flash.
+
+## Words on this page
+
+- Loader: the program that starts the Xous kernel.
+- Gateware: the configuration of the Precursor's main chip, an FPGA. It
+  makes the processor that Xous runs on.
+- EC: the embedded controller, a second processor in the Precursor. Wi-Fi
+  goes through it.
+- PDDB: the Precursor's encrypted storage. A basis is a part of it with
+  a key of its own; the system basis is the one your unlock PIN opens.
+- JTAG: a way to write to the chips directly, with an adapter wired to
+  the opened device. It is the last resort when USB no longer helps.
+- PVT2: the hardware revision of the one Precursor used in the tests.
+
 ## What you need
 
 - A Linux computer with about 30 GB of free disk, and for hosted mode an
@@ -109,6 +132,9 @@ list changes and sigchat stops compiling; write it again.
 
 ## Build and unit tests
 
+The first of the two `cargo` commands runs the unit tests. Leave it out
+if you only want to run sigchat.
+
 ```sh
 cd ~/code/sigchat
 cargo test --locked --workspace --features hosted
@@ -131,15 +157,40 @@ cd ~/code/xous-core
 WAYLAND_DISPLAY= cargo xtask run sigchat:$HOME/code/sigchat/target/release/sigchat
 ```
 
-A window named "Precursor" opens and shows Shellchat, the system's
-command line. The Home key or the backquote key stands for the
-Precursor's centre key and opens the main menu, the arrow keys move and
-Enter selects; F1 to F4 stand for the Precursor's four function keys,
-just below its screen.
+The first start also compiles Xous, which can take minutes; the time was
+not measured. Then a window named "Precursor" opens and shows Shellchat,
+the system's command line. The Home key or the backquote key stands for
+the Precursor's centre key and opens the main menu, the arrow keys move
+and Enter selects; F1 to F4 stand for the Precursor's four function
+keys, just below its screen.
 Choose "Switch to App...", then "sigchat". Hosted mode does not ask for
 an unlock PIN, and its warnings about time offsets and about the version
 of the EC are normal. Ctrl-C in the terminal ends it. The terminal shows
-the log, and in hosted mode the log holds every key you type.
+the log, and in hosted mode the log holds every key you type and, when
+you link, the link address, the text inside the QR code. Do not post it.
+
+`XOUS_EXTRA_LOCALES` tells xous-core where sigchat's screen texts are.
+You need it whenever you run `cargo xtask` yourself; the scripts under
+`tests/renode` and `tests/precursor` set it. The empty `WAYLAND_DISPLAY`
+makes the window an X11 window, which the scripts in `tests/hosted`
+need.
+
+### Looking around without an account
+
+You need no Signal account and no phone for this. Open sigchat as above.
+
+1. The first screen shows "(not linked)". Enter leads to the
+   conversation list, which says "No conversations yet."
+2. F4 shows the help: five dialogs, one after the other, and any key
+   closes each. The code in the last one opens the FAQ on the web. It is
+   not the code for linking.
+3. F1 shows the menu "Account and settings". To leave it without
+   changing anything, move down to "Okay" and press Enter. That opens
+   "Profile info", which says "(not loaded)".
+4. Ctrl-C in the terminal stops everything. By the source, the Escape
+   key closes the window at once, so do not use it to leave a dialog.
+
+### Linking in hosted mode
 
 Linking works as on the device, uses your real account and needs the
 computer's network; see [FAQ.md](FAQ.md#first-use). The account's keys
@@ -148,17 +199,13 @@ are then in
 with an empty store, stop the program, delete that file, and remove the
 linked device on your phone.
 
-`XOUS_EXTRA_LOCALES` tells xous-core where sigchat's screen texts are.
-You need it whenever you run `cargo xtask` yourself; the scripts under
-`tests/renode` and `tests/precursor` set it. The empty `WAYLAND_DISPLAY`
-makes the window an X11 window, which the scripts in `tests/hosted`
-need.
-
 ## Renode
 
 Renode emulates the Precursor's processor and runs the same kind of
 image as the device. The two tests here start the system and do not use
-the network. Nothing later on this page depends on them.
+the network. They give a log and a pass or fail, and never show sigchat's
+screen; to see sigchat, use [hosted mode](#hosted-mode). Nothing later on
+this page depends on them.
 
 Use this exact build of Renode, because others can behave differently:
 
@@ -178,10 +225,10 @@ cd ~/code/sigchat
 bash tests/renode/run-renode-tests.sh --all
 ```
 
-The script builds sigchat and two images and starts each. The first test
-ends when Xous asks for the unlock PIN; the second also formats the
-emulated storage and unlocks it. [tests/README.md](tests/README.md#renode)
-says more, and where the logs are.
+The script builds sigchat and two images, starts each, and then builds
+the first image again. The first test ends when Xous asks for the unlock
+PIN; the second also formats the emulated storage and unlocks it.
+[tests/README.md](tests/README.md#renode) says more, and where the logs are.
 
 These images are for the emulator only. The script writes them to the
 same place as the image for the device, and one of them has a storage
@@ -191,22 +238,29 @@ build the device image again before you flash.
 ## Build the device image
 
 The image carries a version string. The builds that ran on a device used
-the version of that device's gateware, the configuration of its main
-chip; what another string does has not been tested. To see yours, run
-`ver soc` in Shellchat on the Precursor. The image also carries the time
-of its build, and the clock check accepts no time before it. If your
-shell sets `SOURCE_DATE_EPOCH`, that is taken as the time of the build,
-so unset it. For a device that shows `v0.9.14-0-gd6be7b4c`, the commands
-are:
+the version of that device's gateware; what another string does has not
+been tested. To see yours, run `ver soc` in Shellchat on the Precursor.
+Shellchat is the system's command line. The device shows it after a
+start; from another app, press the centre key and choose "Switch to
+App...", then "Shellchat".
+
+The image also carries the time of its build, and the clock check accepts
+no time before it. If your shell sets `SOURCE_DATE_EPOCH`, that is taken
+as the time of the build, so unset it.
+
+On the PC, with your own version in place of the two placeholders:
 
 ```sh
 cd ~/code/sigchat
-export GIT_DESCRIBE=v0.9.14-0-gd6be7b4c GIT_REV=d6be7b4c
+export GIT_DESCRIBE='<version>' GIT_REV='<revision>'
 bash tests/precursor/build-and-bundle.sh
 ```
 
-`GIT_REV` is the part after the `g`. If you leave the two out, the
-script warns you and uses the version of another device.
+`<revision>` is the part of the version after the `g`. For a device that
+shows `v0.9.14-0-gd6be7b4c`, the two are `v0.9.14-0-gd6be7b4c` and
+`d6be7b4c`. If you leave both variables out, the script warns you and
+uses the version of another device. The build cannot check that the
+version is your device's.
 
 The script prints the path, the size and the sha256 of the image,
 `xous.img`, which should have about 12 MB. Note the sha256; the flash
@@ -224,29 +278,41 @@ while it is installed.
 
 Flashing it replaces the kernel, all services and all apps. It does not
 write to the loader that starts the kernel, the gateware, the EC
-firmware, or the PDDB, the encrypted storage that holds your data. The
-EC, or embedded controller, is a second processor in the Precursor.
+firmware, or the PDDB, which holds your data.
 
 ## Before you flash
 
-- [Back up the device](https://github.com/betrusted-io/betrusted-wiki/wiki/Backups).
+Two warnings first:
+
+- **Set the root password before you flash**, as the first step below
+  says. By the source, a device without one may install a waiting gateware
+  update by itself when it first starts the new image, and that must not
+  be interrupted.
+- **Do not confirm a request to format the storage** after the restart
+  if the device was set up before. That erases everything;
+  [First boot](#first-boot) says what to do instead.
+
+Then:
+
 - Set up the device's passwords under the stock system, Xous as its own
   project releases it, if you have not done so. Its main menu has "Setup
   passwords...", which asks for the root password, the one that
   authorises system updates. The other password is the unlock PIN, which
   you choose when Xous then formats the storage and enter at every
-  start. By the source, a device without a root password may install a
-  waiting gateware update by itself when it first starts the new image,
-  and that must not be interrupted.
+  start.
+- [Back up the device](https://github.com/betrusted-io/betrusted-wiki/wiki/Backups).
+  By the source, the main menu offers this only once the root password is
+  set.
 - Check the versions. Nobody has established the oldest ones that work.
   The one device used so far had gateware v0.9.14 and EC firmware
   v0.9.15-1. By the source, Wi-Fi needs EC firmware v0.9.6 or later
   (`ver ec` in Shellchat), and the loader must be from January 2024 or
   later. The loader shows its version on the screen at start; the one in
   this source calls itself v0.9.6.
-- Connect the Precursor to USB power and leave it there. `lsusb`, on the
-  computer or Pi that it is plugged into, must show `1209:5bf0`. If it
-  shows `1209:3613`, run `pddb sync` and then `usb debug` in Shellchat.
+- Connect the Precursor to USB power with a data cable, not one that
+  carries only power, and leave it there. `lsusb`, on the computer or Pi
+  that it is plugged into, must show `1209:5bf0`. If it shows
+  `1209:3613`, run `pddb sync` and then `usb debug` in Shellchat.
   The device answers "USB connected to Debug core, secrets readable!":
   in this mode whoever holds the USB cable can read the device's memory,
   and it is the mode a flash needs.
@@ -290,7 +356,7 @@ open the case and fit the cable; this page does not. Switch the Pi's
 serial port on with `raspi-config`: the serial login shell off, the
 serial hardware on. Install `screen` on the Pi.
 
-Set it up once:
+Set it up once. On the PC, acting on the Raspberry Pi:
 
 ```sh
 export PI_HOST='pi@<pi-address>'
@@ -312,7 +378,8 @@ such as `/dev/ttyS0`. The log holds what is typed over the serial line,
 an unlock PIN included if you ever type one that way, which is why its
 folder is closed to other users of the Pi.
 
-Then flash, with the hash that the build printed:
+Then flash, with the hash that the build printed. On the PC, acting on the
+Raspberry Pi:
 
 ```sh
 cd ~/code/sigchat
@@ -326,6 +393,19 @@ line.
 
 ### Directly over USB
 
+First allow your user to talk to the device. On the PC; writing the file
+needs root, hence `sudo`:
+
+```sh
+echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="5bf0", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-precursor.rules
+sudo udevadm control --reload
+```
+
+Unplug the device and plug it in again. If the script's log says later
+that access was denied, this rule is not in effect.
+
+Then flash, with the hash that the build printed. On the PC:
+
 ```sh
 python3 -m venv ~/.venvs/precursor
 . ~/.venvs/precursor/bin/activate
@@ -334,34 +414,42 @@ cd ~/code/sigchat
 EXPECT_SHA256='<sha256>' bash tests/precursor/flash-direct.sh
 ```
 
-Give it the hash that the build printed. Keep the computer from going to
-sleep.
+The script names its log file in `/tmp` and then shows nothing new for
+about 18 minutes. Leave the terminal open and keep the computer from
+going to sleep: a closed terminal or a sleeping computer can cut the
+flash short. To follow the log, in a second terminal on the PC, with the
+name that the script printed:
 
-The script names its log file in `/tmp` when it starts. It succeeded
-only if it ends with "Flash complete". A line that begins with ERROR
-means that nothing was flashed. "Flash FAILED" means that the flash
-broke off; the reason is in the log.
-
-If the log says that access was denied, your user may not talk to the
-device. Put this line into `/etc/udev/rules.d/70-precursor.rules`, run
-`sudo udevadm control --reload`, and plug the device in again:
-
-```text
-SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="5bf0", TAG+="uaccess"
+```sh
+tail -f /tmp/flash-<number>.log
 ```
 
+What the log shows during a flash has not been tried. A log that stands
+still does not mean that the flash has stopped.
+
+The flash succeeded only if the script ends with "Flash complete". A line
+of the script that begins with ERROR means that nothing was flashed.
+
 ### If the flash fails
+
+Without a serial line, the script's last line and its log tell you how it
+went. After "Flash FAILED", look in the log. If it holds an error but no
+line "Programming kernel image", nothing was written: cure the error and
+start again. Otherwise take it that the flash broke off.
 
 These scripts write only the image. A flash of it that stopped half way
 leaves a device that does not start, but the loader still works, so flash
 the same image again in the same way. This has happened once, through the
 Pi, and the second flash repaired it.
 [tests/precursor/README.md](tests/precursor/README.md#if-a-flash-is-interrupted)
-has the details.
+has the details. If the second flash fails too, or the device does not
+come back, stop and ask in an
+[issue](https://github.com/betrusted-io/sigchat/issues) before you try
+JTAG.
 
 The loader and the gateware are different. The updater for the stock
 system writes them too, and if that write is interrupted, repairing the
-device can need a JTAG adapter, a tool wired to the chip itself.
+device can need a JTAG adapter.
 
 ## First boot
 
@@ -387,7 +475,7 @@ far.
 ### Wi-Fi
 
 If the network was saved before, the device joins it by itself.
-Otherwise enter in Shellchat:
+Otherwise, on the Precursor in Shellchat:
 
 ```text
 wlan off

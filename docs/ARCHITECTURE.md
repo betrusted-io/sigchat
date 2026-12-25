@@ -156,6 +156,11 @@ message to `signal.threads.<hash>` and sticker packs to
 `signal.sticker_packs`; this version leaves such records alone and can
 only delete them with a wipe.
 
+A session, a prekey or a sender certificate that does not decode, as an
+interrupted write can leave it, is logged and read as absent, so that a
+new one can be made. Reading does not delete it. An error of the PDDB
+stays an error, and so does a damaged registration or identity key.
+
 When you change this:
 
 - A linked device holds data in these formats. A change to a dictionary
@@ -169,7 +174,8 @@ When you change this:
   is written at the next of the moments above.
 - "Wipe and quit" first ends the worker, then deletes every dictionary
   whose name begins with `signal.` or `sigchat.` in every basis that is
-  open, lists again, and says "wiped" only when none is left.
+  open, lists again, and says "wiped" only when none is left. While the
+  system basis is locked it deletes nothing and says so.
 - Apart from the wipe, no request to the PDDB names a basis, so the PDDB
   writes to the basis that was opened last. With a second basis open,
   the account's data is spread over both.
