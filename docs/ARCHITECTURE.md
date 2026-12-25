@@ -177,8 +177,13 @@ When you change this:
   open, lists again, and says "wiped" only when none is left. While the
   system basis is locked it deletes nothing and says so.
 - Apart from the wipe, no request to the PDDB names a basis, so the PDDB
-  writes to the basis that was opened last. With a second basis open,
-  the account's data is spread over both.
+  writes a new record, or one that got shorter, to the basis that was
+  opened last. Any other record is overwritten where it is found. With a
+  second basis open, the account's data is spread over both.
+- A record that did not get shorter is overwritten in place, a page of
+  4064 bytes at a time. If that is interrupted, a record of several
+  pages can be part new and part old. If it still decodes, nothing
+  notices.
 - Without the feature `pddb-real` the store is in memory only and is
   gone when the app ends. With it, if the PDDB service cannot be reached
   at start, there is no store and sigchat refuses to link.

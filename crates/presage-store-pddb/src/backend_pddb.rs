@@ -1,10 +1,11 @@
 #![cfg(feature = "pddb-backend")]
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::sync::{Arc, Mutex};
 
 use xous_pddb_ipc::{ErrorKind as IpcErrorKind, KeyHandle, OpenOptions, PddbClient};
 
+use crate::write_record::write_record;
 use crate::{Error, KvBackend};
 
 #[derive(Debug)]
@@ -71,14 +72,26 @@ impl KvBackend for PddbBackend {
         let _perf_start = std::time::Instant::now();
         let _perf_val_len = value.len();
         let guard = self.lock()?;
-        match guard.delete_key(dict, key) {
-            Ok(()) => {}
-            Err(e) if e.kind == IpcErrorKind::NotFound => {}
-            Err(e) => return Err(map_ipc_err(e, "put: pre-delete")),
-        }
-        let mut handle =
-            guard.open(dict, key, OpenOptions::create_all()).map_err(|e| map_ipc_err(e, "open for write"))?;
-        handle.write_all(value).map_err(|e| Error::backend(format!("write: {}", e)))?;
+        let stored = match guard.open(dict, key, OpenOptions::default()) {
+            Ok(handle) => {
+                let len = handle.stored_len().map_err(|e| map_ipc_err(e, "stored length"))?;
+                Some((handle, len))
+            }
+            Err(e) if e.kind == IpcErrorKind::NotFound => None,
+            Err(e) => return Err(map_ipc_err(e, "open for overwrite")),
+        };
+        let exists = stored.is_some();
+        let create = || {
+            if exists {
+                match guard.delete_key(dict, key) {
+                    Ok(()) => {}
+                    Err(e) if e.kind == IpcErrorKind::NotFound => {}
+                    Err(e) => return Err(map_ipc_err(e, "put: pre-delete")),
+                }
+            }
+            guard.open(dict, key, OpenOptions::create_all()).map_err(|e| map_ipc_err(e, "open for write"))
+        };
+        write_record(stored, create, value)?;
         tracing::info!(
             "perf/store: PddbBackend::put dict={:?} key={:?} len={} ms={}",
             dict,
