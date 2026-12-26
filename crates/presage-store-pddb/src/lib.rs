@@ -732,8 +732,7 @@ mod tests {
     fn a_message_does_not_replace_a_named_contact_from_the_phone() {
         let mut store = PddbStore::with_mock_backend();
         let uuid = Uuid::from_str("00000000-0000-4000-8000-000000000050").unwrap();
-        let aci =
-            ServiceId::Aci(presage::libsignal_service::protocol::Aci::from_uuid_bytes(uuid.into_bytes()));
+        let aci = ServiceId::Aci(uuid.into());
         let contact = |name: &str, profile_key: Vec<u8>| presage::model::contacts::Contact {
             uuid,
             phone_number: None,

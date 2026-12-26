@@ -747,7 +747,6 @@ async fn deleted_request(executor: &'static LocalExecutor<'static>) {
     let count = |dict: &str| backend.list_keys(dict).unwrap().len();
     let of_sender = || ["contacts", "profile_keys", "profiles"].map(|d| count(&format!("signal.{d}")));
 
-    // The second round stands for a restart.
     for (envelope, expected) in envelopes.into_iter().zip(["hi", "hi again"]) {
         let restarted = PddbStore::new_buffering(backend.clone());
         let (_log, _ops, events) = start(executor, restarted, vec![vec![envelope]]).await;

@@ -384,13 +384,10 @@ wait_after_line 0 'sigchat/msgreq: .* state=pending cause=inbound' \
     || fail_phase7 "the peer's messages made no request"
 
 PHASE7_START_LINE="$(wc -l < "$KERNEL_LOG")"
-# The first F2 closes the code of the link if it is still shown.
 press F2 F2 Up Right
 press Down Down Return Down Return
 wait_after_line "$PHASE7_START_LINE" 'sigchat/msgreq: .* state=rejected' \
     || fail_phase7 "the keys deleted no request"
-# sigchat logs state=rejected last, after any failure of the delete. A PddbBackend::delete
-# line alone proves nothing: it is written for a failed delete too.
 DELETE_LINES="$(tail -n +"$((PHASE7_START_LINE + 1))" "$KERNEL_LOG" | sed '/state=rejected/q')"
 if grep -a 'not all deleted' <<<"$DELETE_LINES" >&2; then
     fail_phase7 "sigchat could not delete all records of the sender"

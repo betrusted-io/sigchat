@@ -270,12 +270,11 @@ impl RequestStore {
         if !self.loaded {
             return Err(Error::Backend("earlier answers unknown, contacts left".into()));
         }
-        let in_use =
-            |u: &Uuid| matches!(self.states.get(u), Some(RequestState::Accepted | RequestState::Pending));
+        let in_use = |u: &Uuid| self.states.get(u).is_some_and(|s| *s != RequestState::Rejected);
         let store = PddbStore::new(self.backend.clone());
         let mut contacts = senders;
         contacts.insert(uuid);
-        let mut needed: HashSet<Uuid> = self.pending.values().flat_map(|p| p.senders.clone()).collect();
+        let mut needed: HashSet<Uuid> = self.pending.values().flat_map(|p| &p.senders).copied().collect();
         for (master_key, members) in store.group_members()? {
             let thread = group_thread(&master_key);
             if thread == uuid {

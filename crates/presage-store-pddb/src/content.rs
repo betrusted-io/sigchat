@@ -143,7 +143,6 @@ fn profile_has_name(profile: &Profile) -> bool {
     })
 }
 
-// The phone's contact list carries no profile key; a contact made from a message always has one.
 fn is_from_phone(contact: &Contact) -> bool { contact.profile_key.is_empty() }
 
 impl PddbStore {
@@ -164,9 +163,8 @@ impl PddbStore {
                 .collect())
         };
         for (uuid, dict_key) in stored(DICT_PROFILE_KEYS)? {
-            if let Some(key) =
-                get_or_absent(&*self.backend, DICT_PROFILE_KEYS, &dict_key, deserialize_profile_key)?
-            {
+            let key = get_or_absent(&*self.backend, DICT_PROFILE_KEYS, &dict_key, deserialize_profile_key)?;
+            if let Some(key) = key {
                 self.forget_profile(uuid, key)?;
                 self.backend.delete(DICT_PROFILE_AVATARS, &profile_dict_key(uuid, key))?;
             }
