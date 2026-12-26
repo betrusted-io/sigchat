@@ -153,10 +153,9 @@ reviewer reads a diff differently for knowing it.
 
 **Name no company, tool or model.** Not in the pull request, not in a
 commit message and not in the code, and never as a trailer or a
-co-author line: no commit here is co-signed by a tool. This project
-does not advertise for anyone. If the name matters for the change
-itself, say so in the pull request text. It still stays out of the
-commit history and out of the code.
+co-author line. This project does not advertise for anyone. If the name
+matters for the change itself, say so in the pull request text. It
+still stays out of the commit history and out of the code.
 
 **One collapsed block may hold what an agent wrote.** That is the first
 exception. A pull request description, an issue or a comment may carry
