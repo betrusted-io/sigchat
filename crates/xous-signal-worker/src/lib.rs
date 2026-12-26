@@ -1230,6 +1230,13 @@ async fn handle_send(
 
         match outcome {
             Ok(Ok(())) => {
+                log::info!(
+                    "worker/send: SendComplete ts={} cause=server-accept (attempt {})",
+                    timestamp,
+                    attempt
+                );
+                let _ = event_tx.send(Event::SendComplete { timestamp }).await;
+
                 let _perf_pre_flush = std::time::Instant::now();
                 if let Err(e) = store_for_batch.flush_sessions() {
                     log::warn!("worker/send: flush_sessions inside batch failed: {}", e);
@@ -1258,17 +1265,11 @@ async fn handle_send(
                     _perf_commit_ms
                 );
                 log::info!(
-                    "worker/send: SendComplete ts={} cause=server-accept (attempt {})",
-                    timestamp,
-                    attempt
-                );
-                log::info!(
                     "perf/cold-send: END ts={} attempt={} handle_send_total_ms={}",
                     timestamp,
                     attempt,
                     _perf_handle_send_start.elapsed().as_millis()
                 );
-                let _ = event_tx.send(Event::SendComplete { timestamp }).await;
                 return;
             }
             Ok(Err(e)) => {
