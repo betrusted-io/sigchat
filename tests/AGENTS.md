@@ -154,8 +154,8 @@ keys. After a `PDDB.REQFMT` it fails until a person starts a new log; for
 panics it looks only at the last `UART_WINDOW` lines. If the Pi does not
 answer, it fails and does not look for it.
 
-`watch-uart.sh` prints the log unmasked. `mask.sh` knows only the forms in
-which the system logs private things today, not new ones.
+`watch-uart.sh` prints the log through `mask.sh`, which knows only the
+forms in which the system logs private things today, not new ones.
 
 ## `precursor/`: the device test
 

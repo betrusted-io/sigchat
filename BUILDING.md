@@ -401,9 +401,10 @@ EXPECT_SHA256='<sha256>' bash tests/precursor/flash-via-pi.sh
 ```
 
 It ends with "Flash complete (FLASH_RC=0)". Meanwhile, or afterwards,
-`bash tests/precursor/watch-uart.sh` shows the serial output. Read it
-before you give it to anyone: it holds every key typed over the serial
-line.
+`PIN_FILE=/dev/null bash tests/precursor/watch-uart.sh` shows the serial
+output. If an unlock PIN was ever typed over the serial line, name a file
+that holds it instead of `/dev/null`, and the script hides the PIN. Read
+the output before you give it to anyone.
 
 ### Directly over USB
 

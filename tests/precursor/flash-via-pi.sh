@@ -178,4 +178,4 @@ fi
 
 echo
 echo "==> Flash complete (FLASH_RC=0). Precursor reboots into the new kernel."
-echo "    Watch UART:  bash tests/precursor/watch-uart.sh"
+echo "    Watch UART:  PIN_FILE=<file> bash tests/precursor/watch-uart.sh"
