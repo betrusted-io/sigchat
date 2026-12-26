@@ -3305,6 +3305,8 @@ mod tests {
             ("wipe_left_text", &wipe_left_text(28)),
             ("SYSTEM_LOCKED_TEXT", SYSTEM_LOCKED_TEXT),
             ("LOOK_FAILED_TEXT", LOOK_FAILED_TEXT),
+            ("clock question", &clock::question(0, 0)),
+            ("clock notice", &clock::notice(0)),
             ("Leftovers", &elsewhere_text(&Elsewhere::Leftovers(vec!["x".repeat(64)])).unwrap()),
             ("OnlyThere", &elsewhere_text(&Elsewhere::OnlyThere(vec!["x".repeat(64)])).unwrap()),
         ] {
