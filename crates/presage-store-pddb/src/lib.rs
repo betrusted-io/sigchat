@@ -32,6 +32,7 @@ pub use protocol::{IdentityType, PddbProtocolStore};
 pub use put_truncate_smoke::{SmokeResult, smoke_put_truncates};
 pub use redact::{log_id, log_private, log_text, redact_id, redact_text};
 pub use skip_unchanged::SkipUnchanged;
+pub use xous_pddb_ipc::SYSTEM_BASIS;
 
 pub trait KvBackend: Send + Sync + fmt::Debug {
     fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, Error>;
