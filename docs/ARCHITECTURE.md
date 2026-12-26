@@ -180,11 +180,14 @@ When you change this:
   writes a record that is created to the basis that was opened last. A
   record that is overwritten in place stays where it is found. With a
   second basis open, the account's data is spread over both.
-- A record is overwritten in place, a page of 4064 bytes at a time, if
-  the new value is not shorter and fits the space the PDDB has reserved
-  for the record. If that is interrupted, a record of several pages can
-  be part new and part old. If it still decodes, nothing notices.
-- Any other record is deleted and created again. A shorter value would
+- A record of at least one page of 4064 bytes is overwritten in place, a
+  page at a time, if the new value is not shorter and fits the space the
+  PDDB has reserved for the record. If that is interrupted, a record of
+  several pages can be part new and part old. If it still decodes,
+  nothing notices.
+- Any other record is deleted and created again. A record shorter than a
+  page shares its page with others, and if that page cannot be read, an
+  overwrite in place stops the whole PDDB. A shorter value would
   keep the old end, because a write never truncates. A record that
   outgrows its space must not grow in place: after a restart the PDDB
   can place a new large record directly behind the last one, and the

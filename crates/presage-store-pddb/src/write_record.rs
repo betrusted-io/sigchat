@@ -4,12 +4,13 @@ use crate::Error;
 
 pub(crate) fn write_record<H: Write>(
     stored: Option<(H, u64, u64)>,
+    page: u64,
     create: impl FnOnce() -> Result<H, Error>,
     value: &[u8],
 ) -> Result<(), Error> {
     let new_len = value.len() as u64;
     let mut handle = match stored {
-        Some((handle, len, reserved)) if len <= new_len && new_len <= reserved => handle,
+        Some((handle, len, reserved)) if page <= len && len <= new_len && new_len <= reserved => handle,
         stored => {
             drop(stored);
             create()?
@@ -78,14 +79,14 @@ mod tests {
                 self.reserved.set(0);
                 Ok(Handle { storage: self, pos: 0 })
             };
-            write_record(stored, create, value)
+            write_record(stored, PIECE as u64, create, value)
         }
 
         fn record(&self) -> Vec<u8> { self.record.borrow().clone().unwrap() }
     }
 
     #[test]
-    fn a_record_is_created_when_absent_shorter_or_too_long_for_its_space() {
+    fn a_record_is_created_when_absent_small_shorter_or_too_long_for_its_space() {
         let storage = Storage::default();
         for (value, creations) in [
             ("absent", 1),
@@ -94,8 +95,13 @@ mod tests {
             ("too long!", 2),
             ("shorter", 3),
             ("", 4),
-            ("", 4),
-            ("from empty", 5),
+            ("", 5),
+            ("from empty", 6),
+            ("abc", 7),
+            ("xyz", 8),
+            ("page", 9),
+            ("same", 9),
+            ("page+", 10),
         ] {
             storage.put(value.as_bytes(), usize::MAX).unwrap();
             assert_eq!(storage.record(), value.as_bytes());

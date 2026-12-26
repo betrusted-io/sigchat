@@ -3,6 +3,7 @@
 use std::io::Read;
 use std::sync::{Arc, Mutex};
 
+use xous_pddb_ipc::api::VPAGE_SIZE;
 use xous_pddb_ipc::{ErrorKind as IpcErrorKind, KeyHandle, OpenOptions, PddbClient};
 
 use crate::write_record::write_record;
@@ -92,7 +93,7 @@ impl KvBackend for PddbBackend {
             }
             guard.open(dict, key, OpenOptions::create_all()).map_err(|e| map_ipc_err(e, "open for write"))
         };
-        write_record(stored, create, value)?;
+        write_record(stored, VPAGE_SIZE as u64, create, value)?;
         tracing::info!(
             "perf/store: PddbBackend::put dict={:?} key={:?} len={} ms={}",
             dict,
