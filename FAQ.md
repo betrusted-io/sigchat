@@ -205,16 +205,18 @@ names you gave people there.
 
 ### Where are my older messages?
 
-sigchat shows only the five most recent messages, counted across all
-conversations, and keeps no message on the device. A sixth message
-pushes out the oldest, whether you have read it or not. After a restart the
-list is empty until something new arrives, and requests you had not
-answered are gone from it too.
+sigchat shows up to five messages for each conversation and 50 in all,
+and keeps no message on the device. A sixth message in a conversation
+pushes out the oldest one there that you have read, or the oldest unread
+one if you have read none. A busy conversation can take a message from
+another one only when there are 50 in all, and then too the read ones go
+first. After a restart the list is empty until something new arrives, and
+requests you had not answered are gone from it too.
 
 A conversation leaves the list with its last message, and comes back with
 the next one. While a conversation is open, more than five messages can
-stand on the screen; when you open it again, only those that are left of
-the five are there.
+stand on the screen; when you open it again, only those that sigchat
+still holds are there.
 
 ### Why did a message not arrive?
 
