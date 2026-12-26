@@ -974,7 +974,6 @@ async fn process_received(
             let sender = peer;
             let timestamp = content.metadata.timestamp;
 
-            use presage::libsignal_service::prelude::phonenumber::Mode;
             use presage::libsignal_service::protocol::ServiceId;
             use presage::store::ContentsStore;
             let lookup_sid = if outgoing {
@@ -985,8 +984,7 @@ async fn process_received(
             let (sender_phone, sender_name) = match lookup_sid {
                 Some(sid) => match store.contact_by_id(&sid).await {
                     Ok(Some(c)) => {
-                        let phone =
-                            c.phone_number.as_ref().map(|pn| pn.format().mode(Mode::E164).to_string());
+                        let phone = c.phone_number.as_ref().map(cmd::plain_number);
                         let name = if c.name.is_empty() { None } else { Some(c.name) };
                         (phone, name)
                     }
