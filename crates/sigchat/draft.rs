@@ -28,8 +28,6 @@ impl Draft {
 }
 
 pub fn typed_in(keys: &[Key], line: &str, thread: Uuid) -> bool {
-    // A face comes from the system's menu: sigchat sees the key that opens
-    // the menu, not which face was picked, if any.
     let faces_here = keys.iter().all(|(k, t)| *k != FACE_KEY || *t == Some(thread));
     let mut keys = keys.iter().rev();
     line.chars().rev().all(|c| {
