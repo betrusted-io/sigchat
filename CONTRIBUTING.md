@@ -88,6 +88,10 @@ as a short list, then what has to happen before or after it, and the
 effort if you know it. Don't design the fix in the issue; that is what
 the pull request is for.
 
+**No offers of paid work.** sigchat is a volunteer project: nobody is
+paid for work on it, and nobody pays for it. Do not use the tracker to
+offer a service for a fee. If you want to help, contribute.
+
 ## Commit messages
 
 Same style as titles: lowercase, plain English, no trailing period. Add a
@@ -140,11 +144,23 @@ it.
 ## AI-assisted work
 
 Code written with an agent is welcome. Text written by one is not,
-with a single exception.
+with the two exceptions below.
 
-A pull request description may carry one collapsed block for whatever
-the agent has to report: what it ran, what it did not, where a
-reviewer should look harder.
+**Say that you used one.** One sentence in the pull request is enough:
+that an agent wrote the code or helped with it and, if you know it,
+whether it was one of the current frontier models or a smaller one. A
+reviewer reads a diff differently for knowing it.
+
+**Name no company, tool or model.** Not in the pull request, not in a
+commit message and not in the code, and never as a trailer or a
+co-author line. This project does not advertise for anyone. If the name
+matters for the change itself, say so in the pull request text. It
+still stays out of the commit history and out of the code.
+
+**One collapsed block may hold what an agent wrote.** That is the first
+exception. A pull request description, an issue or a comment may carry
+one such block: what the agent ran, what it did not, where a reviewer
+should look harder.
 
 ```
 <details><summary>Agent info</summary>
@@ -152,15 +168,37 @@ reviewer should look harder.
 </details>
 ```
 
-Everything outside that block is yours, in your own words: code
-comments, commit messages, the rest of the pull request text, issues
-and replies to review. Nothing generated goes there, and no trailer
-or co-author line names a tool.
+Everything outside that block is yours, in your own words: the rest of
+the pull request text, commit messages, issues, comments and replies to
+review. Nothing generated goes there.
 
-Comments are held to the bar xous-core sets. Write one only where a
-careful reader would otherwise be misled; what the code does and how
-it came to be belong in the commit message. Notes meant for agents
-go in an `AGENTS.md` beside the code they describe.
+**The issue tracker is no exception.** A post that an agent drafted, in
+whole or in part, goes inside the block, whether it opens an issue or
+answers one. The maintainers may hide a post that does not.
+
+**An agent writes no comments.** A comment in the code comes from a
+person, without exception, and it is held to the bar xous-core sets:
+write one only where a careful reader would otherwise be misled. What
+the code does and how it came to be belong in the commit message.
+Notes meant for agents go in an `AGENTS.md` beside the code they
+describe.
+
+**The maintainers may use agents for text on the issue tracker.** That
+is the second exception, and it is theirs alone. The tracker is where
+the open work is kept in order and where submissions written with
+agents are reviewed, and the maintainers use agents for both. An issue
+from anyone else is in that person's own words, with the collapsed
+block if an agent has something to add.
+
+**We may review with an agent's help.** If we believe that a pull
+request or an issue was made with AI tools, we may use an agent to help
+us review it. If you tell us that you used none and that you do not want
+such a review, we respect that and review by hand when we can. There are
+good reasons to want no AI near one's work, and you need not give yours.
+
+Review by hand takes longer. An issue or pull request that has waited 90
+days for an answer from us, with nothing else happening in it, may be
+closed. That is housekeeping, not a verdict: you can always reopen it.
 
 You vouch for every line you submit. "The agent wrote it" is not a
 defence of a diff you did not read.
