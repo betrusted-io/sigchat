@@ -170,6 +170,9 @@ When you change this:
 - Session state is kept in memory first. It is written after a send,
   when the server says that its queue is empty, and when nothing has
   arrived for a second. A power cut before that loses what came since.
+  A write that fails is tried again at the next of these moments. The
+  idle one comes only while the receive stream is open, and after it
+  has failed too, at most once a minute.
 - During a send, writes are collected and made at the end, or dropped if
   the send fails. Session state is the exception: it stays in memory and
   is written at the next of the moments above.
