@@ -12,8 +12,8 @@ differ in detail.
 
 1. Open sigchat: the centre key, "Switch to App...", "sigchat". The
    first screen shows "(not linked)".
-2. If the question "Change the clock?" comes up on a Precursor, see
-   [below](#why-does-sigchat-ask-change-the-clock). If you are not
+2. If the question "sigchat: Change the clock?" comes up on a Precursor,
+   see [below](#why-does-sigchat-ask-change-the-clock). If you are not
    sure, choose No.
 3. [Link sigchat to your account](#how-do-i-link-sigchat-to-my-account).
    This uses your real Signal account; the [README](README.md#security)
