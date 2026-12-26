@@ -1988,7 +1988,7 @@ dependencies = [
 [[package]]
 name = "libsignal-service"
 version = "0.1.0"
-source = "git+https://github.com/tunnell/libsignal-service-rs?rev=96bcdf8eb69bd25d3f9770295535222540b6f491#96bcdf8eb69bd25d3f9770295535222540b6f491"
+source = "git+https://github.com/tunnell/libsignal-service-rs?rev=ceaca3232927890579bdc0c8ec7a1aec1f0c7ffe#ceaca3232927890579bdc0c8ec7a1aec1f0c7ffe"
 dependencies = [
  "aes 0.8.4 (registry+https://github.com/rust-lang/crates.io-index)",
  "aes-gcm",
