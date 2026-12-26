@@ -355,8 +355,63 @@ fi
 record_phase "Phase 6 (post-idle)" "PASS" "surfaced within ${WAIT}s"
 
 echo
+echo "==> Phase 7: delete the message request, then receive again"
+
+fail_phase7() {
+    echo "FAIL: Phase 7: $1" >&2
+    record_phase "Phase 7 (request)" "FAIL" "$1"
+    exit 7
+}
+
+press() {
+    local key
+    for key in "$@"; do
+        xdotool key --window "$WIN_HEX" "$key" 2>/dev/null
+        sleep 1
+    done
+}
+
+wait_after_line() {
+    local start="$1" pattern="$2" i
+    for ((i = 0; i < RECEIVE_TIMEOUT_PER_MSG; i++)); do
+        tail -n +"$((start + 1))" "$KERNEL_LOG" | grep -aE "$pattern" >/dev/null && return 0
+        sleep 1
+    done
+    return 1
+}
+
+wait_after_line 0 'sigchat/msgreq: .* state=pending cause=inbound' \
+    || fail_phase7 "the peer's messages made no request"
+
+PHASE7_START_LINE="$(wc -l < "$KERNEL_LOG")"
+# The first F2 closes the code of the link if it is still shown.
+press F2 F2 Up Right
+press Down Down Return Down Return
+wait_after_line "$PHASE7_START_LINE" 'sigchat/msgreq: .* state=rejected' \
+    || fail_phase7 "the keys deleted no request"
+# sigchat logs state=rejected last, after any failure of the delete. A PddbBackend::delete
+# line alone proves nothing: it is written for a failed delete too.
+DELETE_LINES="$(tail -n +"$((PHASE7_START_LINE + 1))" "$KERNEL_LOG" | sed '/state=rejected/q')"
+if grep -a 'not all deleted' <<<"$DELETE_LINES" >&2; then
+    fail_phase7 "sigchat could not delete all records of the sender"
+fi
+for dict in signal.profile_keys signal.contacts; do
+    grep -aqF "PddbBackend::delete dict=\"$dict\"" <<<"$DELETE_LINES" \
+        || fail_phase7 "no delete of the sender's record in $dict"
+done
+
+PHASE7_START_LINE="$(wc -l < "$KERNEL_LOG")"
+if ! signal-cli -a "$TEST_PEER_NUMBER" send -m "test_send_receive phase7 $(date +%s%N)" \
+        "$TEST_SIGCHAT_NUMBER" >>"$SIGNAL_CLI_LOG" 2>&1; then
+    fail_phase7 "send rejected"
+fi
+wait_after_line "$PHASE7_START_LINE" 'sigchat/msgreq: .* state=pending cause=inbound buffered=1 ' \
+    || fail_phase7 "the next message made no new request"
+record_phase "Phase 7 (request)" "PASS" "deleted, and the next message made a new one"
+
+echo
 echo "==> SUMMARY"
 column -t -s $'\t' "$SUMMARY"
 echo
-echo "PASS: linking and receiving. Sending was not tested."
+echo "PASS: linking, receiving and deleting a request. Sending was not tested."
 exit 0
