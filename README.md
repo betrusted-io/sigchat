@@ -73,6 +73,28 @@ Before you start:
   [list of words](BUILDING.md#words-on-this-page) explains loader,
   gateware and EC.
 
+### Without a Precursor
+
+A Precursor is not cheap, and you do not need one to try sigchat. Step 2
+above is all it takes: in hosted mode Xous and sigchat run as ordinary
+programs on a Linux computer, and the Precursor's screen is a window. It
+is the same sigchat. You can look around without an account, or link it
+from your phone and write messages from the window.
+
+What is different from the device:
+
+- There is no unlock PIN and no protected storage. After linking, the
+  account's keys lie in a file on your computer, unprotected, so remove
+  the linked device on your phone when you are done.
+- Your keyboard stands for the Precursor's keys; BUILDING.md has the
+  list.
+- A computer is far faster than the Precursor's processor, so hosted
+  mode tells you nothing about speed on the device.
+
+The top of [BUILDING.md](BUILDING.md) lists the sections for this path;
+the last of them is [Hosted mode](BUILDING.md#hosted-mode). It was
+followed on Arch Linux only.
+
 ## What works
 
 On a Precursor, in the tests of this version, read from the device's
@@ -150,10 +172,11 @@ Known weaknesses:
   remove the device under Linked devices in Signal on your phone. That
   stops the device from connecting. It does not change the account's
   identity key, which the device held as well.
-- sigchat expects to be alone in the storage. If a second PDDB basis is
-  open while you link or use sigchat, the account's data is written
-  there, and it is not found again without it. Use sigchat with the
-  system basis only.
+- sigchat keeps the account in the storage's system basis only. Version
+  1.0.0 wrote it into whichever PDDB basis was unlocked last, so a device
+  that used it with a second basis open may hold Signal data there. This
+  version says so and does not use that data; see
+  [FAQ.md](FAQ.md#what-does-signal-data-lies-in-the-pddb-basis-mean).
 - The time server's answer in the clock check is not authenticated, so
   whoever controls the network can choose the time it offers;
   [FAQ.md](FAQ.md#why-does-sigchat-ask-change-the-clock) says within
@@ -217,8 +240,8 @@ together, what is stored and what is trusted.
   release has to pass.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how issues, pull requests and
   commit messages should read. Code written with an agent is welcome if
-  you can explain it; text written by one is not, except in a collapsed
-  block of the pull request description.
+  you say so and can explain it; text written by one is not, except in
+  a collapsed block of a pull request or an issue.
 
 Bugs and ideas go to the
 [issue tracker](https://github.com/betrusted-io/sigchat/issues).
