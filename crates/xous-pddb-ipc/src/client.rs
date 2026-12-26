@@ -4,10 +4,11 @@ use num_traits::ToPrimitive;
 use xous::{CID, Message, send_message};
 use xous_ipc::Buffer;
 
+use crate::api::SYSTEM_BASIS;
 use crate::api::{
     ApiToken, DICT_NAME_LEN, Error, ErrorKind, KEY_NAME_LEN, MAX_PDDBKLISTLEN, Opcode, PDDB_BUF_DATA_LEN,
     PddbBuf, PddbDictRequest, PddbKeyList, PddbKeyRequest, PddbRequestCode, PddbRetcode, SERVER_NAME_PDDB,
-    SERVER_NAME_PDDB_POLLER, SYSTEM_BASIS,
+    SERVER_NAME_PDDB_POLLER,
 };
 
 #[derive(Debug)]
