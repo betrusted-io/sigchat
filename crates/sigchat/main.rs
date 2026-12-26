@@ -2,6 +2,7 @@ mod api;
 #[cfg(any(target_os = "xous", test))]
 mod clock;
 mod dialogue;
+mod draft;
 #[cfg(any(target_os = "xous", test))]
 mod log_filter;
 mod msgreq;
@@ -140,6 +141,7 @@ struct AppStub {
     account_unreadable: bool,
     pddb: pddb::Pddb,
     bases_looked: Vec<Vec<String>>,
+    draft: draft::Draft,
 }
 
 impl AppStub {
@@ -176,6 +178,7 @@ impl AppStub {
             account_unreadable: false,
             pddb: pddb::Pddb::new(),
             bases_looked: Vec::new(),
+            draft: draft::Draft::default(),
         }
     }
 
@@ -1583,12 +1586,16 @@ fn deliver_message(app: &mut AppStub, sigchat: &SigChat, m: InboundMessage) {
     }
 }
 
-fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, body: String) {
-    let body = sanitize_compose_line(&body);
+fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, line: String) {
+    let keys = app.draft.take_entered();
+    let body = sanitize_compose_line(&line);
     let uuid = match app.screen {
         Screen::Thread { uuid } => uuid,
         Screen::Home => {
             open_selected(app, sigchat);
+            if matches!(app.screen, Screen::Thread { .. }) && !body.is_empty() {
+                show_not_sent(sigchat, &body);
+            }
             return;
         }
         Screen::Boot => {
@@ -1601,6 +1608,11 @@ fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, bo
         }
     };
     if body.trim().is_empty() {
+        return;
+    }
+    if !draft::typed_in(&keys, &line, uuid) {
+        open_thread(app, sigchat, uuid);
+        show_not_sent(sigchat, &body);
         return;
     }
     if app.reqs.is_pending(uuid) {
@@ -1646,6 +1658,12 @@ fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, bo
         log_mark(timestamp, Some(uuid), "not-sent", "SendError");
         repost_row(app, sigchat, timestamp);
     }
+}
+
+fn show_not_sent(sigchat: &SigChat, body: &str) {
+    log::info!("composed line may not be for this thread; not sent ({} bytes)", body.len());
+    sigchat.post_add(SYSTEM_AUTHOR, unix_now_ms(), &format!("Not sent, may not be for this chat:\n{body}"));
+    sigchat.redraw();
 }
 
 fn unix_now_ms() -> u64 {
@@ -1901,7 +1919,12 @@ fn wrapped_main() -> ! {
                 }
                 app.render(&sigchat);
             }
-            Some(SigchatOp::Rawkeys) => log::info!("got sigchat rawkeys"),
+            Some(SigchatOp::Rawkeys) => xous::msg_scalar_unpack!(msg, k1, k2, k3, k4, {
+                let thread = if let Screen::Thread { uuid } = app.screen { Some(uuid) } else { None };
+                for key in [k1, k2, k3, k4] {
+                    app.draft.key(char::from_u32(key as u32).unwrap_or('\u{0}'), thread);
+                }
+            }),
             Some(SigchatOp::HoldExpired) => {
                 flush_holds(&mut app, &sigchat, FlushCause::Deadline);
             }
