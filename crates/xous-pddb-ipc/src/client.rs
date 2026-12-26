@@ -245,13 +245,10 @@ impl KeyHandle<'_> {
             token: self.token,
             code: PddbRequestCode::Uninit,
         };
-        let mut buf =
-            Buffer::into_buf(request).map_err(|_| Error::new(ErrorKind::Ipc, "Buffer::into_buf"))?;
+        let mut buf = Buffer::into_buf(request).map_err(|_| ipc_err("Buffer::into_buf"))?;
         buf.lend_mut(self.conn, Opcode::KeyAttributes.to_u32().unwrap())
-            .map_err(|_| Error::new(ErrorKind::Ipc, "lend_mut KeyAttributes"))?;
-        let response: PddbKeyAttrIpc = buf
-            .to_original::<PddbKeyAttrIpc, _>()
-            .map_err(|_| Error::new(ErrorKind::Ipc, "to_original KeyAttributes"))?;
+            .map_err(|_| ipc_err("lend_mut KeyAttributes"))?;
+        let response: PddbKeyAttrIpc = buf.to_original().map_err(|_| ipc_err("to_original KeyAttributes"))?;
         match response.code {
             PddbRequestCode::NoErr => Ok((response.len, response.reserved)),
             other => Err(Error::new(ErrorKind::Internal, format!("KeyAttributes: {:?}", other))),
@@ -351,6 +348,8 @@ impl<'a> Drop for KeyHandle<'a> {
         );
     }
 }
+
+fn ipc_err(msg: impl Into<String>) -> Error { Error::new(ErrorKind::Ipc, msg) }
 
 fn random_token_4() -> [u32; 4] { xous::create_server_id().expect("create_server_id").to_array() }
 
