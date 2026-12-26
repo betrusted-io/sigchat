@@ -145,20 +145,30 @@ impl PddbStore {
             groups.entry((key.0, key.1.clone())).or_default().push((key.2, bytes));
         }
 
-        let mut written = 0_usize;
-        for ((identity, name), entries) in groups {
+        let write = |identity, name: &str, entries: Vec<(u32, Vec<u8>)>| -> Result<usize, Error> {
             let dict = protocol::dict_session(identity);
-
+            let written = entries.len();
             let mut bundle: SessionBundle =
-                backend_get_session_bundle(&*self.backend, &dict, &name)?.unwrap_or_default();
-            for (device_id, ser) in entries {
-                bundle.insert(device_id, ser);
-                written += 1;
+                backend_get_session_bundle(&*self.backend, &dict, name)?.unwrap_or_default();
+            bundle.extend(entries);
+            backend_put_session_bundle(&*self.backend, &dict, name, &bundle)?;
+            Ok(written)
+        };
+
+        let mut written = 0_usize;
+        let mut failed = HashSet::new();
+        let mut first_err = None;
+        for ((identity, name), entries) in groups {
+            match write(identity, &name, entries) {
+                Ok(n) => written += n,
+                Err(e) => {
+                    failed.insert((identity, name));
+                    first_err.get_or_insert(e);
+                }
             }
-            backend_put_session_bundle(&*self.backend, &dict, &name, &bundle)?;
         }
-        dirty.clear();
-        Ok(written)
+        dirty.retain(|key| failed.contains(&(key.0, key.1.clone())));
+        first_err.map_or(Ok(written), Err)
     }
 }
 
