@@ -342,6 +342,10 @@ device, so:
   of the same tool write the gateware or the loader, or erase your data.
 - Flash only the image that `build-and-bundle.sh` made last, and give
   the script its hash. Both scripts refuse a file with another hash.
+- If the device is running and its storage is unlocked, run `pddb sync`
+  in Shellchat right before you start the script. The flash halts the
+  device, and what it has not saved by then is lost. The scripts print a
+  reminder but do not wait for you.
 - Keep the Precursor on USB power, and do not unplug or restart it, or
   the Pi, until the script has ended. Do not interrupt a flash.
 
@@ -397,9 +401,10 @@ EXPECT_SHA256='<sha256>' bash tests/precursor/flash-via-pi.sh
 ```
 
 It ends with "Flash complete (FLASH_RC=0)". Meanwhile, or afterwards,
-`bash tests/precursor/watch-uart.sh` shows the serial output. Read it
-before you give it to anyone: it holds every key typed over the serial
-line.
+`PIN_FILE=/dev/null bash tests/precursor/watch-uart.sh` shows the serial
+output. If an unlock PIN was ever typed over the serial line, name a file
+that holds it instead of `/dev/null`, and the script hides the PIN. Read
+the output before you give it to anyone.
 
 ### Directly over USB
 
