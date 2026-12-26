@@ -16,7 +16,7 @@ use prost::Message as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{Error, PddbStore, backend_get_json, backend_get_json_required, backend_put_json};
+use crate::{Error, PddbStore, backend_get_json, backend_get_json_required, backend_put_json, get_or_absent};
 
 const DICT_CONTACTS: &str = "signal.contacts";
 const DICT_GROUPS: &str = "signal.groups";
@@ -142,7 +142,14 @@ fn profile_has_name(profile: &Profile) -> bool {
     })
 }
 
+// The phone's contact list carries no profile key; a contact made from a message always has one.
+fn is_from_phone(contact: &Contact) -> bool { contact.profile_key.is_empty() }
+
 impl PddbStore {
+    fn stored_contact(&self, dict_key: &str) -> Result<Option<Contact>, Error> {
+        get_or_absent(&*self.backend, DICT_CONTACTS, dict_key, |bytes| serde_json::from_slice(bytes))
+    }
+
     pub fn forget_profile(&self, uuid: Uuid, key: ProfileKey) -> Result<(), Error> {
         self.backend.delete(DICT_PROFILES, &profile_dict_key(uuid, key))
     }
@@ -216,6 +223,11 @@ impl ContentsStore for PddbStore {
 
     async fn save_contact(&mut self, contact: &Contact) -> Result<(), Error> {
         let dict_key = contact.uuid.to_string();
+        if !is_from_phone(contact)
+            && self.stored_contact(&dict_key)?.is_some_and(|c| is_from_phone(&c) && !c.name.is_empty())
+        {
+            return Ok(());
+        }
         backend_put_json(&*self.backend, DICT_CONTACTS, &dict_key, contact)
     }
 

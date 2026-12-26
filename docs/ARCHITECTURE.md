@@ -182,6 +182,8 @@ When you change this:
   front and before a link. If a `signal.` dictionary there holds a key, it
   says so. It refuses a link when the system basis has no account and
   such data is open, and when the system basis is locked.
+- A contact from the phone's own list has no profile key. If it has a
+  name, a contact made from a message does not replace it.
 - `sigchat.dialogue` is written by xous-core's chat library, which names
   no basis, so it can still appear in a second one. Version 1.0.0 used
   the contact's identifier as its key; those records stay until a wipe.
