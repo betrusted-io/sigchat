@@ -11,6 +11,7 @@ FLASH_TIMEOUT="${FLASH_TIMEOUT:-2700}"
 POLL_INTERVAL="${POLL_INTERVAL:-30}"
 SESSION="sigchat_flash_$STAMP"
 KERNEL_MAX=20967424
+SSH_LIMITS=(-o ConnectTimeout=10 -o ServerAliveInterval=5)
 
 refuse_if_held() {
     local sessions held
@@ -24,6 +25,13 @@ refuse_if_held() {
     echo "$held" >&2
     echo "  If (and only if) you are certain it is not a live flash, end it with:" >&2
     echo "    ssh $PI_HOST 'screen -S <name> -X quit'" >&2
+    exit 1
+}
+
+lost() {
+    echo "ERROR: lost the connection to the Pi $1." >&2
+    echo "  Do not unplug or restart the Precursor or the Pi. Look again with:" >&2
+    echo "  ssh $PI_HOST 'screen -ls; grep -ao FLASH_RC=[0-9]* $FLASH_LOG | tail -1'" >&2
     exit 1
 }
 
@@ -87,7 +95,7 @@ echo "    OK — none"
 
 echo "==> scp'ing xous.img to $PI_HOST:$PI_FLASH_DIR/"
 COPY="xous.img.$STAMP"
-trap 'ssh -o ConnectTimeout=10 "$PI_HOST" "rm -f $PI_FLASH_DIR/$COPY" || true' EXIT
+trap 'ssh "${SSH_LIMITS[@]}" "$PI_HOST" "rm -f $PI_FLASH_DIR/$COPY" || true' EXIT
 scp "$XOUS_IMG" "$PI_HOST:$PI_FLASH_DIR/$COPY"
 PI_SHA="$(ssh "$PI_HOST" "sha256sum $PI_FLASH_DIR/$COPY" | cut -d' ' -f1)" || true
 if [[ "$PI_SHA" != "$EXPECT_SHA256" ]]; then
@@ -103,20 +111,27 @@ echo "    expect about 18 minutes; do not unplug the Precursor"
 echo
 CHECK="echo $EXPECT_SHA256 \\*xous.img | sha256sum -c > $FLASH_LOG 2>&1"
 FLASH="nohup python3 usb_update.py -k xous.img --bounce > $FLASH_LOG 2>&1; echo FLASH_RC=\$? >> $FLASH_LOG"
-ssh "$PI_HOST" ": > $FLASH_LOG && screen -dmS $SESSION flock -n $PI_FLASH_DIR/flash.lock bash -c 'cd $PI_FLASH_DIR && mv -f $COPY xous.img && $CHECK && { $FLASH; }'"
+RC=0
+ssh "${SSH_LIMITS[@]}" "$PI_HOST" ": > $FLASH_LOG && screen -dmS $SESSION flock -n $PI_FLASH_DIR/flash.lock bash -c 'cd $PI_FLASH_DIR && mv -f $COPY xous.img && $CHECK && { $FLASH; }'" || RC=$?
+(( RC != 255 )) || lost "at the launch; the flash may be running"
+if (( RC != 0 )); then
+    echo "ERROR: flash session failed to start (the launch ended with $RC)." >&2
+    exit 1
+fi
 
-if ! ssh "$PI_HOST" "screen -ls | grep -q '\.$SESSION'"; then
-    if ! ssh "$PI_HOST" "grep -aq 'FLASH_RC=' $FLASH_LOG 2>/dev/null"; then
-        echo "ERROR: flash session failed to start (no session, no log sentinel)." >&2
-        exit 1
-    fi
+RC=0
+ssh "${SSH_LIMITS[@]}" "$PI_HOST" "screen -ls | grep -q '\.$SESSION' || grep -aq 'FLASH_RC=' $FLASH_LOG 2>/dev/null" || RC=$?
+(( RC != 255 )) || lost "after the launch; the flash may be running"
+if (( RC != 0 )); then
+    echo "ERROR: flash session failed to start (no session, no log sentinel)." >&2
+    exit 1
 fi
 
 POLL_START="$(date +%s)"
 ELAPSED=0
 MISS=0
 while (( ELAPSED < FLASH_TIMEOUT )); do
-    if OUT=$(ssh -o ConnectTimeout=10 "$PI_HOST" "screen -ls 2>/dev/null; echo '---'; tail -c 300 $FLASH_LOG 2>/dev/null | tr -d '\0' | tail -c 120" 2>/dev/null); then
+    if OUT=$(ssh "${SSH_LIMITS[@]}" "$PI_HOST" "screen -ls 2>/dev/null; echo '---'; tail -c 300 $FLASH_LOG 2>/dev/null | tr -d '\0' | tail -c 120" 2>/dev/null); then
         MISS=0
         printf '    [%4ds] %s\n' "$ELAPSED" "$(echo "$OUT" | tail -1)"
         if ! grep -q "\.$SESSION" <<<"$OUT"; then
@@ -143,10 +158,11 @@ if (( ELAPSED >= FLASH_TIMEOUT )); then
     exit 1
 fi
 
-RC_LINE="$(ssh "$PI_HOST" "grep -ao 'FLASH_RC=[0-9]*' $FLASH_LOG | tail -1" || true)"
+RC_LINE="$(ssh "${SSH_LIMITS[@]}" "$PI_HOST" "grep -ao 'FLASH_RC=[0-9]*' $FLASH_LOG | tail -1")" ||
+    lost "after the flash session ended; its result is not known"
 echo
 echo "==> Flash session ended. Last 30 lines of flash log:"
-ssh "$PI_HOST" "tail -30 $FLASH_LOG | tr -d '\0'"
+ssh "${SSH_LIMITS[@]}" "$PI_HOST" "tail -30 $FLASH_LOG | tr -d '\0'" || echo "    (could not be read)"
 
 if [[ -z "$RC_LINE" ]]; then
     echo "ERROR: no FLASH_RC sentinel in $FLASH_LOG — flash outcome unknown." >&2
