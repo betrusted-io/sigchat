@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Tests of the scripts in tests/precursor/ with stand-ins for ssh, screen and
+the update tool. The "Pi" is a temporary folder; nothing leaves this computer."""
+import hashlib
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "precursor"
+PIN = "a1b2c3d4"
+IMAGE = b"made-up image"
+
+STAND_INS = {
+    "ssh": """#!/bin/bash
+while [ "$1" = -o ]; do shift 2; done
+shift
+if [ -n "${LOSE:-}" ] && [[ "$*" == *"$LOSE"* ]]; then exit "${LOSE_CODE:-255}"; fi
+cd "$HOME" && exec bash -c "$*"
+""",
+    "scp": """#!/bin/bash
+cp "$1" "$HOME/${2#*:~/}"
+""",
+    "lsusb": """#!/bin/bash
+echo 'ID 1209:5bf0'
+""",
+    "screen": """#!/bin/bash
+echo "$*" >> "$HOME/screen-calls"
+case "$*" in
+    -ls) printf 'There is a screen on:\\n\\t12.uart\\t(Detached)\\n' ;;
+    -dmS*) [ -n "${NO_START:-}" ] || "${@:3}" ;;
+    *paste*) echo 'injecting key' >> "$HOME/uart-logs/precursor-uart.log" ;;
+esac
+""",
+    "tail": """#!/bin/bash
+if [ "$1" = -F ]; then set -- -n +1 "$2"; fi
+PATH="${PATH#*:}" exec tail "$@"
+""",
+    "python3": """#!/bin/bash
+echo "$*" >> "$HOME/update-calls"
+echo 'made-up flash output'
+""",
+}
+
+
+class DeviceScripts(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        for name in ("bin", "uart-logs", "ci", "xous-flash", "tools", "target/riscv32imac-unknown-xous-elf/release"):
+            (self.home / name).mkdir(parents=True)
+        for name, text in STAND_INS.items():
+            (self.home / "bin" / name).write_text(text)
+            (self.home / "bin" / name).chmod(0o755)
+        for name in ("xous-flash", "tools"):
+            (self.home / name / "usb_update.py").touch()
+        (self.home / "target/riscv32imac-unknown-xous-elf/release/xous.img").write_bytes(IMAGE)
+        self.pin_file = self.home / "pin"
+        self.pin_file.write_text(PIN + "\n")
+        self.log = self.home / "uart-logs/precursor-uart.log"
+
+    def run_script(self, name, *args, **env):
+        done = subprocess.run(
+            ["bash", SCRIPTS / name, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, timeout=60,
+            env={"PATH": f"{self.home}/bin:{os.environ['PATH']}", "HOME": str(self.home), "PI_HOST": "stand-in",
+                 "XOUS_CORE_DIR": str(self.home), "EXPECT_SHA256": hashlib.sha256(IMAGE).hexdigest(),
+                 "FLASH_LOG": str(self.home / "flash.log"), "POLL_INTERVAL": "0", **env})
+        return done.returncode, done.stdout
+
+    def calls(self, name):
+        path = self.home / name
+        return path.read_text() if path.exists() else ""
+
+    def test_both_flash_scripts_remind_to_save(self):
+        for name, command in (("flash-via-pi.sh", "usb_update.py -k xous.img --bounce\n"),
+                              ("flash-direct.sh", "release/xous.img --bounce\n")):
+            with self.subTest(name):
+                code, out = self.run_script(name)
+                self.assertEqual(code, 0, out)
+                self.assertIn("pddb sync", out)
+                self.assertTrue(self.calls("update-calls").endswith(command))
+
+    def test_lost_connection_is_not_a_failed_start(self):
+        for lose, message in (("screen -dmS", "at the launch; the flash may be running"),
+                              ("grep -aq", "after the launch; the flash may be running"),
+                              ("grep -ao", "after the flash session ended; its result is not known")):
+            with self.subTest(lose):
+                code, out = self.run_script("flash-via-pi.sh", LOSE=lose)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"ERROR: lost the connection to the Pi {message}", out)
+                self.assertNotIn("failed to start", out)
+
+    def test_missing_session_is_a_failed_start(self):
+        code, out = self.run_script("flash-via-pi.sh", NO_START="1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("ERROR: flash session failed to start", out)
+        self.assertEqual(self.calls("update-calls"), "")
+
+    def test_failed_launch_does_not_report_an_old_result(self):
+        (self.home / "flash.log").write_text("FLASH_RC=0\n")
+        code, out = self.run_script("flash-via-pi.sh", LOSE="screen -dmS", LOSE_CODE="1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("ERROR: flash session failed to start", out)
+        self.assertNotIn("Flash complete", out)
+        self.assertEqual(self.calls("update-calls"), "")
+
+    def test_known_result_survives_a_lost_log(self):
+        code, out = self.run_script("flash-via-pi.sh", LOSE="tail -30")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Flash complete (FLASH_RC=0)", out)
+
+    def test_watch_uart_hides_the_pin(self):
+        keys = "".join(f"injecting key '{c}'({ord(c):x})\n" for c in PIN)
+        self.log.write_text(f"first line\ntyped {PIN}\n{keys}last line\n")
+        for env, header in (({}, "==> tailing"), ({"FOLLOW": "0"}, "==> last 200 lines")):
+            with self.subTest(header):
+                code, out = self.run_script("watch-uart.sh", PIN_FILE=str(self.pin_file), **env)
+                self.assertEqual(code, 0, out)
+                self.assertIn(header, out)
+                self.assertIn("first line\ntyped <PIN>\n", out)
+                self.assertEqual(out.count("injecting key '<char>'(xx)\n"), len(PIN))
+                self.assertIn("last line", out)
+
+    def test_watch_uart_without_pin_file_shows_nothing(self):
+        self.log.write_text(f"typed {PIN}\n")
+        code, out = self.run_script("watch-uart.sh", FOLLOW="0")
+        self.assertEqual(code, 1, out)
+        self.assertIn("export PIN_FILE=", out)
+        self.assertNotIn("typed", out.replace("was ever typed", ""))
+
+    def test_no_pin_while_a_stop_file_exists(self):
+        self.log.write_text("pddb: Requesting login password\n_|TT|_ROOTKEY.BOOTPW,_|TE|_\n")
+        stop = self.home / "ci/stop-device-test"
+        stop.touch()
+        code, out = self.run_script("inject-pin.sh", "0", str(self.pin_file))
+        self.assertEqual(code, 3, out)
+        self.assertIn("there was a stop", out)
+        self.assertNotIn("paste", self.calls("screen-calls"))
+        self.assertEqual(self.run_script("inject-pin.sh", "--state", "0", PIN_FILE="/dev/null"), (0, "prompt\n"))
+        stop.unlink()
+        code, out = self.run_script("inject-pin.sh", "0", str(self.pin_file))
+        self.assertEqual(code, 0, out)
+        self.assertIn("paste", self.calls("screen-calls"))
+
+
+if __name__ == "__main__":
+    unittest.main()
