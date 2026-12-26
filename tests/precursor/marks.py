@@ -16,7 +16,6 @@ MOMENTS = {
     "recv": ["frame", "opened", "passed", "app", "row"],
 }
 MARK = re.compile(r"perf/mark: (send|recv)-([a-z]+) ts=(\d+) t=(\d+) \(\S+\.rs:\d+\)\s*$")
-# Some lines are written well after their clock was read, so a small step back is no restart of sigchat.
 RESTART_MS = 60_000
 
 

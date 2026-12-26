@@ -129,7 +129,6 @@ fn wait_for_data(sock: &TcpStream) -> io::Result<()> {
     sock.set_read_timeout(Some(READ_WITH_LOCK))
 }
 
-// libsignal-service gives a message the server's time when its session is new, else the sender's.
 fn envelope_time(frame: &[u8]) -> Option<u64> {
     if frame.len() > TIMED_FRAME_BYTES {
         return None;
