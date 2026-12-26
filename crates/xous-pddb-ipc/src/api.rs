@@ -16,6 +16,7 @@ pub enum Opcode {
     TryMount = 1,
     DeleteKey = 8,
     DeleteDict = 9,
+    KeyAttributes = 10,
     KeyCountInDict = 11,
     KeyRequest = 15,
     ReadKey = 16,
@@ -80,6 +81,19 @@ pub struct PddbDictRequest {
     pub found_key_count: u32,
 }
 
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct PddbKeyAttrIpc {
+    pub len: u64,
+    pub reserved: u64,
+    pub age: u64,
+    pub dict: String,
+    pub basis: String,
+    pub flags: u32,
+    pub index: u32,
+    pub token: ApiToken,
+    pub code: PddbRequestCode,
+}
+
 pub const MAX_PDDBKLISTLEN: usize = 4064;
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -91,6 +105,8 @@ pub struct PddbKeyList {
 }
 
 pub const PDDB_BUF_DATA_LEN: usize = 4072;
+
+pub const VPAGE_SIZE: usize = 4064;
 
 #[repr(C, align(4096))]
 pub struct PddbBuf {
