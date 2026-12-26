@@ -191,6 +191,16 @@ agents are reviewed, and the maintainers use agents for both. An issue
 from anyone else is in that person's own words, with the collapsed
 block if an agent has something to add.
 
+**We may review with an agent's help.** If we believe that a pull
+request or an issue was made with AI tools, we may use an agent to help
+us review it. If you tell us that you used none and that you do not want
+such a review, we respect that and review by hand when we can. There are
+good reasons to want no AI near one's work, and you need not give yours.
+
+Review by hand takes longer. An issue or pull request that has waited 90
+days for an answer from us, with nothing else happening in it, may be
+closed. That is housekeeping, not a verdict: you can always reopen it.
+
 You vouch for every line you submit. "The agent wrote it" is not a
 defence of a diff you did not read.
 
