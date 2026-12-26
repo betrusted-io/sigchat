@@ -108,7 +108,8 @@ fn build_store() -> (PddbStore, bool, Arc<dyn KvBackend>) {
     (PddbStore::new(backend.clone()), false, backend)
 }
 
-const INBOX_CAPACITY: usize = 5;
+const THREAD_CAPACITY: usize = 5;
+const INBOX_CAPACITY: usize = 50;
 
 struct AppStub {
     screen: Screen,
@@ -150,7 +151,7 @@ impl AppStub {
         AppStub {
             screen: Screen::Menu,
             linked: false,
-            store: MessageStore::new(INBOX_CAPACITY),
+            store: MessageStore::new(THREAD_CAPACITY, INBOX_CAPACITY),
             llio: llio::Llio::new(&xns),
             last_status: String::new(),
             linking_in_progress: false,
@@ -2374,7 +2375,7 @@ mod tests {
         m
     }
 
-    fn test_store() -> MessageStore { MessageStore::new(16) }
+    fn test_store() -> MessageStore { MessageStore::new(16, 16) }
 
     const AUG13: u64 = 20_678 * 86_400_000 + 14 * 3_600_000 + 32 * 60_000;
 

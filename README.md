@@ -24,7 +24,7 @@ The recording shows version 1.0.0 in hosted mode. Waiting times are cut.
 | Groups | read only; marks appear only on what you wrote to the group on your phone |
 | First message from someone new | arrives as a request that you accept or delete; sigchat cannot block anyone |
 | Starting a conversation | by username (not tried on the device) or account identifier, not by phone number |
-| Messages kept | the five most recent over all conversations, and none after a restart |
+| Messages kept | up to five for each conversation and 50 in all, and none after a restart |
 | Contacts | not taken from your phone; names come from Signal profiles |
 | Pictures, voice notes, stickers, reactions, calls | not shown; a picture with a caption appears as its caption only |
 | Edited, deleted and disappearing messages | the text stays as it first came |
@@ -126,10 +126,11 @@ task again after a fault.
 
 The [table](#what-it-does-today) names more limits, such as groups.
 
-- History. sigchat shows the five most recent messages, counted across
-  all conversations, and keeps none of them: after a restart the list is
-  empty. A sixth message pushes out the oldest, read or not, and one of
-  your own can go before its delivered mark has come.
+- History. sigchat shows up to five messages for each conversation and
+  50 in all, and keeps none of them: after a restart the list is empty.
+  At a limit a new message pushes out the oldest read one, or the oldest
+  unread one if none is read. Your own count as read, so one of them can
+  go before its delivered mark has come.
 - Long messages. By the source, the part of a message that does not fit
   on one screen is not drawn, and nothing marks the cut. That has not
   been tried.

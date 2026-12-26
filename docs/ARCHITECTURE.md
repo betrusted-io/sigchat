@@ -84,9 +84,10 @@ the kernel fork, xous-core.
    profile is fetched. A sender you have not accepted goes to the
    message requests, of which at most 20 are kept.
 
-The main loop keeps the five newest messages in memory, and up to five
-for each open message request. A message that is still being sent is
-not pushed out by a newer one.
+The main loop keeps up to five messages for each conversation in memory
+and 50 in all, and up to five for each open message request. At a limit
+the oldest read message goes first, then the oldest unread one, and one
+that is still being sent only if there is no other.
 
 ## An outgoing message
 

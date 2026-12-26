@@ -8,7 +8,7 @@ use crate::dialogue::{SendStatus, ThreadMessage};
 
 pub const DICT_REQUEST_STATE: &str = "signal.request_state";
 
-pub const PENDING_BUFFER_CAP: usize = crate::INBOX_CAPACITY;
+pub const PENDING_BUFFER_CAP: usize = crate::THREAD_CAPACITY;
 
 const PENDING_REQUESTS_MAX: usize = 20;
 
