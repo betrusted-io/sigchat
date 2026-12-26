@@ -278,7 +278,7 @@ pub struct KeyHandle<'a> {
 }
 
 impl KeyHandle<'_> {
-    pub fn stored_len(&self) -> Result<u64, Error> {
+    pub fn len_and_reserved(&self) -> Result<(u64, u64), Error> {
         let request = PddbKeyAttrIpc {
             len: 0,
             reserved: 0,
@@ -298,7 +298,7 @@ impl KeyHandle<'_> {
             .to_original::<PddbKeyAttrIpc, _>()
             .map_err(|_| Error::new(ErrorKind::Ipc, "to_original KeyAttributes"))?;
         match response.code {
-            PddbRequestCode::NoErr => Ok(response.len),
+            PddbRequestCode::NoErr => Ok((response.len, response.reserved)),
             other => Err(Error::new(ErrorKind::Internal, format!("KeyAttributes: {:?}", other))),
         }
     }

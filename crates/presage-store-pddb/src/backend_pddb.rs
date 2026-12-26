@@ -74,8 +74,9 @@ impl KvBackend for PddbBackend {
         let guard = self.lock()?;
         let stored = match guard.open(dict, key, OpenOptions::default()) {
             Ok(handle) => {
-                let len = handle.stored_len().map_err(|e| map_ipc_err(e, "stored length"))?;
-                Some((handle, len))
+                let (len, reserved) =
+                    handle.len_and_reserved().map_err(|e| map_ipc_err(e, "stored length"))?;
+                Some((handle, len, reserved))
             }
             Err(e) if e.kind == IpcErrorKind::NotFound => None,
             Err(e) => return Err(map_ipc_err(e, "open for overwrite")),

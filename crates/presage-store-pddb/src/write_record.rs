@@ -3,12 +3,13 @@ use std::io::Write;
 use crate::Error;
 
 pub(crate) fn write_record<H: Write>(
-    stored: Option<(H, u64)>,
+    stored: Option<(H, u64, u64)>,
     create: impl FnOnce() -> Result<H, Error>,
     value: &[u8],
 ) -> Result<(), Error> {
+    let new_len = value.len() as u64;
     let mut handle = match stored {
-        Some((handle, len)) if len <= value.len() as u64 => handle,
+        Some((handle, len, reserved)) if len <= new_len && new_len <= reserved => handle,
         stored => {
             drop(stored);
             create()?
@@ -29,6 +30,7 @@ mod tests {
     #[derive(Default)]
     struct Storage {
         record: RefCell<Option<Vec<u8>>>,
+        reserved: Cell<usize>,
         creations: Cell<usize>,
         pieces_left: Cell<usize>,
     }
@@ -51,6 +53,9 @@ mod tests {
             if record.len() < end {
                 record.resize(end, 0);
             }
+            if self.storage.reserved.get() < end {
+                self.storage.reserved.set(end.next_multiple_of(PIECE));
+            }
             record[self.pos..end].copy_from_slice(&buf[..n]);
             self.pos = end;
             Ok(n)
@@ -62,11 +67,15 @@ mod tests {
     impl Storage {
         fn put(&self, value: &[u8], pieces: usize) -> Result<(), Error> {
             self.pieces_left.set(pieces);
-            let stored =
-                self.record.borrow().as_ref().map(|r| (Handle { storage: self, pos: 0 }, r.len() as u64));
+            let stored = self
+                .record
+                .borrow()
+                .as_ref()
+                .map(|r| (Handle { storage: self, pos: 0 }, r.len() as u64, self.reserved.get() as u64));
             let create = || {
                 self.creations.set(self.creations.get() + 1);
                 *self.record.borrow_mut() = Some(Vec::new());
+                self.reserved.set(0);
                 Ok(Handle { storage: self, pos: 0 })
             };
             write_record(stored, create, value)
@@ -76,16 +85,17 @@ mod tests {
     }
 
     #[test]
-    fn only_an_absent_or_a_shorter_record_is_created() {
+    fn a_record_is_created_when_absent_shorter_or_too_long_for_its_space() {
         let storage = Storage::default();
         for (value, creations) in [
             ("absent", 1),
             ("equals", 1),
-            ("longer by a piece", 1),
-            ("shorter", 2),
-            ("", 3),
-            ("", 3),
-            ("from empty", 3),
+            ("fits now", 1),
+            ("too long!", 2),
+            ("shorter", 3),
+            ("", 4),
+            ("", 4),
+            ("from empty", 5),
         ] {
             storage.put(value.as_bytes(), usize::MAX).unwrap();
             assert_eq!(storage.record(), value.as_bytes());
@@ -101,5 +111,16 @@ mod tests {
         assert_eq!(storage.record(), b"bbbbaaaaaa");
         storage.put(b"cccccccccccc", usize::MAX).unwrap();
         assert_eq!(storage.record(), b"cccccccccccc");
+        assert_eq!(storage.creations.get(), 1);
+    }
+
+    #[test]
+    fn a_failed_creation_is_reported_and_the_next_one_repairs_it() {
+        let storage = Storage::default();
+        assert!(storage.put(b"aaaaaaaaaa", 1).is_err());
+        assert_eq!(storage.record(), b"aaaa");
+        storage.put(b"bbbbbbbbbb", usize::MAX).unwrap();
+        assert_eq!(storage.record(), b"bbbbbbbbbb");
+        assert_eq!(storage.creations.get(), 2);
     }
 }
