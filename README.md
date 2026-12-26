@@ -217,8 +217,8 @@ together, what is stored and what is trusted.
   release has to pass.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how issues, pull requests and
   commit messages should read. Code written with an agent is welcome if
-  you can explain it; text written by one is not, except in a collapsed
-  block of the pull request description.
+  you say so and can explain it; text written by one is not, except in
+  a collapsed block of a pull request or an issue.
 
 Bugs and ideas go to the
 [issue tracker](https://github.com/betrusted-io/sigchat/issues).
