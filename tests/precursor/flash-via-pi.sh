@@ -54,6 +54,8 @@ if [[ "$IMG_SHA" != "$EXPECT_SHA256" ]]; then
     exit 1
 fi
 
+echo "==> The flash halts the device. If its storage is unlocked, run 'pddb sync' in"
+echo "    Shellchat first, or what it has not saved yet is lost."
 echo "==> Checking Precursor visibility on $PI_HOST"
 if ! ssh "$PI_HOST" 'lsusb | grep -q "1209:5bf0"'; then
     echo "ERROR: Precursor not seen as 1209:5bf0 on the Pi." >&2
