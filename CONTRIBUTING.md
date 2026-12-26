@@ -88,6 +88,10 @@ as a short list, then what has to happen before or after it, and the
 effort if you know it. Don't design the fix in the issue; that is what
 the pull request is for.
 
+**No offers of paid work.** sigchat is a volunteer project: nobody is
+paid for work on it, and nobody pays for it. Do not use the tracker to
+offer a service for a fee. If you want to help, contribute.
+
 ## Commit messages
 
 Same style as titles: lowercase, plain English, no trailing period. Add a
@@ -154,8 +158,8 @@ does not advertise for anyone. If the name matters for the change
 itself, say so in the pull request text. It still stays out of the
 commit history and out of the code.
 
-**One collapsed block may hold what the agent has to report.** That is
-the first exception. A pull request description or an issue may carry
+**One collapsed block may hold what an agent wrote.** That is the first
+exception. A pull request description, an issue or a comment may carry
 one such block: what the agent ran, what it did not, where a reviewer
 should look harder.
 
@@ -166,8 +170,12 @@ should look harder.
 ```
 
 Everything outside that block is yours, in your own words: the rest of
-the pull request text, commit messages, issues and replies to review.
-Nothing generated goes there.
+the pull request text, commit messages, issues, comments and replies to
+review. Nothing generated goes there.
+
+**The issue tracker is no exception.** A post that an agent drafted, in
+whole or in part, goes inside the block, whether it opens an issue or
+answers one. The maintainers may hide a post that does not.
 
 **An agent writes no comments.** A comment in the code comes from a
 person, without exception, and it is held to the bar xous-core sets:
