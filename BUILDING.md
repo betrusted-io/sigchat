@@ -25,6 +25,16 @@ If you only want sigchat on your Precursor, read these sections in order:
 the script for the device image builds its own sigchat and uses nothing
 from them. Read [Going back](#going-back) before you flash.
 
+If you have no Precursor and want to try sigchat on your computer, read
+these sections in order: [What you need](#what-you-need) (the first item
+and the packages),
+[Clone the two repositories](#clone-the-two-repositories),
+[Pin the Rust toolchain](#pin-the-rust-toolchain),
+[Create the app list](#create-the-app-list),
+[Build and unit tests](#build-and-unit-tests) and
+[Hosted mode](#hosted-mode), and stop there. Nothing in them touches a
+device.
+
 ## Words on this page
 
 - Loader: the program that starts the Xous kernel.
