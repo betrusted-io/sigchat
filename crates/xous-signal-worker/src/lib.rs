@@ -1326,6 +1326,22 @@ mod account_test;
 #[cfg(test)]
 mod send_test;
 
+// The app's request list, tried on what the worker stores for a real message.
+#[cfg(test)]
+#[path = "../../sigchat/dialogue.rs"]
+mod dialogue;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../sigchat/msgreq.rs"]
+mod msgreq;
+// msgreq.rs takes its limit from the crate root; the app may name it either way.
+#[cfg(test)]
+#[allow(dead_code)]
+const INBOX_CAPACITY: usize = 5;
+#[cfg(test)]
+#[allow(dead_code)]
+const THREAD_CAPACITY: usize = INBOX_CAPACITY;
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;

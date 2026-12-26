@@ -25,6 +25,7 @@ use presage::store::{ContentsStore, StateStore, Store};
 use presage_store_pddb::{KvBackend, MockBackend};
 
 use super::*;
+use crate::msgreq::{GateOutcome, PendingMsg, RequestStore, gate_decision};
 
 const OWN: &str = "00000000-0000-4000-8000-000000000001";
 const PEER: &str = "00000000-0000-4000-8000-000000000003";
@@ -198,6 +199,15 @@ async fn message_from_peer(store: &PddbStore) -> Vec<u8> {
 }
 
 async fn message_from(store: &PddbStore, sender: &str, key_id: u32, content: Content) -> Vec<u8> {
+    messages_from(store, sender, key_id, [content]).await.remove(0)
+}
+
+async fn messages_from<const N: usize>(
+    store: &PddbStore,
+    sender: &str,
+    key_id: u32,
+    contents: [Content; N],
+) -> Vec<Vec<u8>> {
     let mut rng = rand::rng();
     let now = std::time::SystemTime::now();
     let mut own_keys = store.aci_protocol_store();
@@ -230,20 +240,24 @@ async fn message_from(store: &PddbStore, sender: &str, key_id: u32, content: Con
     let mut keys = InMemSignalProtocolStore::new(sender_identity, 1).unwrap();
     let (sessions, identities) = (&mut keys.session_store, &mut keys.identity_store);
     process_prekey_bundle(&own, sessions, identities, &bundle, now, &mut rng).await.unwrap();
-    let mut text = content.encode_to_vec();
-    text.push(0x80);
-    let sealed = message_encrypt(&text, &own, &from, sessions, identities, now, &mut rng).await.unwrap();
-    Envelope {
-        r#type: Some(envelope::Type::PrekeyBundle.into()),
-        source_service_id: Some(sender.into()),
-        source_device: Some(1),
-        destination_service_id: Some(OWN.into()),
-        timestamp: Some(1),
-        server_timestamp: Some(1),
-        content: Some(sealed.serialize().to_vec()),
-        ..Default::default()
+    let mut envelopes = Vec::new();
+    for content in contents {
+        let mut text = content.encode_to_vec();
+        text.push(0x80);
+        let sealed = message_encrypt(&text, &own, &from, sessions, identities, now, &mut rng).await.unwrap();
+        let envelope = Envelope {
+            r#type: Some(envelope::Type::PrekeyBundle.into()),
+            source_service_id: Some(sender.into()),
+            source_device: Some(1),
+            destination_service_id: Some(OWN.into()),
+            timestamp: Some(1),
+            server_timestamp: Some(1),
+            content: Some(sealed.serialize().to_vec()),
+            ..Default::default()
+        };
+        envelopes.push(envelope.encode_to_vec());
     }
-    .encode_to_vec()
+    envelopes
 }
 
 async fn group_message(store: &PddbStore, key_id: u32, master_key: Vec<u8>) -> Vec<u8> {
@@ -712,4 +726,52 @@ async fn damaged_certificate(_: &'static LocalExecutor<'static>) {
     let store = linked_store_on(backend.clone()).await;
     backend.put("signal.state", "sender_certificate", &[]).unwrap();
     assert!(Manager::load_registered(store).await.is_ok());
+}
+
+#[test]
+fn a_deleted_request_leaves_only_the_keys_of_the_encryption() { on_big_stack(deleted_request); }
+
+async fn deleted_request(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(MockBackend::new());
+    let store = linked_store_on(backend.clone()).await;
+    backend.delete_dict("signal.profile_keys").unwrap();
+    let text = |body: &str| DataMessage {
+        body: Some(body.into()),
+        timestamp: Some(1),
+        profile_key: Some(vec![1; 32]),
+        ..Default::default()
+    };
+    let contents = ["hi", "hi again"].map(|b| Content { data_message: Some(text(b)), ..Default::default() });
+    let envelopes = messages_from(&store, PEER, 1, contents).await;
+    let peer = PEER.parse().unwrap();
+    let count = |dict: &str| backend.list_keys(dict).unwrap().len();
+    let of_sender = || ["contacts", "profile_keys", "profiles"].map(|d| count(&format!("signal.{d}")));
+
+    // The second round stands for a restart.
+    for (envelope, expected) in envelopes.into_iter().zip(["hi", "hi again"]) {
+        let restarted = PddbStore::new_buffering(backend.clone());
+        let (_log, _ops, events) = start(executor, restarted, vec![vec![envelope]]).await;
+        let mut requests = RequestStore::new(backend.clone());
+        match next_event(&events).await {
+            Event::Message { sender, body, timestamp, .. } => {
+                assert_eq!((sender.as_str(), body.as_str()), (PEER, expected));
+                assert_eq!(gate_decision(requests.state(peer), false), GateOutcome::GatePending);
+                let msg = PendingMsg { sender: peer, author_label: sender, body, timestamp, group: false };
+                requests.buffer_pending(peer, msg, None);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert!(matches!(next_event(&events).await, Event::ContactResolved { name, .. } if name == "Bill"));
+        let end = Instant::now() + Duration::from_secs(10);
+        while count(SESSIONS) == 0 && Instant::now() < end {
+            futures_timer::Delay::new(Duration::from_millis(10)).await;
+        }
+        assert_eq!(of_sender(), [1, 1, 1], "what the message brought in");
+
+        requests.reject(peer);
+        assert_eq!(of_sender(), [0, 0, 0]);
+        assert_eq!(backend.list_keys(SESSIONS).unwrap(), [PEER]);
+        assert_eq!(backend.list_keys("signal.protocol.aci.identity").unwrap(), [format!("{PEER}.1")]);
+        assert_eq!(format!("{backend:?}").matches(PEER).count(), 2, "no other record names the sender");
+    }
 }
