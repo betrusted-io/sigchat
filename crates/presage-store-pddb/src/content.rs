@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ops::{Bound, RangeBounds};
 
 use presage::{
@@ -152,6 +153,48 @@ impl PddbStore {
 
     pub fn forget_profile(&self, uuid: Uuid, key: ProfileKey) -> Result<(), Error> {
         self.backend.delete(DICT_PROFILES, &profile_dict_key(uuid, key))
+    }
+
+    pub fn forget_contacts(&self, uuids: &HashSet<Uuid>) -> Result<(), Error> {
+        let stored = |dict: &str| -> Result<Vec<(Uuid, String)>, Error> {
+            let keys = self.backend.list_keys(dict)?.into_iter();
+            Ok(keys
+                .filter_map(|k| Some((Uuid::parse_str(&k).ok()?, k)))
+                .filter(|(uuid, _)| uuids.contains(uuid))
+                .collect())
+        };
+        for (uuid, dict_key) in stored(DICT_PROFILE_KEYS)? {
+            if let Some(key) =
+                get_or_absent(&*self.backend, DICT_PROFILE_KEYS, &dict_key, deserialize_profile_key)?
+            {
+                self.forget_profile(uuid, key)?;
+                self.backend.delete(DICT_PROFILE_AVATARS, &profile_dict_key(uuid, key))?;
+            }
+            self.backend.delete(DICT_PROFILE_KEYS, &dict_key)?;
+        }
+        for (_, dict_key) in stored(DICT_CONTACTS)? {
+            if !self.stored_contact(&dict_key)?.is_some_and(|c| is_from_phone(&c)) {
+                self.backend.delete(DICT_CONTACTS, &dict_key)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn group_members(&self) -> Result<Vec<(GroupMasterKeyBytes, Vec<Uuid>)>, Error> {
+        let mut groups = Vec::new();
+        for dict_key in self.backend.list_keys(DICT_GROUPS)? {
+            let group = get_or_absent(&*self.backend, DICT_GROUPS, &dict_key, |bytes| {
+                serde_json::from_slice::<Group>(bytes)
+            })?;
+            let members = group.map(|g| g.members.into_iter().map(|m| m.aci.into()).collect());
+            groups.push((parse_hex_master_key(&dict_key)?, members.unwrap_or_default()));
+        }
+        Ok(groups)
+    }
+
+    pub fn forget_group(&self, master_key: &GroupMasterKeyBytes) -> Result<(), Error> {
+        self.backend.delete(DICT_GROUP_AVATARS, &group_key(master_key))?;
+        self.backend.delete(DICT_GROUPS, &group_key(master_key))
     }
 }
 

@@ -186,9 +186,12 @@ Open the request, then press right to accept it, down to delete it, or
 up to see who is asking. Replying to a person also accepts. The screen
 says that accepting shares your name and photo; in this version that
 happens when you first write to the person, not when you accept. Before a
-request is deleted sigchat asks, with No selected first. The sender is
-not told and can write again: sigchat cannot block anyone. It keeps at
-most 20 open requests and drops the oldest for a new one.
+request is deleted sigchat asks, with No selected first. The name and
+profile that came with it are then deleted too, unless another open
+request, or a conversation or group you accepted, needs them. The keys of
+the encryption stay, and they are stored under the sender's identifier.
+The sender is not told and can write again: sigchat cannot block anyone.
+It keeps at most 20 open requests and drops the oldest for a new one.
 
 ### Why do I see `uuid:` and some letters instead of a name?
 

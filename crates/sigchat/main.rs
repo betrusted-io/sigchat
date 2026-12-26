@@ -1488,7 +1488,7 @@ fn should_mark_read_on_deliver(screen: &Screen, uuid: Uuid, is_pending: bool) ->
 
 fn deliver_message(app: &mut AppStub, sigchat: &SigChat, m: InboundMessage) {
     let InboundMessage {
-        aci: _,
+        aci,
         thread: uuid,
         group,
         author_label,
@@ -1529,7 +1529,7 @@ fn deliver_message(app: &mut AppStub, sigchat: &SigChat, m: InboundMessage) {
             GateOutcome::GatePending => {
                 let dropped = app.reqs.buffer_pending(
                     uuid,
-                    PendingMsg { author_label, body, timestamp, group },
+                    PendingMsg { sender: aci, author_label, body, timestamp, group },
                     sender_phone,
                 );
                 log::info!(
@@ -1922,7 +1922,7 @@ const RECEIVE_STATUS: &str = "Receive: ";
 fn peer_and_thread(peer: &str, group_key: Option<&[u8]>) -> Option<(Uuid, Uuid)> {
     let aci = Uuid::parse_str(peer).unwrap_or_default();
     match group_key {
-        Some(key) => Some((aci, Uuid::new_v5(&Uuid::NAMESPACE_OID, key))),
+        Some(key) => Some((aci, msgreq::group_thread(key))),
         None if aci.is_nil() => None,
         None => Some((aci, aci)),
     }
@@ -2486,8 +2486,13 @@ mod tests {
     #[test]
     fn a_contact_cannot_take_the_author_key_of_own_rows_or_notices() {
         let (own, ..) = row_for(&outgoing_at(SendStatus::Sent, "mine", AUG13), &test_store(), Some(0));
-        let request =
-            PendingMsg { author_label: own.clone(), body: "x".into(), timestamp: AUG13, group: false };
+        let request = PendingMsg {
+            sender: Uuid::nil(),
+            author_label: own.clone(),
+            body: "x".into(),
+            timestamp: AUG13,
+            group: false,
+        };
         for m in [
             incoming_at(&own, "theirs", AUG13),
             incoming_at(SYSTEM_AUTHOR, "theirs", AUG13),
@@ -3440,6 +3445,7 @@ mod tests {
             msgs: bodies
                 .iter()
                 .map(|(b, ts)| PendingMsg {
+                    sender: Uuid::nil(),
                     author_label: "caa0817c-396f-4f56-bb38-837eb29446a4".into(),
                     body: b.to_string(),
                     timestamp: *ts,
@@ -3449,6 +3455,7 @@ mod tests {
             first_contact_ms: bodies.first().map(|(_, ts)| *ts).unwrap_or(0),
             phone: None,
             total_seen: bodies.len() as u32,
+            senders: Default::default(),
         }
     }
 
