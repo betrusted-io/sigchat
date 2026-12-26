@@ -125,9 +125,7 @@ impl PddbStore {
     pub fn session_dirty_len(&self) -> usize { self.session_dirty.lock().map(|d| d.len()).unwrap_or(0) }
 
     pub fn flush_sessions(&self) -> Result<usize, Error> {
-        use protocol::session_store::{
-            SessionBundle, backend_get_session_bundle, backend_put_session_bundle,
-        };
+        use protocol::session_store::{backend_get_session_bundle, backend_put_session_bundle};
 
         let mut dirty =
             self.session_dirty.lock().map_err(|_| Error::backend("session dirty mutex poisoned"))?;
@@ -148,8 +146,7 @@ impl PddbStore {
         let write = |identity, name: &str, entries: Vec<(u32, Vec<u8>)>| -> Result<usize, Error> {
             let dict = protocol::dict_session(identity);
             let written = entries.len();
-            let mut bundle: SessionBundle =
-                backend_get_session_bundle(&*self.backend, &dict, name)?.unwrap_or_default();
+            let mut bundle = backend_get_session_bundle(&*self.backend, &dict, name)?.unwrap_or_default();
             bundle.extend(entries);
             backend_put_session_bundle(&*self.backend, &dict, name, &bundle)?;
             Ok(written)
