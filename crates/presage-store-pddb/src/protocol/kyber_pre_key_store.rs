@@ -17,6 +17,8 @@ pub(super) struct KyberStored {
     pub(super) is_last_resort: bool,
 }
 
+const ONE_TIME_END: &[u8] = br#"],"is_last_resort":false}"#;
+
 pub(super) fn store_envelope(
     proto: &PddbProtocolStore,
     id: KyberPreKeyId,
@@ -50,9 +52,14 @@ pub(super) fn last_resort_ids(proto: &PddbProtocolStore) -> Result<Vec<u32>, Sig
         let is_last_resort = match known {
             Some(is_last_resort) => is_last_resort,
             None => {
-                let Some(envelope) = load_envelope(proto, id.into())? else { continue };
-                remember_last_resort(proto, id, envelope.is_last_resort);
-                envelope.is_last_resort
+                let is_last_resort = if is_one_time_by_its_end(proto, &dict, id)? {
+                    false
+                } else {
+                    let Some(envelope) = load_envelope(proto, id.into())? else { continue };
+                    envelope.is_last_resort
+                };
+                remember_last_resort(proto, id, is_last_resort);
+                is_last_resort
             }
         };
         if is_last_resort {
@@ -60,6 +67,19 @@ pub(super) fn last_resort_ids(proto: &PddbProtocolStore) -> Result<Vec<u32>, Sig
         }
     }
     Ok(found)
+}
+
+fn is_one_time_by_its_end(
+    proto: &PddbProtocolStore,
+    dict: &str,
+    id: u32,
+) -> Result<bool, SignalProtocolError> {
+    let end = proto
+        .store
+        .backend
+        .get_tail(dict, &id.to_string(), ONE_TIME_END.len())
+        .map_err(protocol_backend_err)?;
+    Ok(end.as_deref() == Some(ONE_TIME_END))
 }
 
 pub(super) fn load_envelope(
@@ -166,6 +186,7 @@ mod tests {
     struct Storage {
         records: MockBackend,
         reads: AtomicUsize,
+        tails: AtomicUsize,
         put_is_lost: AtomicBool,
         put_reports_an_error: AtomicBool,
     }
@@ -176,6 +197,11 @@ mod tests {
                 self.reads.fetch_add(1, Ordering::Relaxed);
             }
             self.records.get(dict, key)
+        }
+
+        fn get_tail(&self, dict: &str, key: &str, len: usize) -> Result<Option<Vec<u8>>, Error> {
+            self.tails.fetch_add(1, Ordering::Relaxed);
+            self.records.get_tail(dict, key, len)
         }
 
         fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> {
@@ -197,10 +223,12 @@ mod tests {
     }
 
     impl Storage {
-        fn reads_of(&self, calls: impl FnOnce()) -> usize {
-            let before = self.reads.load(Ordering::Relaxed);
+        fn reads_and_tails_of(&self, calls: impl FnOnce()) -> (usize, usize) {
+            let counts = || (self.reads.load(Ordering::Relaxed), self.tails.load(Ordering::Relaxed));
+            let before = counts();
             calls();
-            self.reads.load(Ordering::Relaxed) - before
+            let after = counts();
+            (after.0 - before.0, after.1 - before.1)
         }
 
         fn put_as_version_1(&self, identity: IdentityType, id: u32, is_last_resort: bool) {
@@ -290,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn a_check_reads_each_key_once() {
+    fn a_check_reads_only_the_last_resort_keys_whole() {
         let (storage, store) = make();
         for (identity, total) in [(IdentityType::Aci, 25), (IdentityType::Pni, 26)] {
             for id in 1..=total {
@@ -303,8 +331,8 @@ mod tests {
             check(&store.aci_protocol_store());
             check(&store.pni_protocol_store());
         };
-        assert_eq!(storage.reads_of(both), 53, "each key once, and the two last-resort keys");
-        assert_eq!(storage.reads_of(both), 2, "the two last-resort keys");
+        assert_eq!(storage.reads_and_tails_of(both), (4, 51), "the end of each key, two keys whole, twice");
+        assert_eq!(storage.reads_and_tails_of(both), (2, 0), "the two last-resort keys");
         assert!(contents() == before, "a check changes nothing in storage");
     }
 
@@ -401,6 +429,34 @@ mod tests {
                 assert_eq!(keys.kyber_pre_keys_count(false).await.unwrap(), 2);
             }
         });
+    }
+
+    #[test]
+    fn a_record_with_another_end_is_read_whole() {
+        let (storage, store) = make();
+        let dict = dict_kyber_prekey(IdentityType::Aci);
+        storage.records.put(&dict, "1", br#"{"record":[1],"is_last_resort":true}"#).unwrap();
+        storage.records.put(&dict, "2", br#"{"is_last_resort":true,"record":[1]}"#).unwrap();
+        storage.records.put(&dict, "3", br#"{"is_last_resort":false,"record":[1]}"#).unwrap();
+        storage.records.put(&dict, "4", br#"{"record":[1],"is_last_resort": false}"#).unwrap();
+        storage.records.put(&dict, "5", br#"{"record":[1],"is_last_resort":false}"#).unwrap();
+        let keys = store.aci_protocol_store();
+        let ids = || last_resort_ids(&keys).unwrap().into_iter().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(storage.reads_and_tails_of(|| assert_eq!(ids(), [1, 2].into())), (4, 5));
+    }
+
+    #[test]
+    fn a_one_time_key_damaged_before_its_end_changes_no_answer() {
+        let (storage, store) = make();
+        storage.put_as_version_1(IdentityType::Aci, 1, true);
+        storage.put_as_version_1(IdentityType::Aci, 2, false);
+        let dict = dict_kyber_prekey(IdentityType::Aci);
+        let mut bytes = storage.records.get(&dict, "2").unwrap().unwrap();
+        bytes[500] = b'x';
+        storage.records.put(&dict, "2", &bytes).unwrap();
+        let keys = store.aci_protocol_store();
+        assert_eq!(assert_same_twice(&keys).last_resort, 1);
+        assert!(block_on(keys.get_kyber_pre_key(2.into())).is_err());
     }
 
     #[test]

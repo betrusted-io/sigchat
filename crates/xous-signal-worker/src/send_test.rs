@@ -795,6 +795,7 @@ const PNI_KYBER: &str = "signal.protocol.pni.kyber_prekey";
 struct CountsKyberReads {
     records: MockBackend,
     reads: Mutex<usize>,
+    tails: Mutex<usize>,
     pni_lists: Mutex<usize>,
 }
 
@@ -804,6 +805,16 @@ impl KvBackend for CountsKyberReads {
             *self.reads.lock().unwrap() += 1;
         }
         self.records.get(dict, key)
+    }
+
+    fn get_tail(
+        &self,
+        dict: &str,
+        key: &str,
+        len: usize,
+    ) -> Result<Option<Vec<u8>>, presage_store_pddb::Error> {
+        *self.tails.lock().unwrap() += 1;
+        self.records.get_tail(dict, key, len)
     }
 
     fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), presage_store_pddb::Error> {
@@ -827,7 +838,7 @@ impl KvBackend for CountsKyberReads {
 }
 
 #[test]
-fn the_check_of_the_prekeys_reads_each_kyber_key_once() { on_big_stack(prekey_reads); }
+fn the_check_of_the_prekeys_reads_two_kyber_keys_whole() { on_big_stack(prekey_reads); }
 
 async fn prekey_reads(executor: &'static LocalExecutor<'static>) {
     let backend = Arc::new(CountsKyberReads::default());
@@ -852,8 +863,9 @@ async fn prekey_reads(executor: &'static LocalExecutor<'static>) {
     }
 
     let restarted = PddbStore::new_buffering(backend.clone());
-    for expected in [53, 2] {
+    for expected in [(4, 51), (2, 0)] {
         *backend.reads.lock().unwrap() = 0;
+        *backend.tails.lock().unwrap() = 0;
         *backend.pni_lists.lock().unwrap() = 0;
         let (log, _ops, _events) = start(executor, restarted.clone(), vec![]).await;
         let end = Instant::now() + Duration::from_secs(30);
@@ -863,7 +875,7 @@ async fn prekey_reads(executor: &'static LocalExecutor<'static>) {
         println!("{}", log.lock().unwrap().join("\n"));
         assert_eq!(*backend.pni_lists.lock().unwrap(), 3, "the check asks three times, for the PNI last");
         assert_eq!(count(&log, "PUT /v2/keys"), 0, "no new keys are uploaded");
-        assert_eq!(*backend.reads.lock().unwrap(), expected);
+        assert_eq!((*backend.reads.lock().unwrap(), *backend.tails.lock().unwrap()), expected);
     }
 }
 

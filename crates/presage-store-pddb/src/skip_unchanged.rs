@@ -14,6 +14,10 @@ impl SkipUnchanged {
 impl KvBackend for SkipUnchanged {
     fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, Error> { self.inner.get(dict, key) }
 
+    fn get_tail(&self, dict: &str, key: &str, len: usize) -> Result<Option<Vec<u8>>, Error> {
+        self.inner.get_tail(dict, key, len)
+    }
+
     fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> {
         match self.inner.get(dict, key) {
             Ok(Some(stored)) if stored == value => return Ok(()),
@@ -56,6 +60,10 @@ mod tests {
                 return Err(Error::backend("unreadable"));
             }
             self.records.get(dict, key)
+        }
+
+        fn get_tail(&self, dict: &str, key: &str, len: usize) -> Result<Option<Vec<u8>>, Error> {
+            self.records.get_tail(dict, key, len)
         }
 
         fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> {
@@ -114,6 +122,16 @@ mod tests {
         b.put("d", "k", b"two").unwrap();
         assert_eq!(storage.changes(), 3);
         assert_eq!(storage.records.get("d", "k").unwrap().as_deref(), Some(b"two".as_slice()));
+    }
+
+    #[test]
+    fn a_tail_is_read_without_the_whole_record() {
+        let (storage, b) = make();
+        let b = BufferingBackend::new(Arc::new(b));
+        b.put("d", "k", b"record").unwrap();
+        storage.unreadable.store(true, Ordering::Relaxed);
+        assert!(b.get("d", "k").is_err());
+        assert_eq!(b.get_tail("d", "k", 4).unwrap().as_deref(), Some(b"cord".as_slice()));
     }
 
     #[test]

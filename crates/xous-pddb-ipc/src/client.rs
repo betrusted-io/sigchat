@@ -361,6 +361,14 @@ impl<'a> Write for KeyHandle<'a> {
     fn flush(&mut self) -> io::Result<()> { Ok(()) }
 }
 
+impl KeyHandle<'_> {
+    pub fn skip_to_last(&mut self, len: u64) -> Result<(), Error> {
+        let (stored, _) = self.len_and_reserved()?;
+        self.pos = stored.saturating_sub(len);
+        Ok(())
+    }
+}
+
 impl<'a> Drop for KeyHandle<'a> {
     fn drop(&mut self) {
         let _ = send_message(

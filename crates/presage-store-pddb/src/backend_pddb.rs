@@ -72,6 +72,19 @@ impl KvBackend for PddbBackend {
         Ok(Some(bytes))
     }
 
+    fn get_tail(&self, dict: &str, key: &str, len: usize) -> Result<Option<Vec<u8>>, Error> {
+        let guard = self.lock()?;
+        let mut handle = match guard.open(dict, key, OpenOptions::default()) {
+            Ok(h) => h,
+            Err(e) if e.kind == IpcErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(map_ipc_err(e, "open for tail")),
+        };
+        handle.skip_to_last(len as u64).map_err(|e| map_ipc_err(e, "stored length"))?;
+        let mut bytes = Vec::new();
+        read_all(&mut handle, &mut bytes).map_err(|e| Error::backend(format!("read tail: {}", e)))?;
+        Ok(Some(bytes))
+    }
+
     fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> {
         let _perf_start = std::time::Instant::now();
         let _perf_val_len = value.len();
