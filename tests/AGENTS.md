@@ -202,9 +202,10 @@ Where the steps look:
 failed flash alike, so its output decides. Without "Launching detached"
 nothing was flashed (exit 1); everything else but success is a stop.
 
-A stop writes `stop-device-test` in `PI_CI_DIR` on the Pi. `preflight.sh`
-and `inject.sh` refuse while a file `stop*` is there. `flash-via-pi.sh`
-does not look at it, so that a person can go back to an older image.
+A stop writes `stop-device-test` in `PI_CI_DIR` on the Pi. `preflight.sh`,
+`inject.sh` and `inject-pin.sh` refuse while a file `stop*` is there;
+`inject-pin.sh --state` still answers. `flash-via-pi.sh` does not look at
+it, so that a person can go back to an older image.
 
 The lock on the script itself keeps two tests on one clone apart. It does
 not see a test started from another clone or computer.

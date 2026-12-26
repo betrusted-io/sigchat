@@ -155,7 +155,8 @@ The test stops, and sends no more keys, when it sees one of these:
 - a serial log that can no longer be read
 
 It prints the reason and puts the file `~/ci/stop-device-test` on the Pi.
-While that file is there, the test and `inject.sh` refuse to start.
+While that file is there, the test, `inject.sh` and `inject-pin.sh`
+refuse to start.
 
 1. Look at the device's screen and at the log
    (`FOLLOW=0 bash tests/precursor/watch-uart.sh`, with `PIN_FILE` set).
