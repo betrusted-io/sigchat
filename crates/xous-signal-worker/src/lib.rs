@@ -1230,25 +1230,25 @@ async fn handle_send(
 
         match outcome {
             Ok(Ok(())) => {
-                let _perf_pre_flush = std::time::Instant::now();
-                if let Err(e) = store_for_batch.flush_sessions() {
-                    log::warn!("worker/send: flush_sessions inside batch failed: {}", e);
-                }
-                let _perf_flush_ms = _perf_pre_flush.elapsed().as_millis();
-
                 let _perf_pre_commit = std::time::Instant::now();
                 let _perf_buffered_at_commit = batch_guard.as_ref().map(|g| g.buffered_len()).unwrap_or(0);
                 if let Some(g) = batch_guard {
                     match g.commit() {
-                        Ok(n) => log::info!(
-                            "worker/send: batch committed (sessions inside) ts={} (n={})",
-                            timestamp,
-                            n
-                        ),
+                        Ok(n) => log::info!("worker/send: batch committed ts={} (n={})", timestamp, n),
                         Err(e) => log::warn!("worker/send: batch commit failed ts={}: {}", timestamp, e),
                     }
                 }
                 let _perf_commit_ms = _perf_pre_commit.elapsed().as_millis();
+
+                let _perf_pre_flush = std::time::Instant::now();
+                if let Err(e) = store_for_batch.flush_sessions() {
+                    log::warn!(
+                        "worker/send: flush_sessions failed, next try when the open receive stream is idle ts={}: {}",
+                        timestamp,
+                        e
+                    );
+                }
+                let _perf_flush_ms = _perf_pre_flush.elapsed().as_millis();
                 log::info!(
                     "perf/send: batch_scope_commit ts={} attempt={} buffered_at_commit={} flush_sessions_ms={} commit_ms={}",
                     timestamp,

@@ -84,9 +84,10 @@ the kernel fork, xous-core.
    profile is fetched. A sender you have not accepted goes to the
    message requests, of which at most 20 are kept.
 
-The main loop keeps the five newest messages in memory, and up to five
-for each open message request. A message that is still being sent is
-not pushed out by a newer one.
+The main loop keeps up to five messages for each conversation in memory
+and 50 in all, and up to five for each open message request. At a limit
+the oldest read message goes first, then the oldest unread one, and one
+that is still being sent only if there is no other.
 
 ## An outgoing message
 
@@ -169,6 +170,9 @@ When you change this:
 - Session state is kept in memory first. It is written after a send,
   when the server says that its queue is empty, and when nothing has
   arrived for a second. A power cut before that loses what came since.
+  A write that fails is tried again at the next of these moments. The
+  idle one comes only while the receive stream is open, and after it
+  has failed too, at most once a minute.
 - During a send, writes are collected and made at the end, or dropped if
   the send fails. Session state is the exception: it stays in memory and
   is written at the next of the moments above.
