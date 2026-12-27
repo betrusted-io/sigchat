@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -359,18 +360,26 @@ async fn start(
     envelopes: Vec<Vec<Vec<u8>>>,
 ) -> (Log, Sender<WorkerOp>, Receiver<Event>) {
     let log = Log::default();
-    transport::set_http_client(Arc::new(FakeServer {
-        log: log.clone(),
-        envelopes: Arc::new(Mutex::new(envelopes.into())),
-    }));
+    let http = FakeServer { log: log.clone(), envelopes: Arc::new(Mutex::new(envelopes.into())) };
+    let (ops, events) = start_on(executor, store, Arc::new(http), || true).await;
+    assert!(matches!(events.recv().await.unwrap(), Event::ReceiveStarted));
+    (log, ops, events)
+}
+
+async fn start_on(
+    executor: &'static LocalExecutor<'static>,
+    store: PddbStore,
+    http: Arc<dyn HttpClient + Send + Sync>,
+    network_up: fn() -> bool,
+) -> (Sender<WorkerOp>, Receiver<Event>) {
+    transport::set_http_client(http);
     transport::set_task_spawner(Box::new(|task| executor.spawn(task).detach()));
     presage::set_executor(executor);
     let manager = Manager::load_registered(store.clone()).await.unwrap();
     let (event_tx, events) = async_channel::bounded(16);
-    let ops = spawn_manager_task(executor, manager, store, event_tx);
+    let ops = spawn_manager_task(executor, manager, store, network_up, event_tx);
     ops.send(WorkerOp::StartReceive).await.unwrap();
-    assert!(matches!(events.recv().await.unwrap(), Event::ReceiveStarted));
-    (log, ops, events)
+    (ops, events)
 }
 
 fn on_big_stack<F: Future<Output = ()> + 'static>(test: fn(&'static LocalExecutor<'static>) -> F) {
@@ -609,7 +618,7 @@ async fn logout_in_the_pause(_: &'static LocalExecutor<'static>) {
     let (event_tx, events) = async_channel::bounded(16);
     let http =
         Arc::new(FakeServer { log: Log::default(), envelopes: Arc::new(Mutex::new(envelopes.into())) });
-    let run = move || worker_main(store, http, cmd_rx, event_tx);
+    let run = move || worker_main(store, http, || true, cmd_rx, event_tx);
     let worker = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(run).unwrap();
     assert!(matches!(next_event(&events).await, Event::LinkComplete { .. }));
     cmds.send(Cmd::StartReceive).await.unwrap();
@@ -667,7 +676,7 @@ async fn plain_numbers(_: &'static LocalExecutor<'static>) {
     let http = Arc::new(FakeServer { log: Log::default(), envelopes });
     let (cmds, cmd_rx) = async_channel::bounded(16);
     let (event_tx, events) = async_channel::bounded(16);
-    let run = move || worker_main(store, http, cmd_rx, event_tx);
+    let run = move || worker_main(store, http, || true, cmd_rx, event_tx);
     let worker = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(run).unwrap();
     match next_event(&events).await {
         Event::LinkComplete { phone, .. } => assert_eq!(phone, "+15555550100"),
@@ -682,6 +691,80 @@ async fn plain_numbers(_: &'static LocalExecutor<'static>) {
     cmds.send(Cmd::Logout).await.unwrap();
     while !matches!(next_event(&events).await, Event::LoggedOut) {}
     worker.join().unwrap();
+}
+
+struct Unreachable {
+    server: FakeServer,
+    reachable: fn() -> bool,
+}
+
+#[async_trait::async_trait(?Send)]
+impl HttpClient for Unreachable {
+    async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        self.server.execute(request).await
+    }
+
+    async fn connect_websocket(
+        &self,
+        url: url::Url,
+        headers: HeaderMap,
+        auth: Option<BasicAuth>,
+    ) -> Result<WebSocketChannels, HttpError> {
+        if !(self.reachable)() {
+            self.server.log.lock().unwrap().push("no connection".into());
+            return Err(HttpError::Network("DNS failure".into()));
+        }
+        self.server.connect_websocket(url, headers, auth).await
+    }
+}
+
+fn unreachable(reachable: fn() -> bool) -> (Log, Arc<Unreachable>) {
+    let log = Log::default();
+    let server = FakeServer { log: log.clone(), envelopes: Default::default() };
+    (log, Arc::new(Unreachable { server, reachable }))
+}
+
+#[test]
+fn a_start_before_the_network_connects_when_it_comes_up() { on_big_stack(network_comes_up); }
+
+async fn network_comes_up(executor: &'static LocalExecutor<'static>) {
+    static UP: AtomicBool = AtomicBool::new(false);
+    let up = || UP.load(Ordering::Relaxed);
+    let (log, http) = unreachable(up);
+    let (_ops, events) = start_on(executor, linked_store().await, http, up).await;
+    wait_for(&log, "no connection", 4).await;
+    assert!(events.is_empty(), "nothing is said while the network is not up yet");
+
+    UP.store(true, Ordering::Relaxed);
+    let came_up = Instant::now();
+    assert!(matches!(next_event(&events).await, Event::ReceiveStarted));
+    assert!(came_up.elapsed() < Duration::from_secs(2), "the pause of 3.4 s was waited out");
+}
+
+#[test]
+fn a_failure_with_the_network_up_is_told_and_waits_its_pause() { on_big_stack(server_unreachable); }
+
+async fn server_unreachable(executor: &'static LocalExecutor<'static>) {
+    let (log, http) = unreachable(|| false);
+    let (_ops, events) = start_on(executor, linked_store().await, http, || true).await;
+    assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == NOT_CONNECTED));
+    let started = Instant::now();
+    wait_for(&log, "no connection", 3).await;
+    assert!(started.elapsed() > Duration::from_millis(2400), "1 s and 1.5 s between the tries");
+    assert!(events.is_empty(), "it is told once");
+}
+
+#[test]
+fn a_failure_after_the_network_came_up_is_told() { on_big_stack(network_up_server_unreachable); }
+
+async fn network_up_server_unreachable(executor: &'static LocalExecutor<'static>) {
+    static UP: AtomicBool = AtomicBool::new(false);
+    let (log, http) = unreachable(|| false);
+    let (_ops, events) = start_on(executor, linked_store().await, http, || UP.load(Ordering::Relaxed)).await;
+    wait_for(&log, "no connection", 3).await;
+    assert!(events.is_empty(), "nothing is said while the network is not up yet");
+    UP.store(true, Ordering::Relaxed);
+    assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == NOT_CONNECTED));
 }
 
 const PNI_KYBER: &str = "signal.protocol.pni.kyber_prekey";

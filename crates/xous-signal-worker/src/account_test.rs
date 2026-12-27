@@ -22,7 +22,7 @@ fn start(
 ) -> (Sender<Cmd>, Receiver<Event>, JoinHandle<()>) {
     let (cmd_tx, cmd_rx) = async_channel::bounded(16);
     let (event_tx, events) = async_channel::bounded(16);
-    let run = move || worker_main(store, Arc::new(http), cmd_rx, event_tx);
+    let run = move || worker_main(store, Arc::new(http), || true, cmd_rx, event_tx);
     let worker = thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(run).unwrap();
     (cmd_tx, events, worker)
 }
