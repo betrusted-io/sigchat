@@ -84,9 +84,10 @@ the kernel fork, xous-core.
    profile is fetched. A sender you have not accepted goes to the
    message requests, of which at most 20 are kept.
 
-The main loop keeps the five newest messages in memory, and up to five
-for each open message request. A message that is still being sent is
-not pushed out by a newer one.
+The main loop keeps up to five messages for each conversation in memory
+and 50 in all, and up to five for each open message request. At a limit
+the oldest read message goes first, then the oldest unread one, and one
+that is still being sent only if there is no other.
 
 ## An outgoing message
 
@@ -149,7 +150,7 @@ phone number.
 | `signal.profiles`, `signal.profile_avatars` | a hash | Profiles and pictures |
 | `signal.groups`, `signal.group_avatars` | the group's master key | Groups and pictures |
 | `signal.request_state` | account identifier, or one derived from the group's master key | One letter: accepted or rejected |
-| `sigchat.dialogue` | conversation identifier | An empty record for each conversation or screen opened, made by the chat library; no messages |
+| `sigchat.dialogue` | `boot`, `overview`, `lookup`, `thread` | An empty record for each kind of screen opened, made by the chat library; no messages |
 
 Messages are not stored. Builds before version 1.0.0 wrote every
 message to `signal.threads.<hash>` and sticker packs to
@@ -169,6 +170,9 @@ When you change this:
 - Session state is kept in memory first. It is written after a send,
   when the server says that its queue is empty, and when nothing has
   arrived for a second. A power cut before that loses what came since.
+  A write that fails is tried again at the next of these moments. The
+  idle one comes only while the receive stream is open, and after it
+  has failed too, at most once a minute.
 - During a send, writes are collected and made at the end, or dropped if
   the send fails. Session state is the exception: it stays in memory and
   is written at the next of the moments above.
@@ -176,9 +180,15 @@ When you change this:
   whose name begins with `signal.` or `sigchat.` in every basis that is
   open, lists again, and says "wiped" only when none is left. While the
   system basis is locked it deletes nothing and says so.
-- Apart from the wipe, no request to the PDDB names a basis, so the PDDB
-  writes to the basis that was opened last. With a second basis open,
-  the account's data is spread over both.
+- Every request of the store names the system basis, `.System`. Version
+  1.0.0 named none, and the PDDB then writes to the basis that was opened
+  last. So the app looks into the other open bases when it comes to the
+  front and before a link. If a `signal.` dictionary there holds a key, it
+  says so. It refuses a link when the system basis has no account and
+  such data is open, and when the system basis is locked.
+- `sigchat.dialogue` is written by xous-core's chat library, which names
+  no basis, so it can still appear in a second one. Version 1.0.0 used
+  the contact's identifier as its key; those records stay until a wipe.
 - Without the feature `pddb-real` the store is in memory only and is
   gone when the app ends. With it, if the PDDB service cannot be reached
   at start, there is no store and sigchat refuses to link.

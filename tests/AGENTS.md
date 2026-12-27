@@ -154,8 +154,8 @@ keys. After a `PDDB.REQFMT` it fails until a person starts a new log; for
 panics it looks only at the last `UART_WINDOW` lines. If the Pi does not
 answer, it fails and does not look for it.
 
-`watch-uart.sh` prints the log unmasked. `mask.sh` knows only the forms in
-which the system logs private things today, not new ones.
+`watch-uart.sh` prints the log through `mask.sh`, which knows only the
+forms in which the system logs private things today, not new ones.
 
 ## `precursor/`: the device test
 
@@ -202,9 +202,10 @@ Where the steps look:
 failed flash alike, so its output decides. Without "Launching detached"
 nothing was flashed (exit 1); everything else but success is a stop.
 
-A stop writes `stop-device-test` in `PI_CI_DIR` on the Pi. `preflight.sh`
-and `inject.sh` refuse while a file `stop*` is there. `flash-via-pi.sh`
-does not look at it, so that a person can go back to an older image.
+A stop writes `stop-device-test` in `PI_CI_DIR` on the Pi. `preflight.sh`,
+`inject.sh` and `inject-pin.sh` refuse while a file `stop*` is there;
+`inject-pin.sh --state` still answers. `flash-via-pi.sh` does not look at
+it, so that a person can go back to an older image.
 
 The lock on the script itself keeps two tests on one clone apart. It does
 not see a test started from another clone or computer.

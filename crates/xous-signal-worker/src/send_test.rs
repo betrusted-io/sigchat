@@ -630,6 +630,66 @@ async fn send_completes(ops: &Sender<WorkerOp>, events: &Receiver<Event>) {
 }
 
 #[derive(Debug, Default)]
+struct RefusesFirstSession {
+    records: MockBackend,
+    session_puts: Mutex<usize>,
+}
+
+impl KvBackend for RefusesFirstSession {
+    fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, presage_store_pddb::Error> {
+        self.records.get(dict, key)
+    }
+
+    fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), presage_store_pddb::Error> {
+        if dict == SESSIONS {
+            let mut puts = self.session_puts.lock().unwrap();
+            *puts += 1;
+            if *puts == 1 {
+                return Err(presage_store_pddb::Error::Backend("refused".into()));
+            }
+        }
+        self.records.put(dict, key, value)
+    }
+
+    fn delete(&self, dict: &str, key: &str) -> Result<(), presage_store_pddb::Error> {
+        self.records.delete(dict, key)
+    }
+
+    fn delete_dict(&self, dict: &str) -> Result<(), presage_store_pddb::Error> {
+        self.records.delete_dict(dict)
+    }
+
+    fn list_keys(&self, dict: &str) -> Result<Vec<String>, presage_store_pddb::Error> {
+        self.records.list_keys(dict)
+    }
+}
+
+#[test]
+fn a_failed_save_after_a_send_is_tried_again() { on_big_stack(save_tried_again); }
+
+async fn save_tried_again(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(RefusesFirstSession::default());
+    let store = linked_store_on(backend.clone()).await;
+    let (log, ops, events) = start(executor, store.clone(), vec![]).await;
+    send_completes(&ops, &events).await;
+
+    let end = Instant::now() + Duration::from_secs(10);
+    while backend.list_keys(SESSIONS).unwrap().len() < 2 && Instant::now() < end {
+        futures_timer::Delay::new(Duration::from_millis(10)).await;
+    }
+    assert_eq!(*backend.session_puts.lock().unwrap(), 3, "one refused, then both sessions");
+    let restarted = PddbStore::new(backend.clone());
+    for name in [OWN, PEER] {
+        let address = ProtocolAddress::new(name.into(), DeviceId::new(1).unwrap());
+        let sent = store.aci_protocol_store().load_session(&address).await.unwrap().unwrap();
+        let stored = restarted.aci_protocol_store().load_session(&address).await.unwrap();
+        let stored = stored.expect("the session is in storage");
+        assert_eq!(stored.serialize().unwrap(), sent.serialize().unwrap(), "{name}");
+    }
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 1, "the message is not sent again");
+}
+
+#[derive(Debug, Default)]
 struct RefusesSessions {
     records: MockBackend,
     events: Mutex<Option<Receiver<Event>>>,
@@ -673,8 +733,9 @@ async fn sent_before_saved(executor: &'static LocalExecutor<'static>) {
     *backend.events.lock().unwrap() = Some(events.clone());
     send_completes(&ops, &events).await;
     assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 1, "the server has the message");
-    assert_eq!(*backend.events_at_put.lock().unwrap(), [1, 1], "both saves find the event waiting");
-    assert!(events.is_empty(), "a failed save does not take the mark back");
+    let at_put = backend.events_at_put.lock().unwrap().clone();
+    assert!(at_put.starts_with(&[1, 1]), "both saves find the event waiting: {at_put:?}");
+    assert!(events.is_empty(), "neither a failed save nor its retry reports anything");
 }
 
 #[test]

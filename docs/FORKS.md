@@ -44,11 +44,22 @@ opened 2026-05-16, and the password manager fix, as
 closed without being merged on 2026-07-17. Two more were each withdrawn
 on the day they were opened: the author flags of the chat library (856),
 with which sigchat puts your own messages on the right, and the menu
-entry (908). The rest has not been offered, and on 2026-12-22 no pull
-request was open.
+entry (908).
 
-Two changes that began in this work are upstream and no longer in the
-fork: the network error codes, pull request
+The five network commits were offered again on 2026-12-25 as three pull
+requests, and upstream merged all three the same day: the alias in a
+name answer ([1044](https://github.com/betrusted-io/xous-core/pull/1044)),
+the timeouts ([1045](https://github.com/betrusted-io/xous-core/pull/1045))
+and the report without an address
+([1046](https://github.com/betrusted-io/xous-core/pull/1046)). The tag
+`sigchat-v1.0` is older than that and still carries its own copies; they
+go at the next move to a newer upstream. A fourth request, which is not
+in the fork, is open: the network library smoltcp from 0.11 to 0.14
+([1047](https://github.com/betrusted-io/xous-core/pull/1047)). The rest
+has not been offered.
+
+Two earlier changes that began in this work are upstream and no longer in
+the fork: the network error codes, pull request
 [877](https://github.com/betrusted-io/xous-core/pull/877), merged
 2026-06-02, and test plumbing for the Renode emulator, pull request
 [918](https://github.com/betrusted-io/xous-core/pull/918).

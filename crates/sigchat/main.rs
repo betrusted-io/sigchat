@@ -2,6 +2,7 @@ mod api;
 #[cfg(any(target_os = "xous", test))]
 mod clock;
 mod dialogue;
+mod draft;
 #[cfg(any(target_os = "xous", test))]
 mod log_filter;
 mod msgreq;
@@ -15,7 +16,7 @@ use chat::{Chat, Event as ChatEvent};
 use gam::MenuPayload;
 use locales::t;
 use num_traits::*;
-use presage_store_pddb::{KvBackend, PddbStore};
+use presage_store_pddb::{KvBackend, PddbStore, SYSTEM_BASIS};
 use sigchat::SigChat;
 use uuid::Uuid;
 use xous::{CID, Message};
@@ -107,7 +108,8 @@ fn build_store() -> (PddbStore, bool, Arc<dyn KvBackend>) {
     (PddbStore::new(backend.clone()), false, backend)
 }
 
-const INBOX_CAPACITY: usize = 5;
+const THREAD_CAPACITY: usize = 5;
+const INBOX_CAPACITY: usize = 50;
 
 struct AppStub {
     screen: Screen,
@@ -138,6 +140,9 @@ struct AppStub {
     wipe_quit_pending: bool,
     link_refused: bool,
     account_unreadable: bool,
+    pddb: pddb::Pddb,
+    bases_looked: Vec<Vec<String>>,
+    draft: draft::Draft,
 }
 
 impl AppStub {
@@ -146,7 +151,7 @@ impl AppStub {
         AppStub {
             screen: Screen::Menu,
             linked: false,
-            store: MessageStore::new(INBOX_CAPACITY),
+            store: MessageStore::new(THREAD_CAPACITY, INBOX_CAPACITY),
             llio: llio::Llio::new(&xns),
             last_status: String::new(),
             linking_in_progress: false,
@@ -172,6 +177,9 @@ impl AppStub {
             wipe_quit_pending: false,
             link_refused: false,
             account_unreadable: false,
+            pddb: pddb::Pddb::new(),
+            bases_looked: Vec::new(),
+            draft: draft::Draft::default(),
         }
     }
 
@@ -530,7 +538,7 @@ fn log_mark_dropped(ts: u64, status: &str) {
     log::info!("sigchat/mark: ts={} DROPPED status={} reason=no-matching-row", ts, status);
 }
 
-fn thread_key(uuid: &Uuid) -> String { format!("{}", uuid.simple()) }
+const THREAD_DIALOGUE: &str = "thread";
 
 fn open_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     app.clear_stale_hint();
@@ -540,7 +548,7 @@ fn open_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     }
     app.store.mark_thread_read(uuid);
     sigchat.set_post_style(chat::GlyphStyle::Regular, true);
-    sigchat.dialogue_set(Some(&thread_key(&uuid)));
+    sigchat.dialogue_set(Some(THREAD_DIALOGUE));
     sigchat.author_right_align("You");
     let offset_ms = app.tz_offset_ms;
     let rows = rows_in_draw_order(
@@ -578,7 +586,7 @@ const MSGREQ_DELETE_CONFIRM: &str = "Delete this message request?\n\nYou will no
 
 fn open_pending_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     sigchat.set_post_style(chat::GlyphStyle::Regular, true);
-    sigchat.dialogue_set(Some(&thread_key(&uuid)));
+    sigchat.dialogue_set(Some(THREAD_DIALOGUE));
     sigchat.author_right_align("You");
     let offset_ms = app.tz_offset_ms;
     let rows = rows_in_draw_order(
@@ -861,10 +869,6 @@ fn boot_post(app: &mut AppStub, sigchat: &SigChat, text: &str) {
 
 fn boot_update(sigchat: &SigChat, ts: u64, text: &str) { sigchat.post_add("boot", ts, &nbsp(text)); }
 
-fn pddb_basis_name() -> String {
-    pddb::Pddb::new().latest_basis().unwrap_or_else(|| pddb::PDDB_DEFAULT_SYSTEM_BASIS.to_string())
-}
-
 fn boot_pddb_line(store_mounted: bool, basis: &str) -> String {
     if store_mounted { boot_line("pddb", basis) } else { boot_line("pddb", "not mounted") }
 }
@@ -882,7 +886,7 @@ fn show_boot(app: &mut AppStub, sigchat: &SigChat, store_mounted: bool) {
         sigchat,
         &format!("sigchat v{} :: betrusted\n{}", env!("CARGO_PKG_VERSION"), "-".repeat(BOOT_RULE_COLS)),
     );
-    boot_post(app, sigchat, &boot_pddb_line(store_mounted, &pddb_basis_name()));
+    boot_post(app, sigchat, &boot_pddb_line(store_mounted, SYSTEM_BASIS));
     boot_post(app, sigchat, &boot_line("signal status", "off"));
     app.boot_servers_ts = Some(app.boot_ts);
     boot_post(app, sigchat, &boot_subline("address", SIGNAL_SERVICE_HOST));
@@ -1049,6 +1053,19 @@ fn show_help(sigchat: &SigChat) {
 const ACCOUNT_UNREADABLE_TEXT: &str = "sigchat cannot read the account stored on this device.\n\nNothing was deleted, and the account may still be good. Restart the device, enter your PIN when asked, and open sigchat again.";
 
 fn start_link(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>) {
+    match look_and_log(&app.pddb) {
+        Ok(found) if refuses_link(&found) => {
+            log::info!("sigchat/basis: link refused");
+            sigchat.notify(&elsewhere_text(&found).unwrap_or_default());
+            return;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            log::warn!("sigchat/basis: link refused, look failed: {:?}", e);
+            sigchat.notify(LOOK_FAILED_TEXT);
+            return;
+        }
+    }
     if app.account_unreadable {
         sigchat.notify(ACCOUNT_UNREADABLE_TEXT);
         return;
@@ -1116,6 +1133,7 @@ fn is_sigchat_owned_dict(name: &str) -> bool { name.starts_with("signal.") || na
 trait WipeStorage {
     fn bases(&self) -> Vec<String>;
     fn dicts(&self, basis: Option<&str>) -> std::io::Result<Vec<String>>;
+    fn keys(&self, dict: &str, basis: &str) -> std::io::Result<Vec<String>>;
     fn delete_dict(&self, dict: &str, basis: &str) -> std::io::Result<()>;
 }
 
@@ -1123,6 +1141,13 @@ impl WipeStorage for pddb::Pddb {
     fn bases(&self) -> Vec<String> { self.list_basis() }
 
     fn dicts(&self, basis: Option<&str>) -> std::io::Result<Vec<String>> { self.list_dict(basis) }
+
+    fn keys(&self, dict: &str, basis: &str) -> std::io::Result<Vec<String>> {
+        match self.list_keys(dict, Some(basis)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            listed => listed,
+        }
+    }
 
     fn delete_dict(&self, dict: &str, basis: &str) -> std::io::Result<()> {
         pddb::Pddb::delete_dict(self, dict, Some(basis))
@@ -1139,7 +1164,7 @@ enum Wipe {
 
 fn wipe_every_open_basis(storage: &impl WipeStorage) -> Wipe {
     let bases = storage.bases();
-    if !bases.iter().any(|b| b == pddb::PDDB_DEFAULT_SYSTEM_BASIS) {
+    if !bases.iter().any(|b| b == SYSTEM_BASIS) {
         return Wipe::StorageLocked;
     }
     for basis in &bases {
@@ -1166,6 +1191,110 @@ fn wipe_every_open_basis(storage: &impl WipeStorage) -> Wipe {
             log::warn!("sigchat/wipe: last list_dict failed: {:?}", e);
             Wipe::Unchecked
         }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Elsewhere {
+    Nothing,
+    Leftovers(Vec<String>),
+    OnlyThere(Vec<String>),
+    SystemLocked,
+}
+
+fn look_elsewhere(storage: &impl WipeStorage) -> std::io::Result<Elsewhere> {
+    let bases = storage.bases();
+    if bases.is_empty() {
+        return Ok(Elsewhere::Nothing);
+    }
+    if !bases.iter().any(|b| b == SYSTEM_BASIS) {
+        return Ok(Elsewhere::SystemLocked);
+    }
+    let mut holding = Vec::new();
+    for basis in bases.iter().filter(|b| *b != SYSTEM_BASIS) {
+        for dict in storage.dicts(Some(basis))?.iter().filter(|d| d.starts_with("signal.")) {
+            if !storage.keys(dict, basis)?.is_empty() {
+                holding.push(basis.clone());
+                break;
+            }
+        }
+    }
+    if holding.is_empty() {
+        return Ok(Elsewhere::Nothing);
+    }
+    let linked = storage.keys("signal.state", SYSTEM_BASIS)?.iter().any(|k| k == "registration");
+    Ok(if linked { Elsewhere::Leftovers(holding) } else { Elsewhere::OnlyThere(holding) })
+}
+
+fn look_and_log(storage: &impl WipeStorage) -> std::io::Result<Elsewhere> {
+    let start = std::time::Instant::now();
+    let found = look_elsewhere(storage)?;
+    log::info!("{}", look_line(start.elapsed().as_millis(), &found));
+    Ok(found)
+}
+
+fn look_line(ms: u128, found: &Elsewhere) -> String {
+    let (word, bases) = match found {
+        Elsewhere::Nothing => ("nothing", 0),
+        Elsewhere::Leftovers(bases) => ("leftovers", bases.len()),
+        Elsewhere::OnlyThere(bases) => ("only-there", bases.len()),
+        Elsewhere::SystemLocked => ("system-locked", 0),
+    };
+    format!("sigchat/basis: look ms={} found={} bases={}", ms, word, bases)
+}
+
+fn look_once(storage: &impl WipeStorage, looked: &mut Vec<Vec<String>>) -> std::io::Result<Elsewhere> {
+    let mut bases = storage.bases();
+    bases.sort();
+    if looked.contains(&bases) {
+        return Ok(Elsewhere::Nothing);
+    }
+    let found = look_and_log(storage)?;
+    looked.push(bases);
+    Ok(found)
+}
+
+fn refuses_link(found: &Elsewhere) -> bool {
+    matches!(found, Elsewhere::OnlyThere(_) | Elsewhere::SystemLocked)
+}
+
+fn elsewhere_text(found: &Elsewhere) -> Option<String> {
+    match found {
+        Elsewhere::Nothing => None,
+        Elsewhere::Leftovers(bases) => Some(format!(
+            "Signal data also lies in the PDDB basis {}.\n\nsigchat uses only the system basis now, and the account that is there. The data in the other basis is not used. Nothing was deleted.",
+            basis_names(bases)
+        )),
+        Elsewhere::OnlyThere(bases) => Some(format!(
+            "Signal data lies in the PDDB basis {}, and the system basis has no account.\n\nsigchat uses only the system basis now. Nothing was deleted. Before you link, lock that basis, or delete the data with 'Wipe and quit'.",
+            basis_names(bases)
+        )),
+        Elsewhere::SystemLocked => Some(SYSTEM_LOCKED_TEXT.to_string()),
+    }
+}
+
+fn basis_names(bases: &[String]) -> String {
+    let names = bases.join(", ");
+    if names.chars().count() <= BASIS_NAMES_MAX {
+        return names;
+    }
+    names.chars().take(BASIS_NAMES_MAX - 3).chain("...".chars()).collect()
+}
+
+const BASIS_NAMES_MAX: usize = 48;
+
+const SYSTEM_LOCKED_TEXT: &str = "The system basis of the storage (PDDB) is locked.\n\nsigchat keeps its account there and cannot read or save it now. Nothing was deleted. Restart the device and enter your PIN when asked.";
+
+const LOOK_FAILED_TEXT: &str = "sigchat could not check the storage (PDDB). Try again.";
+
+fn notice_elsewhere(app: &mut AppStub, sigchat: &SigChat) {
+    match look_once(&app.pddb, &mut app.bases_looked) {
+        Ok(found) => {
+            if let Some(text) = elsewhere_text(&found) {
+                sigchat.notify(&text);
+            }
+        }
+        Err(e) => log::warn!("sigchat/basis: look failed: {:?}", e),
     }
 }
 
@@ -1458,12 +1587,16 @@ fn deliver_message(app: &mut AppStub, sigchat: &SigChat, m: InboundMessage) {
     }
 }
 
-fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, body: String) {
-    let body = sanitize_compose_line(&body);
+fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, line: String) {
+    let keys = app.draft.take_entered();
+    let body = sanitize_compose_line(&line);
     let uuid = match app.screen {
         Screen::Thread { uuid } => uuid,
         Screen::Home => {
             open_selected(app, sigchat);
+            if matches!(app.screen, Screen::Thread { .. }) && !body.is_empty() {
+                show_not_sent(sigchat, &body);
+            }
             return;
         }
         Screen::Boot => {
@@ -1476,6 +1609,11 @@ fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, bo
         }
     };
     if body.trim().is_empty() {
+        return;
+    }
+    if !draft::typed_in(&keys, &line, uuid) {
+        open_thread(app, sigchat, uuid);
+        show_not_sent(sigchat, &body);
         return;
     }
     if app.reqs.is_pending(uuid) {
@@ -1521,6 +1659,12 @@ fn handle_compose(app: &mut AppStub, sigchat: &SigChat, cmd_tx: &Sender<Cmd>, bo
         log_mark(timestamp, Some(uuid), "not-sent", "SendError");
         repost_row(app, sigchat, timestamp);
     }
+}
+
+fn show_not_sent(sigchat: &SigChat, body: &str) {
+    log::info!("composed line may not be for this thread; not sent ({} bytes)", body.len());
+    sigchat.post_add(SYSTEM_AUTHOR, unix_now_ms(), &format!("Not sent, may not be for this chat:\n{body}"));
+    sigchat.redraw();
 }
 
 fn unix_now_ms() -> u64 {
@@ -1705,6 +1849,7 @@ fn wrapped_main() -> ! {
                             }
                             app.refresh_tz_offset(false);
                             app.render(&sigchat);
+                            notice_elsewhere(&mut app, &sigchat);
                         }
                         Some(ChatEvent::F1) => account_menu(&mut app, &sigchat, &cmd_tx),
                         Some(ChatEvent::F2) => show_overview(&mut app, &sigchat),
@@ -1775,7 +1920,12 @@ fn wrapped_main() -> ! {
                 }
                 app.render(&sigchat);
             }
-            Some(SigchatOp::Rawkeys) => log::info!("got sigchat rawkeys"),
+            Some(SigchatOp::Rawkeys) => xous::msg_scalar_unpack!(msg, k1, k2, k3, k4, {
+                let thread = if let Screen::Thread { uuid } = app.screen { Some(uuid) } else { None };
+                for key in [k1, k2, k3, k4] {
+                    app.draft.key(char::from_u32(key as u32).unwrap_or('\u{0}'), thread);
+                }
+            }),
             Some(SigchatOp::HoldExpired) => {
                 flush_holds(&mut app, &sigchat, FlushCause::Deadline);
             }
@@ -2225,7 +2375,7 @@ mod tests {
         m
     }
 
-    fn test_store() -> MessageStore { MessageStore::new(16) }
+    fn test_store() -> MessageStore { MessageStore::new(16, 16) }
 
     const AUG13: u64 = 20_678 * 86_400_000 + 14 * 3_600_000 + 32 * 60_000;
 
@@ -3073,6 +3223,11 @@ mod tests {
     }
 
     #[test]
+    fn the_basis_sigchat_names_is_the_system_basis_of_the_pddb() {
+        assert_eq!(SYSTEM_BASIS, pddb::PDDB_DEFAULT_SYSTEM_BASIS);
+    }
+
+    #[test]
     fn boot_pddb_line_mounted_shows_the_basis_name() {
         let line = boot_pddb_line(true, ".System");
         assert_eq!(line, "> pddb ................. .System");
@@ -3148,6 +3303,12 @@ mod tests {
             ("PHONE_NUMBER_TEXT", PHONE_NUMBER_TEXT),
             ("NO_RECIPIENT_TEXT", NO_RECIPIENT_TEXT),
             ("wipe_left_text", &wipe_left_text(28)),
+            ("SYSTEM_LOCKED_TEXT", SYSTEM_LOCKED_TEXT),
+            ("LOOK_FAILED_TEXT", LOOK_FAILED_TEXT),
+            ("clock question", &clock::question(0, 0)),
+            ("clock notice", &clock::notice(0)),
+            ("Leftovers", &elsewhere_text(&Elsewhere::Leftovers(vec!["x".repeat(64)])).unwrap()),
+            ("OnlyThere", &elsewhere_text(&Elsewhere::OnlyThere(vec!["x".repeat(64)])).unwrap()),
         ] {
             let rows = estimated_modal_lines(text);
             assert!(
@@ -3459,12 +3620,21 @@ mod tests {
     struct FakePddb {
         bases: std::cell::RefCell<Vec<(&'static str, Vec<&'static str>)>>,
         stuck: &'static str,
+        empty: &'static [&'static str],
+        state_key: &'static str,
+        busy: bool,
     }
 
     impl FakePddb {
         fn new(bases: &[(&'static str, &[&'static str])]) -> Self {
             let bases = bases.iter().map(|(name, dicts)| (*name, dicts.to_vec())).collect();
-            Self { bases: std::cell::RefCell::new(bases), stuck: "" }
+            Self {
+                bases: std::cell::RefCell::new(bases),
+                stuck: "",
+                empty: &[],
+                state_key: "registration",
+                busy: false,
+            }
         }
     }
 
@@ -3475,6 +3645,16 @@ mod tests {
             let bases = self.bases.borrow();
             let listed = bases.iter().filter(|(b, _)| basis.is_none_or(|name| name == *b));
             Ok(listed.flat_map(|(_, dicts)| dicts.iter().map(|d| d.to_string())).collect())
+        }
+
+        fn keys(&self, dict: &str, basis: &str) -> std::io::Result<Vec<String>> {
+            if self.busy {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            if self.empty.contains(&dict) || !self.dicts(Some(basis))?.iter().any(|d| d == dict) {
+                return Ok(Vec::new());
+            }
+            Ok(vec![if dict == "signal.state" { self.state_key } else { "one" }.to_string()])
         }
 
         fn delete_dict(&self, dict: &str, basis: &str) -> std::io::Result<()> {
@@ -3528,6 +3708,103 @@ mod tests {
     fn the_closing_text_claims_only_the_storage_that_is_open() {
         assert!(WIPE_COMPLETE_TEXT.contains("covers the storage that is unlocked now"));
         assert!(WIPE_COMPLETE_TEXT.contains("unlock that basis and wipe again"));
+    }
+
+    const LINKED: (&str, &[&str]) = (".System", &["signal.state", "sigchat.dialogue", "wifi.networks"]);
+
+    fn second() -> Vec<String> { vec!["second".to_string()] }
+
+    #[test]
+    fn a_normal_device_raises_nothing() {
+        for bases in
+            [&[][..], &[LINKED], &[(".System", &["wifi.networks"])], &[LINKED, ("second", &["vault.totp"])]]
+        {
+            assert_eq!(look_elsewhere(&FakePddb::new(bases)).unwrap(), Elsewhere::Nothing);
+        }
+        assert_eq!(elsewhere_text(&Elsewhere::Nothing), None);
+        assert!(!refuses_link(&Elsewhere::Nothing));
+    }
+
+    #[test]
+    fn leftovers_beside_a_working_account_are_reported_and_never_lead_to_a_wipe() {
+        let pddb = FakePddb::new(&[LINKED, ("second", &["signal.protocol.aci.session"])]);
+        let found = look_elsewhere(&pddb).unwrap();
+        assert_eq!(found, Elsewhere::Leftovers(second()));
+        assert!(!refuses_link(&found));
+        let text = elsewhere_text(&found).unwrap();
+        assert!(text.contains("basis second") && text.contains("Nothing was deleted"));
+        assert!(!text.to_lowercase().contains("wipe"));
+    }
+
+    #[test]
+    fn an_account_only_in_a_second_basis_is_reported_and_refuses_a_link() {
+        let mut pddb = FakePddb::new(&[(".System", &["wifi.networks"]), ("second", &["signal.state"])]);
+        let found = look_elsewhere(&pddb).unwrap();
+        assert_eq!(found, Elsewhere::OnlyThere(second()));
+        assert!(refuses_link(&found));
+        let text = elsewhere_text(&found).unwrap();
+        assert!(text.contains("basis second") && text.contains("Nothing was deleted"));
+        pddb = FakePddb::new(&[(".System", &["signal.state"]), ("second", &["signal.contacts"])]);
+        pddb.state_key = "aci_identity_key_pair";
+        assert_eq!(look_elsewhere(&pddb).unwrap(), Elsewhere::OnlyThere(second()));
+    }
+
+    #[test]
+    fn a_locked_system_basis_is_reported_and_refuses_a_link() {
+        let found = look_elsewhere(&FakePddb::new(&[("second", &["signal.state"])])).unwrap();
+        assert_eq!(found, Elsewhere::SystemLocked);
+        assert!(refuses_link(&found));
+        assert!(!elsewhere_text(&found).unwrap().to_lowercase().contains("wipe"));
+    }
+
+    #[test]
+    fn the_chat_librarys_record_or_an_empty_dictionary_raises_nothing() {
+        let mut pddb = FakePddb::new(&[LINKED, ("second", &["sigchat.dialogue", "signal.contacts"])]);
+        pddb.empty = &["signal.contacts"];
+        assert_eq!(look_elsewhere(&pddb).unwrap(), Elsewhere::Nothing);
+    }
+
+    #[test]
+    fn the_same_open_bases_are_reported_once() {
+        let mut looked = Vec::new();
+        let mut pddb = FakePddb::new(&[LINKED, ("second", &["signal.contacts"])]);
+        pddb.busy = true;
+        assert!(look_once(&pddb, &mut looked).is_err());
+        pddb.busy = false;
+        assert_eq!(look_once(&pddb, &mut looked).unwrap(), Elsewhere::Leftovers(second()));
+        assert_eq!(look_once(&pddb, &mut looked).unwrap(), Elsewhere::Nothing);
+        assert_eq!(look_once(&FakePddb::new(&[LINKED]), &mut looked).unwrap(), Elsewhere::Nothing);
+        assert_eq!(look_once(&pddb, &mut looked).unwrap(), Elsewhere::Nothing);
+    }
+
+    #[test]
+    fn the_same_bases_opened_in_another_order_are_not_reported_again() {
+        let (two, three) = (("second", &["signal.contacts"][..]), ("third", &["vault.totp"][..]));
+        let mut looked = Vec::new();
+        let first = FakePddb::new(&[LINKED, two, three]);
+        assert_eq!(look_once(&first, &mut looked).unwrap(), Elsewhere::Leftovers(second()));
+        let swapped = FakePddb::new(&[LINKED, three, two]);
+        assert_eq!(look_once(&swapped, &mut looked).unwrap(), Elsewhere::Nothing);
+    }
+
+    #[test]
+    fn the_log_line_of_a_look_counts_the_bases_and_names_none() {
+        for (found, expected) in [
+            (Elsewhere::Nothing, "sigchat/basis: look ms=12 found=nothing bases=0"),
+            (Elsewhere::Leftovers(second()), "sigchat/basis: look ms=12 found=leftovers bases=1"),
+            (Elsewhere::OnlyThere(second()), "sigchat/basis: look ms=12 found=only-there bases=1"),
+            (Elsewhere::SystemLocked, "sigchat/basis: look ms=12 found=system-locked bases=0"),
+        ] {
+            assert_eq!(look_line(12, &found), expected);
+        }
+    }
+
+    #[test]
+    fn long_basis_names_are_cut_to_fit_the_notice() {
+        assert_eq!(basis_names(&["a".to_string(), "b".to_string()]), "a, b");
+        let long = basis_names(&["x".repeat(64)]);
+        assert_eq!(long.chars().count(), BASIS_NAMES_MAX);
+        assert!(long.ends_with("..."));
     }
 
     #[test]

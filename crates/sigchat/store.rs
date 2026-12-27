@@ -15,11 +15,12 @@ pub struct MessageStore {
     peer_usernames: HashMap<Uuid, String>,
     peer_phones: HashMap<Uuid, String>,
     self_initiated: HashSet<Uuid>,
+    thread_capacity: usize,
     capacity: usize,
 }
 
 impl MessageStore {
-    pub fn new(capacity: usize) -> Self {
+    pub fn new(thread_capacity: usize, capacity: usize) -> Self {
         Self {
             messages: Vec::with_capacity(capacity),
             dialogues: Vec::new(),
@@ -27,6 +28,7 @@ impl MessageStore {
             peer_usernames: HashMap::new(),
             peer_phones: HashMap::new(),
             self_initiated: HashSet::new(),
+            thread_capacity,
             capacity,
         }
     }
@@ -80,7 +82,7 @@ impl MessageStore {
         } else {
             author_label
         };
-        self.evict_if_full();
+        self.evict_if_full(uuid);
         self.messages.push(ThreadMessage {
             uuid,
             author_label,
@@ -96,7 +98,7 @@ impl MessageStore {
 
     pub fn push_synced_outgoing(&mut self, uuid: Uuid, body: String, timestamp: u64, group: bool) {
         self.self_initiated.insert(uuid);
-        self.evict_if_full();
+        self.evict_if_full(uuid);
         self.messages.push(ThreadMessage {
             uuid,
             author_label: "You".to_string(),
@@ -112,7 +114,7 @@ impl MessageStore {
 
     pub fn push_outgoing_pending(&mut self, uuid: Uuid, body: String, timestamp: u64) {
         self.self_initiated.insert(uuid);
-        self.evict_if_full();
+        self.evict_if_full(uuid);
         self.messages.push(ThreadMessage {
             uuid,
             author_label: "You".to_string(),
@@ -198,10 +200,20 @@ impl MessageStore {
         self.self_initiated.clear();
     }
 
-    fn evict_if_full(&mut self) {
-        if self.messages.len() >= self.capacity {
-            let settled = self.messages.iter().position(|m| m.status != SendStatus::Pending);
-            self.messages.remove(settled.unwrap_or(0));
+    fn evict_if_full(&mut self, uuid: Uuid) {
+        let thread_full = self.thread_messages(uuid).count() >= self.thread_capacity;
+        if !thread_full && self.messages.len() < self.capacity {
+            return;
+        }
+        let victim = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| !thread_full || m.uuid == uuid)
+            .min_by_key(|(_, m)| (m.status == SendStatus::Pending, !m.read))
+            .map(|(i, _)| i);
+        if let Some(i) = victim {
+            self.messages.remove(i);
         }
     }
 
@@ -252,7 +264,7 @@ mod tests {
     fn uuid_a() -> Uuid { Uuid::from_u128(0x0123_4567_89ab_cdef_0011_2233_4455_6677) }
     fn uuid_b() -> Uuid { Uuid::from_u128(0xf0f0_f0f0_f0f0_f0f0_f0f0_f0f0_f0f0_f0f0) }
 
-    fn store() -> MessageStore { MessageStore::new(CAP) }
+    fn store() -> MessageStore { MessageStore::new(CAP, CAP) }
 
     #[test]
     fn starts_empty() {
@@ -348,6 +360,52 @@ mod tests {
         }
         let kept: Vec<_> = s.thread_messages(uuid_a()).map(|m| m.timestamp).collect();
         assert_eq!(kept, [1, 2, 3, 4, 5]);
+    }
+
+    fn bodies(s: &MessageStore, uuid: Uuid) -> Vec<&str> {
+        s.thread_messages(uuid).map(|m| m.body.as_str()).collect()
+    }
+
+    #[test]
+    fn a_busy_conversation_leaves_the_unread_message_of_another() {
+        let mut s = MessageStore::new(CAP, 4 * CAP);
+        s.push_incoming(uuid_a(), "Alice".into(), "lunch?".into(), 1, false);
+        for i in 0..100 {
+            s.push_incoming(uuid_b(), "Bob".into(), format!("m{}", i), 100 + i, true);
+        }
+        assert_eq!(bodies(&s, uuid_a()), ["lunch?"]);
+        assert_eq!(bodies(&s, uuid_b()), ["m95", "m96", "m97", "m98", "m99"]);
+        assert_eq!(s.total_unread(), 1 + CAP as u32);
+    }
+
+    #[test]
+    fn a_full_conversation_drops_its_own_read_row_before_an_older_unread_one() {
+        let mut s = MessageStore::new(3, 10);
+        s.push_synced_outgoing(uuid_b(), "read elsewhere".into(), 1, false);
+        s.push_incoming(uuid_a(), "Alice".into(), "unread".into(), 2, false);
+        s.push_synced_outgoing(uuid_a(), "from the phone".into(), 3, false);
+        s.push_incoming(uuid_a(), "Alice".into(), "second".into(), 4, false);
+        s.push_incoming(uuid_a(), "Alice".into(), "third".into(), 5, false);
+        assert_eq!(bodies(&s, uuid_a()), ["unread", "second", "third"]);
+        assert_eq!(bodies(&s, uuid_b()), ["read elsewhere"]);
+    }
+
+    #[test]
+    fn the_overall_limit_drops_read_rows_first_then_the_oldest_unread() {
+        let mut s = MessageStore::new(3, 4);
+        let id = |i: u128| Uuid::from_u128(i);
+        s.push_incoming(id(1), "One".into(), "unread".into(), 1, false);
+        s.push_incoming(id(2), "Two".into(), "read".into(), 2, false);
+        s.mark_thread_read(id(2));
+        s.push_outgoing_pending(id(3), "sending".into(), 3);
+        s.push_incoming(id(4), "Four".into(), "four".into(), 4, false);
+        s.push_incoming(id(5), "Five".into(), "five".into(), 5, false);
+        assert!(bodies(&s, id(2)).is_empty(), "the read row goes first");
+        assert_eq!(bodies(&s, id(1)), ["unread"]);
+        s.push_incoming(id(6), "Six".into(), "six".into(), 6, false);
+        assert!(bodies(&s, id(1)).is_empty(), "then the oldest unread one");
+        assert_eq!(bodies(&s, id(3)), ["sending"]);
+        assert_eq!(s.messages.len(), 4);
     }
 
     #[test]

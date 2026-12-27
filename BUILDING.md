@@ -25,6 +25,16 @@ If you only want sigchat on your Precursor, read these sections in order:
 the script for the device image builds its own sigchat and uses nothing
 from them. Read [Going back](#going-back) before you flash.
 
+If you have no Precursor and want to try sigchat on your computer, read
+these sections in order: [What you need](#what-you-need) (the first item
+and the packages),
+[Clone the two repositories](#clone-the-two-repositories),
+[Pin the Rust toolchain](#pin-the-rust-toolchain),
+[Create the app list](#create-the-app-list),
+[Build and unit tests](#build-and-unit-tests) and
+[Hosted mode](#hosted-mode), and stop there. Nothing in them touches a
+device.
+
 ## Words on this page
 
 - Loader: the program that starts the Xous kernel.
@@ -40,8 +50,9 @@ from them. Read [Going back](#going-back) before you flash.
 
 ## What you need
 
-- A Linux computer with about 30 GB of free disk, and for hosted mode an
-  X11 display. XWayland will do.
+- A Linux computer with about 30 GB of free disk, of which everything on
+  this page except Renode took 17 GB, and for hosted mode an X11 display.
+  XWayland will do.
 - For the device: a Precursor, a phone with Signal on it, a 2.4 GHz
   Wi-Fi network, and a Raspberry Pi with the Precursor debug board or
   only a USB data cable. [Flashing](#flashing) compares the two.
@@ -74,10 +85,17 @@ sigchat is built and tested against; the original will not do, and
 path, so the two clones must lie side by side. The other changed
 libraries are fetched by cargo.
 
-Keep the path short: for the folder that holds both clones, stay under
-60 characters to be safe. With a long one hosted mode hangs at its
-start, because the log service of Xous stops for good at a source file
-whose path is longer than 128 bytes.
+Your home folder must have a short path; one like `/home/name` is fine.
+cargo keeps the sources of the libraries there, in `~/.cargo`, and the
+log service of Xous stops for good at a message from a source file whose
+path is longer than 128 bytes. With a home folder of 58 characters hosted
+mode started; with 59 it hung at its start, and an image built there
+restarted again and again in Renode. Stay well below that, because other
+libraries have longer paths and may log later. If you cannot, set
+`CARGO_HOME` to a folder with a short path in every shell you build in;
+that cured the hang. The folder of the clones seems to matter less:
+hosted mode started from clones in a folder of 80 characters. Renode and
+the device image were not tried from there, so keep both paths short.
 
 ## Pin the Rust toolchain
 
@@ -101,10 +119,11 @@ each release of it fits one compiler version. Hosted mode needs it too.
   wins over them.
 - `--no-verify` skips a comparison of some of xous-core's own crates
   with their copies on crates.io. It has nothing to do with the library.
-- Three messages do no harm: "Outdated toolchain installed." from the
+- Four messages do no harm: "Outdated toolchain installed." from the
   installer on a new machine, and in the builds on this page "unused
-  manifest key `lints.cargo`" and "Local package does not match the
-  published source" for `utralib`.
+  manifest key `lints.cargo`", a list of warnings that name `i18n.json`
+  files, and "Local package does not match the published source" for
+  `utralib`.
 - If a build fails and you ask for help, say which release of the
   library was installed. The installer prints the address it downloads
   from.
@@ -157,12 +176,12 @@ cd ~/code/xous-core
 WAYLAND_DISPLAY= cargo xtask run sigchat:$HOME/code/sigchat/target/release/sigchat
 ```
 
-The first start also compiles Xous, which can take minutes; the time was
-not measured. Then a window named "Precursor" opens and shows Shellchat,
-the system's command line. The Home key or the backquote key stands for
-the Precursor's centre key and opens the main menu, the arrow keys move
-and Enter selects; F1 to F4 stand for the Precursor's four function
-keys, just below its screen.
+The first start also compiles Xous, which took a minute and a half on a
+24-core computer with the crates already downloaded. Then a window named
+"Precursor" opens and shows Shellchat, the system's command line. The
+Home key or the backquote key stands for the Precursor's centre key and
+opens the main menu, the arrow keys move and Enter selects; F1 to F4
+stand for the Precursor's four function keys, just below its screen.
 Choose "Switch to App...", then "sigchat". Hosted mode does not ask for
 an unlock PIN, and its warnings about time offsets and about the version
 of the EC are normal. Ctrl-C in the terminal ends it. The terminal shows
@@ -171,9 +190,10 @@ you link, the link address, the text inside the QR code. Do not post it.
 
 `XOUS_EXTRA_LOCALES` tells xous-core where sigchat's screen texts are.
 You need it whenever you run `cargo xtask` yourself; the scripts under
-`tests/renode` and `tests/precursor` set it. The empty `WAYLAND_DISPLAY`
-makes the window an X11 window, which the scripts in `tests/hosted`
-need.
+`tests/renode` and `tests/precursor` set it. The start works without it,
+but the next build of sigchat then fails with "Missing translation". The
+empty `WAYLAND_DISPLAY` makes the window an X11 window, which the scripts
+in `tests/hosted` need.
 
 ### Looking around without an account
 
@@ -187,8 +207,9 @@ You need no Signal account and no phone for this. Open sigchat as above.
 3. F1 shows the menu "Account and settings". To leave it without
    changing anything, move down to "Okay" and press Enter. That opens
    "Profile info", which says "(not loaded)".
-4. Ctrl-C in the terminal stops everything. By the source, the Escape
-   key closes the window at once, so do not use it to leave a dialog.
+4. Ctrl-C in the terminal stops everything. The Escape key closes the
+   window at once, so do not use it to leave a dialog. The rest of Xous
+   then still runs in the terminal, until you press Ctrl-C there.
 
 ### Linking in hosted mode
 
@@ -332,6 +353,10 @@ device, so:
   of the same tool write the gateware or the loader, or erase your data.
 - Flash only the image that `build-and-bundle.sh` made last, and give
   the script its hash. Both scripts refuse a file with another hash.
+- If the device is running and its storage is unlocked, run `pddb sync`
+  in Shellchat right before you start the script. The flash halts the
+  device, and what it has not saved by then is lost. The scripts print a
+  reminder but do not wait for you.
 - Keep the Precursor on USB power, and do not unplug or restart it, or
   the Pi, until the script has ended. Do not interrupt a flash.
 
@@ -387,9 +412,10 @@ EXPECT_SHA256='<sha256>' bash tests/precursor/flash-via-pi.sh
 ```
 
 It ends with "Flash complete (FLASH_RC=0)". Meanwhile, or afterwards,
-`bash tests/precursor/watch-uart.sh` shows the serial output. Read it
-before you give it to anyone: it holds every key typed over the serial
-line.
+`PIN_FILE=/dev/null bash tests/precursor/watch-uart.sh` shows the serial
+output. If an unlock PIN was ever typed over the serial line, name a file
+that holds it instead of `/dev/null`, and the script hides the PIN. Read
+the output before you give it to anyone.
 
 ### Directly over USB
 
@@ -520,13 +546,13 @@ the linked device on your phone.
 
 | What you see | What to do |
 |---|---|
-| `failed to read '.../xous-core/services/gam/Cargo.toml'` | The two clones are not side by side. |
+| `failed to read '.../xous-core/.../Cargo.toml'` | The two clones are not side by side. |
 | `pathspec 'sigchat-v1.0' did not match` | Your xous-core is older than the tag or a clone of the original. Run `git -C ~/code/xous-core fetch https://github.com/tunnell/xous-core.git tag sigchat-v1.0`. |
 | `file not found for module 'apps'`, or `cannot find value APP_NAME_SIGCHAT` | Write the [app list](#create-the-app-list) again. |
 | `Version upgrade`, `Toolchain ... not found`, or `Outdated toolchain installed` anywhere but in the first run of the installer | The compiler and the Xous library do not match. Repeat [Pin the Rust toolchain](#pin-the-rust-toolchain). |
 | `can't find crate for 'core'` or `'std'`, for the target `riscv32imac-unknown-xous-elf` | The Xous library is not installed for this compiler. Repeat [Pin the Rust toolchain](#pin-the-rust-toolchain). |
 | `Missing translation` | Set `XOUS_EXTRA_LOCALES` as under [Hosted mode](#hosted-mode), run `touch ~/code/xous-core/locales/build.rs` and build again. |
-| Hosted mode hangs at the start and the log stops | The path of the clones may be [too long](#clone-the-two-repositories). |
+| Hosted mode hangs at the start and the log stops, or an image restarts again and again in Renode | The path of your home folder may be [too long](#clone-the-two-repositories). |
 | Hosted mode, after hours: `ThreadNotAvailable`, then "no connection to Signal, still trying" | The emulator has run out of threads. Start it again. |
 | Renode stops with an error about ICU | `export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` |
 | `lsusb` does not show the Precursor at all | It is off, or the cable carries only power. A Precursor that was shut down starts when a charging cable is plugged in. For one that hangs, Xous's own dialogs say to push a paperclip into the reset hole in the lower right-hand edge. Neither was needed here. |
