@@ -88,7 +88,8 @@ bash tests/precursor/serial.sh since <line> 'perf/mark: ' | python3 tests/precur
 The first mark of a send is when sigchat takes the Enter key from its
 queue. The way of the key to sigchat, and any wait while sigchat is
 busy, come before it. A row counts as shown when sigchat has asked for
-it to be drawn, not when the drawing is done.
+it to be drawn, not when the drawing is done. The sessions are saved
+meanwhile; if that ends first, `saved` is negative.
 
 ## The device test
 

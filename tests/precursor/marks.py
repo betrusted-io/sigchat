@@ -12,7 +12,7 @@ import statistics
 import sys
 
 MOMENTS = {
-    "send": ["enter", "row", "handed", "taken", "returned", "saved", "shown", "receipt"],
+    "send": ["enter", "row", "handed", "taken", "returned", "shown", "saved", "receipt"],
     "recv": ["frame", "opened", "passed", "app", "row"],
 }
 MARK = re.compile(r"perf/mark: (send|recv)-([a-z]+) ts=(\d+) t=(\d+) \(\S+\.rs:\d+\)\s*$")

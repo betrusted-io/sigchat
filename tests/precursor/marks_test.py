@@ -5,7 +5,7 @@ import subprocess
 import unittest
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-SEND = ["enter", "row", "handed", "taken", "returned", "saved", "shown", "receipt"]
+SEND = ["enter", "row", "handed", "taken", "returned", "shown", "saved", "receipt"]
 RECV = ["frame", "opened", "passed", "app", "row"]
 
 
@@ -71,7 +71,7 @@ class Marks(unittest.TestCase):
 
     def test_masked_and_cut_lines_are_skipped_and_counted(self):
         masked = line("send-returned", 1700000000001, "<PIN>")
-        cut = line("send-saved", 1700000000001, 3000)
+        cut = line("send-shown", 1700000000001, 3000)
         for broken in [cut[: cut.index(" (")] + "\n", cut[: cut.index("00 (")] + "\n", cut[: cut.index(" t=")] + "\n"]:
             result = run(self.first[:4] + [masked, broken] + self.first[6:])
             self.assertEqual(table(result, "send")[1], ["1700000000001", "30", "10", "60", "-", "-", "-", "950"])
