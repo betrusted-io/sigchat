@@ -11,6 +11,7 @@ pub use cmd::{Cmd, Event};
 use futures_lite::future::block_on;
 use presage::Manager;
 use presage::libsignal_service::configuration::SignalServers;
+use presage::libsignal_service::prelude::{MessageSenderError, ServiceError};
 use presage::libsignal_service::transport;
 use presage::manager::Registered;
 use presage_store_pddb::PddbStore;
@@ -105,12 +106,11 @@ fn worker_main(
                     ));
                     break;
                 }
+                Err(presage::Error::NotYetRegisteredError) => {
+                    log::info!("worker: load_registered: not registered yet (first boot)");
+                    break;
+                }
                 Err(e) => {
-                    let msg = format!("{}", e);
-                    if msg.contains("not yet registered") || msg.contains("NotYetRegistered") {
-                        log::info!("worker: load_registered: not registered yet (first boot)");
-                        break;
-                    }
                     linked_attempts += 1;
                     if linked_attempts >= 10 {
                         log::warn!("worker: load_registered gave up after 10 retries: {}", e);
@@ -1129,6 +1129,16 @@ async fn handle_resolve_username(
     let _ = event_tx.send(Event::UsernameResolveResult { username: input, result }).await;
 }
 
+fn websocket_closed<S: std::error::Error>(e: &presage::Error<S>) -> bool {
+    match e {
+        presage::Error::ServiceError(ServiceError::WsClosing { .. }) => true,
+        presage::Error::MessageSenderError(e) => {
+            matches!(**e, MessageSenderError::ServiceError(ServiceError::WsClosing { .. }))
+        }
+        _ => false,
+    }
+}
+
 async fn handle_send(
     manager: &mut Manager<PddbStore, Registered>,
     send: InnerSend,
@@ -1300,9 +1310,8 @@ async fn handle_send(
                 return;
             }
             Ok(Err(e)) => {
-                let msg = format!("{e}");
-                log::warn!("worker/send: attempt {} Err: {}", attempt, msg);
-                let retryable = msg.to_lowercase().contains("websocket closing");
+                log::warn!("worker/send: attempt {} Err: {}", attempt, e);
+                let retryable = websocket_closed(&e);
                 if retryable && attempt < SEND_MAX_ATTEMPTS {
                     let delay = backoff_for(attempt);
                     log::info!(

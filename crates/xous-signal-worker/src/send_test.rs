@@ -29,6 +29,7 @@ use crate::msgreq::{GateOutcome, PendingMsg, RequestStore, gate_decision};
 
 const OWN: &str = "00000000-0000-4000-8000-000000000001";
 const PEER: &str = "00000000-0000-4000-8000-000000000003";
+const HANGS_UP: &str = "00000000-0000-4000-8000-000000000004";
 const SILENT: &str = "00000000-0000-4000-8000-00000000000d";
 const GROUP_CREDENTIALS: &str = "/v1/certificate/auth/group";
 const PREKEY_COUNT: &str = "/v2/keys?identity=ACI";
@@ -119,6 +120,10 @@ fn serve(
         let req = msg.request.unwrap();
         let (verb, path) = (req.verb.unwrap(), req.path.unwrap());
         log.lock().unwrap().push(format!("{name} {verb} {path}"));
+        let hangs_up = format!("PUT /v1/messages/{HANGS_UP}");
+        if path.ends_with(HANGS_UP) && count(&log, &hangs_up) == 1 {
+            return;
+        }
         if path == format!("/v1/messages/{SILENT}") {
             continue;
         }
@@ -359,6 +364,34 @@ async fn two_sends(executor: &'static LocalExecutor<'static>) {
     assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 2, "two sends, two messages");
     assert_eq!(count(&log, "ack 7"), 2, "both frames are answered");
     assert_eq!(count(&log, "signed-in open"), 1, "one connection");
+}
+
+#[test]
+fn a_send_is_tried_again_when_the_connection_closes() { on_big_stack(closed_connection); }
+
+async fn closed_connection(executor: &'static LocalExecutor<'static>) {
+    let mut store = linked_store().await;
+    store.upsert_profile_key(&HANGS_UP.parse().unwrap(), ProfileKey::create([1; 32])).await.unwrap();
+    let (log, ops, events) = start(executor, store, vec![]).await;
+    let send = InnerSend { recipient: HANGS_UP.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendComplete { timestamp: 1 }), "unexpected event: {event:?}");
+
+    println!("{}", log.lock().unwrap().join("\n"));
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{HANGS_UP}")), 2, "the closed one and the next");
+}
+
+#[test]
+fn only_a_closed_websocket_counts_as_one() {
+    type Error = presage::Error<presage_store_pddb::Error>;
+    let closing = || ServiceError::WsClosing { reason: "test" };
+    let network = || ServiceError::HttpTransport(HttpError::Network("Websocket closing: test".into()));
+    assert!(websocket_closed(&Error::ServiceError(closing())));
+    assert!(websocket_closed(&Error::from(MessageSenderError::ServiceError(closing()))));
+    assert!(!websocket_closed(&Error::ServiceError(network())));
+    assert!(!websocket_closed(&Error::from(MessageSenderError::ServiceError(network()))));
+    assert!(!websocket_closed(&Error::Timeout));
 }
 
 #[cfg(feature = "timing-marks")]
