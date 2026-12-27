@@ -209,16 +209,16 @@ mod device {
                 0,
             ),
         )
-        .map_err(|e| Error::new(ErrorKind::Other, format!("{e:?}")))?;
+        .map_err(|e| Error::other(format!("{e:?}")))?;
         match clock(time_cid)? {
             Some(ms) if ms.abs_diff(new_ms) <= FAR_OFF_MS => Ok(Some((old_ms, new_ms))),
-            _ => Err(Error::new(ErrorKind::Other, "the time service did not take the time")),
+            _ => Err(Error::other("the time service did not take the time")),
         }
     }
 
     fn ask(time_cid: xous::CID, old_ms: u64, new_ms: u64) -> Result<Option<u64>> {
         let asked = Instant::now();
-        let failed = |e: xous::Error| Error::new(ErrorKind::Other, format!("question failed: {e:?}"));
+        let failed = |e: xous::Error| Error::other(format!("question failed: {e:?}"));
         let xns = xous_names::XousNames::new().unwrap();
         let modals = modals::Modals::new(&xns).map_err(failed)?;
         let labels = sigchat::no_first_yes_no_labels();
@@ -235,8 +235,7 @@ mod device {
         let yes = answer == labels[1];
         log::warn!("sigchat/clock: question answered, {}", if yes { "yes" } else { "no, left alone" });
         let now_ms = if yes { clock(time_cid)? } else { None };
-        answered(yes, old_ms, new_ms, now_ms, asked.elapsed())
-            .map_err(|why| Error::new(ErrorKind::Other, why))
+        answered(yes, old_ms, new_ms, now_ms, asked.elapsed()).map_err(Error::other)
     }
 
     fn clock(time_cid: xous::CID) -> Result<Option<u64>> {
@@ -246,7 +245,7 @@ mod device {
         match xous::send_message(time_cid, Message::new_blocking_scalar(WALL_CLOCK_TIME_INIT, 0, 0, 0, 0)) {
             Ok(xous::Result::Scalar1(0)) => Ok(None),
             Ok(xous::Result::Scalar1(_)) => Ok(Some(now_ms)),
-            other => Err(Error::new(ErrorKind::Other, format!("time service: {other:?}"))),
+            other => Err(Error::other(format!("time service: {other:?}"))),
         }
     }
 
@@ -255,7 +254,7 @@ mod device {
         let server = server(&addresses, query_no)
             .ok_or_else(|| Error::new(ErrorKind::NotFound, "the time server's name has no address"))?;
         let mut rand = [0u8; 10];
-        getrandom::fill(&mut rand).map_err(|_| Error::new(ErrorKind::Other, "no entropy"))?;
+        getrandom::fill(&mut rand).map_err(|_| Error::other("no entropy"))?;
         let nonce: Nonce = rand[..8].try_into().unwrap();
         // xous-core's net service does not pick a port when asked for port 0.
         let port = 49152 + u16::from_le_bytes([rand[8], rand[9]]) % 16384;
