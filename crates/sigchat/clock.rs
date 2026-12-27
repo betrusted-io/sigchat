@@ -381,9 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn the_build_time_is_compiled_in() {
-        assert!(BUILD_MS > 1_700_000_000_000);
-    }
+    fn the_build_time_is_compiled_in() { const { assert!(BUILD_MS > 1_700_000_000_000) }; }
 
     #[test]
     fn request_is_a_client_packet_with_the_nonce() {

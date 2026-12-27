@@ -1700,10 +1700,10 @@ mod tests {
         rtype: presage::libsignal_service::proto::receipt_message::Type,
         ts: &[u64],
     ) -> ContentBody {
-        let mut rm = presage::libsignal_service::proto::ReceiptMessage::default();
-        rm.r#type = Some(rtype as i32);
-        rm.timestamp = ts.to_vec();
-        ContentBody::ReceiptMessage(rm)
+        ContentBody::ReceiptMessage(presage::libsignal_service::proto::ReceiptMessage {
+            r#type: Some(rtype as i32),
+            timestamp: ts.to_vec(),
+        })
     }
 
     #[test]

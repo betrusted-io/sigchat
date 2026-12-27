@@ -381,12 +381,7 @@ mod tests {
             let conn = ServerConnection::new(srv_cfg).expect("server conn");
             let stream = StreamOwned::new(conn, tcp);
             let mut ws = tungstenite::accept(stream).expect("ws accept");
-            loop {
-                match ws.read() {
-                    Ok(_) => continue,
-                    Err(_) => break,
-                }
-            }
+            while ws.read().is_ok() {}
             let _ = server_done_tx.send(());
         });
 
