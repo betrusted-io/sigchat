@@ -2,7 +2,7 @@
 name = "sigchat"
 version = "1.0.0"
 authors = ["john <john@nhoj.info>"]
-edition = "2018"
+edition = "2021"
 description = "sigchat"
 license.workspace = true
 
