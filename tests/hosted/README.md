@@ -11,7 +11,7 @@ what it can and cannot show.
 |---|---|---|
 | `test_link_qr.sh` | Asks for a link and checks that the link address reaches the screen. Links nothing. | none |
 | `test_signal_cli_echo.sh` | Checks the two test accounts with each other, without sigchat. | two |
-| `test_send_receive.sh` | Links sigchat and receives messages. Despite its name it sends none from sigchat. | two |
+| `test_send_receive.sh` | Links sigchat, receives messages and deletes a message request. Despite its name it sends none from sigchat. | two |
 
 `drive_link.py` presses the keys up to the request for a link address,
 the default device name included, and checks each step in the log.
@@ -129,6 +129,15 @@ minutes, in which the server may close the connection and ask for a new
 login, and receives one more. For each message it looks for a line in
 sigchat's log; it does not compare the text.
 
+A newly linked sigchat has accepted nobody, so these messages wait in a
+message request. At the end the test deletes that request with the keys
+and sends one more message, which has to make a new request. In between,
+the log has to show that sigchat asked for the delete of the sender's
+profile key and contact, and no line that says a delete failed. The test
+does not look at what is left in the storage. It fails if the contact
+list of `TEST_SIGCHAT_NUMBER` holds the peer by name, because sigchat
+keeps such a contact on purpose.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | passed |
@@ -138,6 +147,7 @@ sigchat's log; it does not compare the text.
 | 4 | one of the five messages did not arrive |
 | 5 | sigchat did not connect again after the server had closed the connection |
 | 6 | the message after the wait did not arrive |
+| 7 | the message request was not made, not deleted, or not made anew |
 
 Each run takes one of the five places for linked devices of the account
 in `TEST_SIGCHAT_NUMBER`, and the test frees it at the end. It removes a
