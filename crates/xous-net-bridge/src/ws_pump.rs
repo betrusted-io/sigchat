@@ -1,7 +1,7 @@
 use std::io;
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use libsignal_service::prelude::ProtobufMessage;
 use libsignal_service::proto::envelope::Type;
@@ -19,6 +19,7 @@ const FRAME_CHANNEL_CAPACITY: usize = 16;
 const READ_WITH_LOCK: Duration = Duration::from_millis(10);
 const WAIT_WITHOUT_LOCK: Duration = Duration::from_secs(5);
 const TIMED_FRAME_BYTES: usize = 64 * 1024;
+const SERVER_TIME: &str = "x-signal-timestamp";
 
 pub const SIGNED_IN_403: &str = "403 on the signed-in websocket";
 
@@ -103,8 +104,23 @@ fn handshake(
         }
     }
 
-    let (ws, _resp) = tungstenite::client(request, stream).map_err(|e| handshake_error(e, signed_in))?;
+    let (ws, resp) = tungstenite::client(request, stream).map_err(|e| handshake_error(e, signed_in))?;
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    tracing::info!("ws server time: {}", server_time(resp.headers(), now_ms));
     Ok(ws)
+}
+
+fn server_time(headers: &HeaderMap, now_ms: u64) -> String {
+    let Some(value) = headers.get(SERVER_TIME) else {
+        return "not given".to_string();
+    };
+    match value.to_str().ok().and_then(|v| v.parse::<u64>().ok()) {
+        Some(server_ms) => {
+            let ahead_ms = i128::from(now_ms) - i128::from(server_ms);
+            format!("{server_ms}, this clock is ahead by {ahead_ms} ms")
+        }
+        None => "unreadable".to_string(),
+    }
 }
 
 fn handshake_error<R: HandshakeRole>(e: HandshakeError<R>, signed_in: bool) -> HttpError {
@@ -543,6 +559,30 @@ mod tests {
             ("large", frame(ENVELOPE_PATH, large)),
         ] {
             assert_eq!(envelope_time(&bytes), None, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_server_time_is_compared_with_the_clock() {
+        for (value, line) in [
+            (None, "not given"),
+            (Some("1000"), "1000, this clock is ahead by 500 ms"),
+            (Some("2500"), "2500, this clock is ahead by -1000 ms"),
+            (Some("0"), "0, this clock is ahead by 1500 ms"),
+            (
+                Some("18446744073709551615"),
+                "18446744073709551615, this clock is ahead by -18446744073709550115 ms",
+            ),
+            (Some("18446744073709551616"), "unreadable"),
+            (Some("-1"), "unreadable"),
+            (Some("soon"), "unreadable"),
+            (Some(""), "unreadable"),
+        ] {
+            let mut headers = HeaderMap::new();
+            if let Some(value) = value {
+                headers.insert("X-Signal-Timestamp", value.parse().expect("header value"));
+            }
+            assert_eq!(server_time(&headers, 1500), line, "{value:?}");
         }
     }
 
