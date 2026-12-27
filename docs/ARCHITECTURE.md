@@ -44,7 +44,7 @@ In hosted mode the same processes run as programs on Linux.
 
 ## Crates
 
-The five crates are `sigchat`, `xous-signal-worker`, `xous-net-bridge`,
+The crates are `sigchat`, `xous-signal-worker`, `xous-net-bridge`,
 `presage-store-pddb` and `xous-pddb-ipc`;
 [crates/README.md](../crates/README.md) has a table of what each is for.
 They all run in the sigchat process. The split is for reading and
@@ -91,8 +91,11 @@ that is still being sent only if there is no other.
 
 ## An outgoing message
 
-1. Enter in a conversation reaches `handle_compose`. The message is
-   shown as "sending", and a `Cmd::SendMessage` goes to the worker.
+1. Enter in a conversation reaches `handle_compose`. A line that was
+   typed elsewhere, in whole or in part, is not sent: `sigchat/draft.rs`
+   keeps each typed key with the conversation that was open. Otherwise
+   the message is shown as "sending", and a `Cmd::SendMessage` goes to
+   the worker.
 2. The worker calls presage, with its receive stream kept open and not
    read meanwhile; what arrives waits in a queue. For a first message to
    someone, libsignal-service fetches that person's prekeys, public keys
@@ -149,7 +152,7 @@ phone number.
 | `signal.contacts`, `signal.profile_keys` | account identifier | Names, numbers, profile keys |
 | `signal.profiles`, `signal.profile_avatars` | a hash | Profiles and pictures |
 | `signal.groups`, `signal.group_avatars` | the group's master key | Groups and pictures |
-| `signal.request_state` | account identifier, or one derived from the group's master key | One letter: accepted or rejected |
+| `signal.request_state` | account identifier, or one derived from the group's master key | One letter: accepted; earlier builds also stored rejected |
 | `sigchat.dialogue` | `boot`, `overview`, `lookup`, `thread` | An empty record for each kind of screen opened, made by the chat library; no messages |
 
 Messages are not stored. Builds before version 1.0.0 wrote every
@@ -186,6 +189,13 @@ When you change this:
   front and before a link. If a `signal.` dictionary there holds a key, it
   says so. It refuses a link when the system basis has no account and
   such data is open, and when the system basis is locked.
+- Deleting a message request deletes the group, and the contact, profile
+  key and profile of its senders and the group's members, unless an
+  accepted conversation or group or another open request needs them.
+  Sessions, identity keys and sender keys stay.
+- A contact from the phone's own list has no profile key. If it has a
+  name, a contact made from a message does not replace it, and it stays
+  when a request is deleted.
 - `sigchat.dialogue` is written by xous-core's chat library, which names
   no basis, so it can still appear in a second one. Version 1.0.0 used
   the contact's identifier as its key; those records stay until a wipe.

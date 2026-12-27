@@ -738,6 +738,38 @@ mod tests {
     }
 
     #[test]
+    fn a_message_does_not_replace_a_named_contact_from_the_phone() {
+        let mut store = PddbStore::with_mock_backend();
+        let uuid = Uuid::from_str("00000000-0000-4000-8000-000000000050").unwrap();
+        let aci = ServiceId::Aci(uuid.into());
+        let contact = |name: &str, profile_key: Vec<u8>| presage::model::contacts::Contact {
+            uuid,
+            phone_number: None,
+            name: name.to_string(),
+            verified: Default::default(),
+            profile_key,
+            expire_timer: 0,
+            expire_timer_version: 2,
+            inbox_position: 0,
+            avatar: None,
+        };
+        block_on(async {
+            for (stored, saved, kept) in [
+                (contact("Phone", vec![]), contact("Profile", vec![1; 32]), "Phone"),
+                (contact("", vec![]), contact("Profile", vec![1; 32]), "Profile"),
+                (contact("Old", vec![1; 32]), contact("New", vec![2; 32]), "New"),
+                (contact("Profile", vec![1; 32]), contact("Phone", vec![]), "Phone"),
+                (contact("Old", vec![]), contact("New", vec![]), "New"),
+            ] {
+                store.clear_contacts().await.unwrap();
+                store.save_contact(&stored).await.unwrap();
+                store.save_contact(&saved).await.unwrap();
+                assert_eq!(store.contact_by_id(&aci).await.unwrap().unwrap().name, kept);
+            }
+        });
+    }
+
+    #[test]
     fn group_round_trip() {
         let store = PddbStore::with_mock_backend();
         let mut store_mut = store.clone();
