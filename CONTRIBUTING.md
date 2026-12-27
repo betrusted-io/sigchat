@@ -94,8 +94,9 @@ offer a service for a fee. If you want to help, contribute.
 
 ## Code style
 
-[STYLE.md](STYLE.md) has twelve short rules for Rust. They hold for the
-lines you add or touch; please do not restyle code around your change.
+[STYLE.md](STYLE.md) has twelve short rules for Rust, which hold for the
+lines you add or touch (please do not restyle code around your change),
+and a few for documents.
 
 ## Commit messages
 

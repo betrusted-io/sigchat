@@ -1,4 +1,6 @@
-# Rust style
+# Style
+
+## Rust
 
 rustfmt decides the layout, with the settings of xous-core. These rules
 cover what it cannot decide. They hold for new and touched lines. Nobody
@@ -57,6 +59,21 @@ our own judgement.
 
 12. **A new crate needs a reason in the pull request:** what it saves
     and what it brings along. Default features off.
+
+## Documents
+
+The `.md` files say what holds from one release to the next. They are
+brought up to date once per release, not with every change, so the code
+can grow without making them wrong.
+
+- No counts that the next commit changes: lines of code, files,
+  commits, tests. "Eight commits, 25 files" belongs in a pull request,
+  not in a document.
+- No line numbers. Name the file and the function.
+- A measured number only where the reader needs it to decide something,
+  such as a limit or a time to expect, with what it was measured on.
+- The state of work in progress goes into the pull request or the
+  issue.
 
 ## What a machine checks
 
