@@ -90,6 +90,24 @@ class DeviceScripts(unittest.TestCase):
                 self.assertIn("pddb sync", out)
                 self.assertTrue(self.calls("update-calls").endswith(command))
 
+    def test_both_flash_scripts_refuse_a_wrong_image(self):
+        image = self.home / "target/riscv32imac-unknown-xous-elf/release/xous.img"
+        for name in ("flash-via-pi.sh", "flash-direct.sh"):
+            for size, expect, message in ((None, "", "EXPECT_SHA256 must be the full sha256"),
+                                          (None, "0" * 64, "hash mismatch"),
+                                          (20967424, "0" * 64, "image size 20967424 is not below"),
+                                          (0, "0" * 64, "not found")):
+                with self.subTest(name, message=message):
+                    image.write_bytes(IMAGE)
+                    if size:
+                        os.truncate(image, size)
+                    elif size == 0:
+                        image.unlink()
+                    code, out = self.run_script(name, EXPECT_SHA256=expect)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn(message, out)
+                    self.assertEqual(self.calls("update-calls"), "")
+
     def test_lost_connection_is_not_a_failed_start(self):
         for lose, message in (("screen -dmS", "at the launch; the flash may be running"),
                               ("grep -aq", "after the launch; the flash may be running"),
