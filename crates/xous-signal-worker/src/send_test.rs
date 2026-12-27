@@ -936,3 +936,125 @@ async fn deleted_request(executor: &'static LocalExecutor<'static>) {
         assert_eq!(format!("{backend:?}").matches(PEER).count(), 2, "no other record names the sender");
     }
 }
+
+#[derive(Debug, Default)]
+struct StopsBeforeSession {
+    records: Arc<MockBackend>,
+    stopped: Mutex<bool>,
+}
+
+impl StopsBeforeSession {
+    fn change(
+        &self,
+        write: impl FnOnce(&MockBackend) -> Result<(), presage_store_pddb::Error>,
+    ) -> Result<(), presage_store_pddb::Error> {
+        if *self.stopped.lock().unwrap() {
+            return Err(presage_store_pddb::Error::Backend("stopped".into()));
+        }
+        write(&self.records)
+    }
+}
+
+impl KvBackend for StopsBeforeSession {
+    fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, presage_store_pddb::Error> {
+        self.records.get(dict, key)
+    }
+
+    fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), presage_store_pddb::Error> {
+        if dict == SESSIONS {
+            *self.stopped.lock().unwrap() = true;
+        }
+        self.change(|records| records.put(dict, key, value))
+    }
+
+    fn delete(&self, dict: &str, key: &str) -> Result<(), presage_store_pddb::Error> {
+        self.change(|records| records.delete(dict, key))
+    }
+
+    fn delete_dict(&self, dict: &str) -> Result<(), presage_store_pddb::Error> {
+        self.change(|records| records.delete_dict(dict))
+    }
+
+    fn list_keys(&self, dict: &str) -> Result<Vec<String>, presage_store_pddb::Error> {
+        self.records.list_keys(dict)
+    }
+}
+
+const OTHER: &str = "00000000-0000-4000-8000-000000000004";
+
+fn text_message(body: &str) -> Content {
+    let message = DataMessage { body: Some(body.into()), timestamp: Some(1), ..Default::default() };
+    Content { data_message: Some(message), ..Default::default() }
+}
+
+async fn next_text(events: &Receiver<Event>) -> String {
+    loop {
+        match next_event(events).await {
+            Event::Message { body, .. } => return body,
+            Event::ContactResolved { .. } => {}
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+}
+
+async fn stop_after_ack(
+    executor: &'static LocalExecutor<'static>,
+    records: &Arc<MockBackend>,
+    envelope: Vec<u8>,
+    expected: &str,
+) {
+    let backend = Arc::new(StopsBeforeSession { records: records.clone(), ..Default::default() });
+    let store = PddbStore::new_buffering(backend.clone());
+    let (log, _ops, events) = start(executor, store, vec![vec![envelope]]).await;
+    assert_eq!(next_text(&events).await, expected);
+    let end = Instant::now() + Duration::from_secs(30);
+    while !*backend.stopped.lock().unwrap() && Instant::now() < end {
+        futures_timer::Delay::new(Duration::from_millis(10)).await;
+    }
+    assert!(*backend.stopped.lock().unwrap(), "the worker was about to write the session");
+    assert_eq!(count(&log, "ack 8"), 1, "the server had its answer before the stop");
+}
+
+#[test]
+fn a_stop_before_a_new_session_is_written_loses_its_messages() { on_big_stack(stop_in_new_session); }
+
+async fn stop_in_new_session(executor: &'static LocalExecutor<'static>) {
+    let records = Arc::new(MockBackend::new());
+    let store = linked_store_on(records.clone()).await;
+    let [first, second] =
+        messages_from(&store, PEER, 1, ["first", "second"].map(text_message)).await.try_into().unwrap();
+    let last = message_from(&store, OTHER, 2, text_message("from another")).await;
+    stop_after_ack(executor, &records, first.clone(), "first").await;
+    assert!(records.list_keys(SESSIONS).unwrap().is_empty(), "the session is lost");
+    assert!(records.get("signal.protocol.aci.kyber_prekey", "1").unwrap().is_none(), "so is its prekey");
+
+    let restarted = PddbStore::new_buffering(records);
+    let (log, _ops, events) = start(executor, restarted, vec![vec![first, second, last]]).await;
+    assert_eq!(next_text(&events).await, "from another", "neither message can be read");
+    wait_for(&log, "ack 8", 3).await;
+    assert_eq!(count(&log, "ack 8"), 3, "the server is told that all three arrived");
+}
+
+#[test]
+fn a_stop_before_a_known_session_is_written_loses_no_message() { on_big_stack(stop_in_known_session); }
+
+async fn stop_in_known_session(executor: &'static LocalExecutor<'static>) {
+    let records = Arc::new(MockBackend::new());
+    let store = linked_store_on(records.clone()).await;
+    let contents = ["first", "second", "third"].map(text_message);
+    let [first, second, third] = messages_from(&store, PEER, 1, contents).await.try_into().unwrap();
+    let (_log, _ops, events) = start(executor, store, vec![vec![first]]).await;
+    assert_eq!(next_text(&events).await, "first");
+    let end = Instant::now() + Duration::from_secs(30);
+    while records.list_keys(SESSIONS).unwrap().is_empty() && Instant::now() < end {
+        futures_timer::Delay::new(Duration::from_millis(10)).await;
+    }
+    let before = records.get(SESSIONS, PEER).unwrap().expect("the session is in storage");
+    stop_after_ack(executor, &records, second.clone(), "second").await;
+    assert!(records.get(SESSIONS, PEER).unwrap().unwrap() == before, "the stored session is behind");
+
+    let restarted = PddbStore::new_buffering(records);
+    let (_log, _ops, events) = start(executor, restarted, vec![vec![second, third]]).await;
+    assert_eq!(next_text(&events).await, "second", "sent again, it can be read");
+    assert_eq!(next_text(&events).await, "third");
+}
