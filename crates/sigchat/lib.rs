@@ -7,6 +7,7 @@ use chat::Chat;
 use modals::Modals;
 
 pub const SIGCHAT_DIALOGUE: &str = "sigchat.dialogue";
+const DEFAULT_DEVICE_NAME: &str = "xous";
 
 pub fn no_first_yes_no_labels() -> [&'static str; 2] {
     [t!("sigchat.no", locales::LANG), t!("sigchat.yes", locales::LANG)]
