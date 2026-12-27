@@ -139,13 +139,8 @@ while (( ELAPSED < FLASH_TIMEOUT )); do
         fi
     else
         MISS=$((MISS + 1))
-        echo "    [${ELAPSED}s] SSH poll failed ($MISS consecutive) — flash continues on the Pi"
-        if (( MISS >= 10 )); then
-            echo "ERROR: Pi unreachable for $((MISS * POLL_INTERVAL))s. The flash is still" >&2
-            echo "running Pi-side. Re-check later with:" >&2
-            echo "  ssh $PI_HOST 'screen -ls; grep -ao FLASH_RC=[0-9]* $FLASH_LOG | tail -1'" >&2
-            exit 1
-        fi
+        echo "    [${ELAPSED}s] no answer from the Pi ($MISS in a row)"
+        (( MISS < 10 )) || lost "while waiting for the flash; whether it still runs is not known"
     fi
     sleep "$POLL_INTERVAL"
     ELAPSED=$(( $(date +%s) - POLL_START ))

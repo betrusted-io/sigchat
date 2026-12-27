@@ -93,12 +93,15 @@ class DeviceScripts(unittest.TestCase):
     def test_lost_connection_is_not_a_failed_start(self):
         for lose, message in (("screen -dmS", "at the launch; the flash may be running"),
                               ("grep -aq", "after the launch; the flash may be running"),
+                              ("; echo '---'", "while waiting for the flash; whether it still runs is not known"),
                               ("grep -ao", "after the flash session ended; its result is not known")):
             with self.subTest(lose):
                 code, out = self.run_script("flash-via-pi.sh", LOSE=lose)
                 self.assertEqual(code, 1, out)
                 self.assertIn(f"ERROR: lost the connection to the Pi {message}", out)
                 self.assertNotIn("failed to start", out)
+                self.assertNotIn("still running", out)
+                self.assertNotIn("continues", out)
 
     def test_missing_session_is_a_failed_start(self):
         code, out = self.run_script("flash-via-pi.sh", NO_START="1")
