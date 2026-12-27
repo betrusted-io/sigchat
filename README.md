@@ -101,16 +101,19 @@ On a Precursor, in the tests of this version, read from the device's
 serial log:
 
 - Text messages to and from one person. In a conversation of twenty
-  messages, ten each way, every one arrived once and in order. A typed
-  message has left about 2 seconds after Enter and shows as sent after
-  about 6. A message that comes in is on its way to the screen within a
-  second (one Precursor, by its own clock, medians of eleven messages
-  sent and ten received).
+  messages, ten each way, every one arrived once and in order.
 - The link to the account survived every update of the image.
 - At start sigchat compared the device's clock with a time server and
   found it right.
 - The serial log held nothing of the messages' text, and no account
   identifier or phone number in full.
+
+The times of a message come from one run of a measuring build, the code
+of 24 December 2026 with timing marks added, and not from this version. A
+typed message had left about 2 seconds after Enter and showed as sent
+after about 6. A message that came in was on its way to the screen within
+a second (one Precursor, by its own clock, medians of eleven messages
+sent and ten received).
 
 Seen on a Precursor with earlier builds, and not tried again with this
 version: linking to an account, starting a conversation by account
