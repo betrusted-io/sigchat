@@ -801,7 +801,7 @@ async fn manager_task(
             use presage::libsignal_service::protocol::{Aci, ServiceId};
             use presage::libsignal_service::zkgroup::profiles::ProfileKey;
             use presage::store::ContentsStore;
-            let drained: Vec<_> = pending_profile_fetches.drain(..).collect();
+            let drained: Vec<_> = std::mem::take(&mut pending_profile_fetches);
             for (aci_uuid, key_bytes) in drained {
                 if !kept.fetched_or_failed.insert(aci_uuid) {
                     continue;

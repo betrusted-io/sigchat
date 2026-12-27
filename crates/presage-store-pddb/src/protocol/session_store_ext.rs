@@ -22,7 +22,7 @@ impl SessionStoreExt for PddbProtocolStore {
                 .session_cache
                 .lock()
                 .map_err(|_| SignalProtocolError::InvalidState("session cache", "poisoned".into()))?;
-            for ((id_kind, addr, dev), _) in cache.iter() {
+            for (id_kind, addr, dev) in cache.keys() {
                 if *id_kind == self.identity && addr == &uuid && *dev != main {
                     device_ids.push(*dev);
                 }

@@ -80,7 +80,7 @@ pub fn rebuild_summaries(
     }
 
     let mut v: Vec<DialogueSummary> = by_uuid.into_values().collect();
-    v.sort_by(|a, b| b.last_msg_ts.cmp(&a.last_msg_ts));
+    v.sort_by_key(|d| std::cmp::Reverse(d.last_msg_ts));
     v
 }
 

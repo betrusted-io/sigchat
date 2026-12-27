@@ -746,7 +746,7 @@ fn fit(s: &str, width: usize) -> String {
         out
     } else {
         let mut out = s.to_string();
-        out.extend(std::iter::repeat('\u{a0}').take(width - count));
+        out.extend(std::iter::repeat_n('\u{a0}', width - count));
         out
     }
 }
@@ -756,7 +756,7 @@ fn fit_right(s: &str, width: usize) -> String {
     if count >= width {
         return fit(s, width);
     }
-    let mut out: String = std::iter::repeat('\u{a0}').take(width - count).collect();
+    let mut out = "\u{a0}".repeat(width - count);
     out.push_str(s);
     out
 }
