@@ -1062,19 +1062,16 @@ async fn process_received(
                 None => (None, None),
             };
 
-            if sender_name.is_none() {
-                if let ContentBody::DataMessage(dm) = &content.body {
-                    if let Some(key_bytes) = dm.profile_key.as_ref() {
-                        if key_bytes.len() == 32 {
-                            if let presage::libsignal_service::protocol::ServiceId::Aci(aci) = sender_sid {
-                                let aci_uuid: presage::libsignal_service::prelude::Uuid = aci.into();
-                                let mut bytes = [0u8; 32];
-                                bytes.copy_from_slice(key_bytes);
-                                pending_profile_fetches.push((aci_uuid, bytes));
-                            }
-                        }
-                    }
-                }
+            if sender_name.is_none()
+                && let ContentBody::DataMessage(dm) = &content.body
+                && let Some(key_bytes) = dm.profile_key.as_ref()
+                && key_bytes.len() == 32
+                && let presage::libsignal_service::protocol::ServiceId::Aci(aci) = sender_sid
+            {
+                let aci_uuid: presage::libsignal_service::prelude::Uuid = aci.into();
+                let mut bytes = [0u8; 32];
+                bytes.copy_from_slice(key_bytes);
+                pending_profile_fetches.push((aci_uuid, bytes));
             }
 
             let group_title = match group_master_key.as_deref() {
