@@ -546,6 +546,45 @@ async fn copy_from_the_phone(executor: &'static LocalExecutor<'static>) {
     }
 }
 
+#[test]
+fn the_numbers_of_the_account_and_of_a_sender_are_plain() { on_big_stack(plain_numbers); }
+
+async fn plain_numbers(_: &'static LocalExecutor<'static>) {
+    let mut store = linked_store().await;
+    let contact = presage::model::contacts::Contact {
+        uuid: PEER.parse().unwrap(),
+        phone_number: Some("+390555550100".parse().unwrap()),
+        name: "Bill".into(),
+        verified: Default::default(),
+        profile_key: vec![1; 32],
+        expire_timer: 0,
+        expire_timer_version: 2,
+        inbox_position: 0,
+        avatar: None,
+    };
+    store.save_contact(&contact).await.unwrap();
+    let messages = vec![vec![message_from_peer(&store).await]];
+    let envelopes = Arc::new(Mutex::new(messages.into()));
+    let http = Arc::new(FakeServer { log: Log::default(), envelopes });
+    let (cmds, cmd_rx) = async_channel::bounded(16);
+    let (event_tx, events) = async_channel::bounded(16);
+    let run = move || worker_main(store, http, cmd_rx, event_tx);
+    let worker = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(run).unwrap();
+    match next_event(&events).await {
+        Event::LinkComplete { phone, .. } => assert_eq!(phone, "+15555550100"),
+        other => panic!("unexpected event: {other:?}"),
+    }
+    cmds.send(Cmd::StartReceive).await.unwrap();
+    assert!(matches!(next_event(&events).await, Event::ReceiveStarted));
+    match next_event(&events).await {
+        Event::Message { sender_phone, .. } => assert_eq!(sender_phone.as_deref(), Some("+390555550100")),
+        other => panic!("unexpected event: {other:?}"),
+    }
+    cmds.send(Cmd::Logout).await.unwrap();
+    while !matches!(next_event(&events).await, Event::LoggedOut) {}
+    worker.join().unwrap();
+}
+
 const PNI_KYBER: &str = "signal.protocol.pni.kyber_prekey";
 
 #[derive(Debug, Default)]

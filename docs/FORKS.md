@@ -73,7 +73,7 @@ and `Cargo.lock` records the same commits.
 | Crate | Original and base | Fork and branch | Pinned commit |
 |---|---|---|---|
 | presage | [whisperfish/presage](https://github.com/whisperfish/presage) at `600c4ed` (2026-04-19) | [tunnell/presage](https://github.com/tunnell/presage), `xous-600c4ed` | `e8eaee58063a73947ee4753b3f8dfa0e5dd60302` |
-| libsignal-service (repository libsignal-service-rs) | [whisperfish/libsignal-service-rs](https://github.com/whisperfish/libsignal-service-rs) at `782c0d6` (2026-04-04) | [tunnell/libsignal-service-rs](https://github.com/tunnell/libsignal-service-rs), `xous-782c0d6` | `96bcdf8eb69bd25d3f9770295535222540b6f491` |
+| libsignal-service (repository libsignal-service-rs) | [whisperfish/libsignal-service-rs](https://github.com/whisperfish/libsignal-service-rs) at `782c0d6` (2026-04-04) | [tunnell/libsignal-service-rs](https://github.com/tunnell/libsignal-service-rs), `xous-782c0d6-start-number` | `ceaca3232927890579bdc0c8ec7a1aec1f0c7ffe` |
 | curve25519-dalek and its derive crate | [betrusted-io/curve25519-dalek](https://github.com/betrusted-io/curve25519-dalek) at `16e087ab9` (4.1.2) | [tunnell/curve25519-dalek](https://github.com/tunnell/curve25519-dalek), `xous-signal-4.1.3` | `1d8cf48a484db9628cf56eff0a6cd0f8d48f3b79` |
 
 To read a difference, open the comparison below or run
@@ -108,8 +108,8 @@ here because the base is older.
 
 ### libsignal-service-rs
 
-Seven commits, 24 files
-([compare](https://github.com/whisperfish/libsignal-service-rs/compare/782c0d6...tunnell:libsignal-service-rs:xous-782c0d6)).
+Eight commits, 25 files
+([compare](https://github.com/whisperfish/libsignal-service-rs/compare/782c0d6...tunnell:libsignal-service-rs:xous-782c0d6-start-number)).
 This is the largest of the three.
 
 - Network access goes through an interface that sigchat implements.
@@ -126,6 +126,10 @@ This is the largest of the three.
 - One-time prekeys are made 25 at a time, not 100. The device's flash
   memory is slow, and the larger batch outlasted the connection and
   started again without end.
+- The login writes the account's phone number from its fields. The
+  original goes through the phonenumber crate's formatter, which first
+  builds a table of all countries. On a Precursor that took 39 seconds
+  of every start.
 
 Offered upstream: the keepalive change only, as pull request
 [431](https://github.com/whisperfish/libsignal-service-rs/pull/431),
