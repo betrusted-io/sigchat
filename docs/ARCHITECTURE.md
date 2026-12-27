@@ -44,7 +44,7 @@ In hosted mode the same processes run as programs on Linux.
 
 ## Crates
 
-The five crates are `sigchat`, `xous-signal-worker`, `xous-net-bridge`,
+The crates are `sigchat`, `xous-signal-worker`, `xous-net-bridge`,
 `presage-store-pddb` and `xous-pddb-ipc`;
 [crates/README.md](../crates/README.md) has a table of what each is for.
 They all run in the sigchat process. The split is for reading and
@@ -91,8 +91,11 @@ that is still being sent only if there is no other.
 
 ## An outgoing message
 
-1. Enter in a conversation reaches `handle_compose`. The message is
-   shown as "sending", and a `Cmd::SendMessage` goes to the worker.
+1. Enter in a conversation reaches `handle_compose`. A line that was
+   typed elsewhere, in whole or in part, is not sent: `sigchat/draft.rs`
+   keeps each typed key with the conversation that was open. Otherwise
+   the message is shown as "sending", and a `Cmd::SendMessage` goes to
+   the worker.
 2. The worker calls presage, with its receive stream kept open and not
    read meanwhile; what arrives waits in a queue. For a first message to
    someone, libsignal-service fetches that person's prekeys, public keys

@@ -9,8 +9,8 @@ that it is built against. The tag is needed because sigchat reaches
 xous-core by path, so `Cargo.lock` cannot record which commit was used.
 The other three forks are pinned by commit in `Cargo.toml`.
 
-The tag on xous-core is named `sigchat-vX.Y`, after the sigchat release;
-the tree now names `sigchat-v1.0`. Once pushed, a tag is never moved or
+The tag on xous-core is named `sigchat-vX.Y`, after the sigchat release,
+for example `sigchat-v1.0`. Once pushed, a tag is never moved or
 deleted, because every later build of that sigchat version needs it.
 
 The sections below are in the order in which the steps are done.
@@ -40,9 +40,11 @@ On a branch from `main`:
      not work", and in "Security" the paragraph on earlier builds.
    - BUILDING.md: what was not tried, at the top; the versions under
      "Before you flash"; "Going back".
-   - FAQ.md: how long a message takes, under "What do the marks on my
-     messages mean?".
-   - docs/FORKS.md: the commits, the counts and what upstream has taken.
+   - The times of a message, in README.md under "What works" and in
+     FAQ.md under "What do the marks on my messages mean?". They need a
+     measuring build, as [Test it](#test-it) says. Without a new one,
+     leave them and make sure that the text names the build they are from.
+   - docs/FORKS.md: the commits and what upstream has taken.
 
 [docs/FORKS.md](docs/FORKS.md) describes the other forks, and how their
 pins are moved.
@@ -57,7 +59,14 @@ commit instead. If something fails, fix it and start the list again.
 
 Note how long a send takes on the device. If the notes of the last release
 give times, compare with them, and if sending has become slower, find out
-why before going on.
+why before going on. Take the time from the device: in the serial log,
+`handle_send_total_ms` in the lines `perf/cold-send: END` is the time the
+worker took for one send, the save after it included. The seconds that
+the device test notes for each message include the test's own waiting.
+
+That total is all this line gives. How long after Enter a message leaves
+or shows as sent, and how long a received one takes to the screen, need a
+measuring build with timing marks added, which `main` does not have.
 
 ## Tag xous-core
 
