@@ -101,8 +101,11 @@ On a Precursor, in the tests of this version, read from the device's
 serial log:
 
 - Text messages to and from one person. In a conversation of twenty
-  messages, ten each way, every one arrived once and in order, 5 to
-  10 seconds after it was sent.
+  messages, ten each way, every one arrived once and in order. A typed
+  message has left about 2 seconds after Enter and shows as sent after
+  about 6. A message that comes in is on its way to the screen within a
+  second (one Precursor, by its own clock, medians of eleven messages
+  sent and ten received).
 - The link to the account survived every update of the image.
 - At start sigchat compared the device's clock with a time server and
   found it right.

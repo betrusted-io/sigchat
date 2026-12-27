@@ -36,8 +36,9 @@ On a branch from `main`:
 3. Run `cargo metadata --format-version 1 >/dev/null`, which brings
    `Cargo.lock` up to date, and commit it with the rest.
 4. Bring up to date what holds for one release only:
-   - README.md: the version number at the top, "What works", "What does
-     not work", and in "Security" the paragraph on earlier builds.
+   - README.md: the version number at the top, "What works" with its
+     times, "What does not work", and in "Security" the paragraph on
+     earlier builds.
    - BUILDING.md: what was not tried, at the top; the versions under
      "Before you flash"; "Going back".
    - FAQ.md: how long a message takes, under "What do the marks on my
@@ -57,7 +58,9 @@ commit instead. If something fails, fix it and start the list again.
 
 Note how long a send takes on the device. If the notes of the last release
 give times, compare with them, and if sending has become slower, find out
-why before going on.
+why before going on. Take the time from the device: the serial log has it
+in the lines `perf/cold-send: END`, in milliseconds. The seconds that the
+device test notes for each message include the test's own waiting.
 
 ## Tag xous-core
 

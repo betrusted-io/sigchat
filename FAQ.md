@@ -260,10 +260,12 @@ By the source:
 | two check marks | delivered | The other person's device has it |
 | cross, "not sent" | NOT SENT | It failed, or could not be confirmed |
 
-sigchat never shows whether a message was read. Sending is slow: in
-the tests of this version a message took 5 to 10 seconds to arrive. A
-message marked "not sent" may still have arrived if the
-connection broke at the wrong moment, so ask before you send it again.
+sigchat never shows whether a message was read. A message has left about
+2 seconds after Enter, but the mark for sent comes only after about 6,
+because sigchat first saves the state of the encryption (one Precursor,
+medians of eleven messages). A message marked "not sent" may still have
+arrived if the connection broke at the wrong moment, so ask before you
+send it again.
 
 ## Connection and clock
 
