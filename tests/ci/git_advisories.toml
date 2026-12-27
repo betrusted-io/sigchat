@@ -1,0 +1,35 @@
+[[fork]]
+package = "curve25519-dalek 4.1.3"
+original = "curve25519-dalek 4.1.2"
+
+[[fork]]
+package = "getrandom 0.2.12"
+original = "getrandom 0.2.12"
+
+[[fork]]
+package = "ring 0.17.7"
+original = "ring 0.17.7"
+
+[[fork]]
+package = "sha2 0.10.8"
+original = "sha2 0.10.8"
+
+[[fork]]
+package = "usb-device 0.2.8"
+original = "usb-device 0.2.8"
+
+[[fork]]
+package = "xous-usb-hid 0.4.3"
+original = "usbd-human-interface-device 0.4.3"
+
+[[exception]]
+id = "RUSTSEC-2024-0344"
+reason = "The fork is based on 4.1.2 and carries the correction of 4.1.3 for scalar subtraction (commit 1d8cf48), in the 32 and 64 bit code and in the copy for the hardware engine."
+
+[[exception]]
+id = "RUSTSEC-2026-0620"
+reason = "The wrong results are in the AVX-512 code for x86_64, which is not built for the riscv32 device. A hosted build reaches it only with a nightly compiler on a processor that has AVX-512."
+
+[[exception]]
+id = "RUSTSEC-2025-0009"
+reason = "The panic needs overflow checks, which the release profile leaves off. It is in the QUIC header protection, which sigchat does not use, and on 64-bit targets in AES-GCM on about 64 GB in one piece."

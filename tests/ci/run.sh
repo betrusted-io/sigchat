@@ -7,12 +7,14 @@ usage: tests/ci/run.sh <tier>...
 
   t0            cargo metadata, rustfmt, trailing whitespace, shell syntax,
                 account ids and message text in log calls, tests of the
-                capability check, of the script that reads the timing marks
-                and of the device scripts
+                capability check, of the advisory check for git packages, of
+                the script that reads the timing marks and of the device
+                scripts
   t1            hosted check and the unit tests of every crate, the tests
                 once more with the feature timing-marks
   t3            rv32 release build of the sigchat binary
-  deny          cargo deny check of advisories, bans and sources
+  deny          cargo deny check of advisories, bans and sources, and the
+                advisories for packages that come from git
   hw-preflight  read-only check of the Pi rig (needs PI_HOST)
   hw-device     flash the built image through the Pi and test it on the
                 device (needs PI_HOST, PIN_FILE and EXPECT_SHA256)
@@ -72,6 +74,7 @@ for tier in "$@"; do
         step t0-shell-syntax shell_syntax
         step t0-log-ids python3 tests/ci/check_log_ids.py
         step t0-capability-check python3 -B tests/ci/test_check_capability_parity.py
+        step t0-git-advisories python3 -B tests/ci/test_check_git_advisories.py
         step t0-marks python3 tests/precursor/marks_test.py
         step t0-device-scripts python3 -B tests/ci/test_device_scripts.py
         ;;
@@ -88,6 +91,7 @@ for tier in "$@"; do
     deny)
         if cargo deny --version > /dev/null 2>&1; then
             step deny cargo deny $offline check advisories bans sources
+            step deny-git-packages python3 tests/ci/check_git_advisories.py
         else
             echo "SKIP deny: cargo-deny not installed"
         fi
