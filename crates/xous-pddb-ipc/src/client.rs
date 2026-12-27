@@ -247,8 +247,9 @@ impl KeyHandle<'_> {
         };
         let mut buf = Buffer::into_buf(request).map_err(|_| ipc_err("Buffer::into_buf"))?;
         buf.lend_mut(self.conn, Opcode::KeyAttributes.to_u32().unwrap())
-            .map_err(|_| ipc_err("lend_mut KeyAttributes"))?;
-        let response: PddbKeyAttrIpc = buf.to_original().map_err(|_| ipc_err("to_original KeyAttributes"))?;
+            .map_err(|e| ipc_err(format!("lend_mut KeyAttributes: {:?}", e)))?;
+        let response: PddbKeyAttrIpc =
+            buf.to_original().map_err(|e| ipc_err(format!("to_original KeyAttributes: {:?}", e)))?;
         match response.code {
             PddbRequestCode::NoErr => Ok((response.len, response.reserved)),
             other => Err(Error::new(ErrorKind::Internal, format!("KeyAttributes: {:?}", other))),
