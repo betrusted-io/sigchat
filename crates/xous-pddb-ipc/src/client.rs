@@ -448,7 +448,6 @@ mod tests {
 
     fn byte_at(position: usize) -> u8 { (position % 251) as u8 }
 
-    // Stands in for the kernel and the PDDB. The first word of a token is the length of its record.
     fn serve(mut client: TcpStream, requests: Sender<(ApiToken, usize, usize)>) -> io::Result<()> {
         client.read_exact(&mut [0; 16])?;
         client.write_all(&[1])?;
@@ -491,7 +490,6 @@ mod tests {
     fn a_record_is_read_whole_with_one_request_for_each_page() {
         const PAGE: usize = 4064;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        // SAFETY: no other test of this crate reads or writes the environment.
         unsafe {
             std::env::set_var("XOUS_SERVER", listener.local_addr().unwrap().to_string());
             std::env::set_var("XOUS_PID", "1");
@@ -504,7 +502,6 @@ mod tests {
         for len in [1, PAGE - 1, PAGE, PAGE + 1, 4072, 4073, 2 * PAGE, 2 * PAGE + 1, 3 * PAGE, 17000] {
             let token = [len as u32, 2, 3];
             let mut page = Page([0; 4096]);
-            // SAFETY: the page is aligned and outlives the handle, and such a buffer does not free it.
             let buf = unsafe { Buffer::from_raw_parts(page.0.as_mut_ptr() as usize, 4096, 0) };
             let mut handle = KeyHandle { conn: 1, token, pos: 0, buf };
             let mut record = Vec::new();
