@@ -96,7 +96,7 @@ Look under Linked devices in Signal on your phone:
 
 The Precursor's storage, the PDDB, can hold several separately locked
 parts, called bases. sigchat keeps your account in the system basis, the
-one your PIN opens. Builds of `main` from before 26 December 2026 wrote
+one your PIN opens. Builds of `main` from before 27 December 2026 wrote
 into the basis that was unlocked last. If you used one with a second
 basis open, part of the account or all of it may lie there. sigchat
 looks when it comes to the front and when you link, tells you once, and
@@ -366,7 +366,7 @@ wiped because the system basis is locked, restart the Precursor, enter
 your PIN when asked, and repeat it.
 
 The wipe covers the storage that is unlocked at that moment. If you
-ever used a build from before 26 December 2026 while another PDDB basis
+ever used a build from before 27 December 2026 while another PDDB basis
 was open, unlock that basis first, so that one wipe covers both.
 
 The wipe does not tell Signal. Remove the device under Linked devices on

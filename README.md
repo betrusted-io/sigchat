@@ -25,7 +25,7 @@ The recording shows sigchat in hosted mode. Waiting times are cut.
 | First message from someone new | arrives as a request that you accept or delete; sigchat cannot block anyone |
 | Starting a conversation | by username (not tried on the device) or account identifier, not by phone number |
 | Messages kept | up to five for each conversation and 50 in all, and none after a restart |
-| Contacts | not taken from your phone; names come from Signal profiles |
+| Contacts | not asked for from your phone; names come from Signal profiles |
 | Pictures, voice notes, stickers, reactions, calls | not shown; a picture with a caption appears as its caption only |
 | Edited, deleted and disappearing messages | the text stays as it first came |
 | Notice of a new message | the device vibrates, but not for a request |
@@ -139,8 +139,9 @@ The [table](#what-it-does-today) names more limits, such as groups.
 - Long messages. By the source, the part of a message that does not fit
   on one screen is not drawn, and nothing marks the cut. That has not
   been tried.
-- Your contacts. sigchat does not get them from your phone. A person
-  appears when they write to you. A conversation that you begin on your
+- Your contacts. sigchat does not ask your phone for them. If the phone
+  sends its list unasked, sigchat keeps it and shows its names; that has
+  not been seen. A person appears when they write to you. A conversation that you begin on your
   phone should appear too; that has not been tried with this version.
 - A first message from someone who has only your phone number does not
   arrive. Once you have written to that person, their messages do.
@@ -179,7 +180,7 @@ Known weaknesses:
   stops the device from connecting. It does not change the account's
   identity key, which the device held as well.
 - sigchat keeps the account in the storage's system basis only. Builds
-  of `main` from before 26 December 2026 wrote it into whichever PDDB
+  of `main` from before 27 December 2026 wrote it into whichever PDDB
   basis was unlocked last, so a device that used one with a second basis
   open may hold Signal data there. This version says so and does not use
   that data; see

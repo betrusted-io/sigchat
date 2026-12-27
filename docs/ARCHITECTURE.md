@@ -184,7 +184,7 @@ When you change this:
   open, lists again, and says "wiped" only when none is left. While the
   system basis is locked it deletes nothing and says so.
 - Every request of the store names the system basis, `.System`. Builds
-  of `main` from before 26 December 2026 named none, and the PDDB then
+  of `main` from before 27 December 2026 named none, and the PDDB then
   writes to the basis that was opened last. So the app looks into the other open bases when it comes to the
   front and before a link. If a `signal.` dictionary there holds a key, it
   says so. It refuses a link when the system basis has no account and
