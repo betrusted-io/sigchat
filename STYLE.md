@@ -77,8 +77,8 @@ can grow without making them wrong.
 
 ## What a machine checks
 
-rustfmt today. Clippy's default lints, as errors, once the change that
-clears the existing findings is merged. Possible later, one at a time:
+rustfmt, and clippy's default lints as errors, except
+`too_many_arguments`. Possible later, one at a time:
 `undocumented_unsafe_blocks`, `cast_possible_truncation`, `unwrap_used`.
 
 ## Not adopted
