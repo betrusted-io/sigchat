@@ -1,3 +1,5 @@
+use presage::libsignal_service::prelude::phonenumber::PhoneNumber;
+
 #[derive(Debug, Clone)]
 pub enum Cmd {
     LinkDevice { device_name: String },
@@ -28,9 +30,13 @@ impl AccountInfoData {
         Self {
             device_name: data.device_name.clone().unwrap_or_default(),
             aci: data.service_ids.aci.to_string(),
-            phone: data.phone_number.to_string(),
+            phone: plain_number(&data.phone_number),
         }
     }
+}
+
+pub(crate) fn plain_number(number: &PhoneNumber) -> String {
+    format!("+{}{}", number.code().value(), number.national())
 }
 
 #[derive(Debug, Clone)]
@@ -91,4 +97,31 @@ pub enum Event {
         username: String,
         result: Result<Option<presage::libsignal_service::prelude::Uuid>, String>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use presage::libsignal_service::prelude::phonenumber;
+
+    use super::plain_number;
+
+    #[test]
+    fn a_number_reads_as_the_crate_prints_it() {
+        for text in ["+15555550100", "+390555550100"] {
+            let number = phonenumber::parse(None, text).unwrap();
+            assert_eq!(number.to_string(), text);
+            assert_eq!(plain_number(&number), text);
+        }
+    }
+
+    #[test]
+    fn a_number_is_printed_without_the_table_of_countries() {
+        let number = serde_json::json!({
+            "code": { "value": 999, "source": "plus" },
+            "national": { "value": 5550100 },
+            "extension": null,
+            "carrier": null,
+        });
+        assert_eq!(plain_number(&serde_json::from_value(number).unwrap()), "+9995550100");
+    }
 }
