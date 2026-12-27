@@ -48,6 +48,8 @@ def die(msg):
     sys.exit(2)
 
 def fetch(url):
+    if not url.startswith("https://"):
+        die(f"not an https URL: {url}")
     try:
         with urllib.request.urlopen(url, timeout=30) as r:
             body = r.read().decode("utf-8")

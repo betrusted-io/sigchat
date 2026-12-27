@@ -10,7 +10,7 @@ for file in files:
 
     for menu_item, translations in i18n.items():
         for lang in langs:
-            if not lang in translations:
+            if lang not in translations:
                 translations[lang] = f"{translations['en']} *EN*"
     with open(file,"w") as f:
         json.dump(i18n,f,ensure_ascii=False,check_circular=False,sort_keys=True,indent=4)

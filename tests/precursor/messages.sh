@@ -323,7 +323,7 @@ gather() {
         GATHERED=0
     fi
     PEER_TOLD=0
-    printf 'log\n' 2>/dev/null >&"$PEER_IN" || return
+    { printf 'log\n' >&"$PEER_IN"; } 2>/dev/null || return
     while IFS= read -r -t 30 line <&"$PEER_OUT"; do
         [ "$line" != end ] || { PEER_TOLD=1; return; }
         PEER_LINES+=("$line")
