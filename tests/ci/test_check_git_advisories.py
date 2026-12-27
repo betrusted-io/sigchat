@@ -78,6 +78,12 @@ class GitAdvisories(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("no advisory database", out)
 
+    def test_a_lock_file_without_git_packages_fails(self):
+        self.advisory("RUSTSEC-1", "ring", "[]")
+        code, out = self.run_check(("ring", "0.17.7", REGISTRY))
+        self.assertEqual(code, 2)
+        self.assertIn("no git packages", out)
+
     def test_a_requirement_it_cannot_read_fails(self):
         self.advisory("RUSTSEC-1", "ring", '["~ 0.17.7"]')
         code, out = self.run_check(("ring", "0.17.7", GIT))
