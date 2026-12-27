@@ -218,7 +218,7 @@ come from Signal's own
 the Whisperfish project's
 [presage](https://github.com/whisperfish/presage) and
 [libsignal-service-rs](https://github.com/whisperfish/libsignal-service-rs).
-What sigchat adds is in five crates of its own, about 13,600 lines of
+What sigchat adds is in five crates of its own, about 15,500 lines of
 Rust, tests included: storage in the PDDB, a network layer that works
 without tokio, the usual Rust async runtime, and the user interface.
 With everything it depends on, the program is built from about 350
