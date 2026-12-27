@@ -1401,6 +1401,9 @@ async fn handle_send(
 }
 
 #[cfg(test)]
+fn network_is_up() -> bool { true }
+
+#[cfg(test)]
 mod account_test;
 #[cfg(test)]
 mod send_test;
@@ -1431,7 +1434,7 @@ mod tests {
         let (cmd_tx, cmd_rx) = async_channel::bounded(CHAN_CAP);
         let (event_tx, event_rx) = async_channel::bounded(CHAN_CAP);
         let store = PddbStore::with_mock_backend();
-        let handle = run_signal_worker(store, || true, cmd_rx, event_tx);
+        let handle = run_signal_worker(store, network_is_up, cmd_rx, event_tx);
         (cmd_tx, event_rx, handle)
     }
 
@@ -1514,7 +1517,7 @@ mod tests {
 
         let (cmd_tx, cmd_rx) = async_channel::bounded(CHAN_CAP);
         let (event_tx, event_rx) = async_channel::bounded(CHAN_CAP);
-        let handle = run_signal_worker(PddbStore::new(backend), || true, cmd_rx, event_tx);
+        let handle = run_signal_worker(PddbStore::new(backend), network_is_up, cmd_rx, event_tx);
 
         cmd_tx.send_blocking(Cmd::LinkDevice { device_name: "test".to_string() }).unwrap();
         match event_rx.recv_blocking().unwrap() {

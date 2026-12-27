@@ -361,7 +361,7 @@ async fn start(
 ) -> (Log, Sender<WorkerOp>, Receiver<Event>) {
     let log = Log::default();
     let http = FakeServer { log: log.clone(), envelopes: Arc::new(Mutex::new(envelopes.into())) };
-    let (ops, events) = start_on(executor, store, Arc::new(http), || true).await;
+    let (ops, events) = start_on(executor, store, Arc::new(http), network_is_up).await;
     assert!(matches!(events.recv().await.unwrap(), Event::ReceiveStarted));
     (log, ops, events)
 }
@@ -618,7 +618,7 @@ async fn logout_in_the_pause(_: &'static LocalExecutor<'static>) {
     let (event_tx, events) = async_channel::bounded(16);
     let http =
         Arc::new(FakeServer { log: Log::default(), envelopes: Arc::new(Mutex::new(envelopes.into())) });
-    let run = move || worker_main(store, http, || true, cmd_rx, event_tx);
+    let run = move || worker_main(store, http, network_is_up, cmd_rx, event_tx);
     let worker = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(run).unwrap();
     assert!(matches!(next_event(&events).await, Event::LinkComplete { .. }));
     cmds.send(Cmd::StartReceive).await.unwrap();
@@ -676,7 +676,7 @@ async fn plain_numbers(_: &'static LocalExecutor<'static>) {
     let http = Arc::new(FakeServer { log: Log::default(), envelopes });
     let (cmds, cmd_rx) = async_channel::bounded(16);
     let (event_tx, events) = async_channel::bounded(16);
-    let run = move || worker_main(store, http, || true, cmd_rx, event_tx);
+    let run = move || worker_main(store, http, network_is_up, cmd_rx, event_tx);
     let worker = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(run).unwrap();
     match next_event(&events).await {
         Event::LinkComplete { phone, .. } => assert_eq!(phone, "+15555550100"),
@@ -746,7 +746,7 @@ fn a_failure_with_the_network_up_is_told_and_waits_its_pause() { on_big_stack(se
 
 async fn server_unreachable(executor: &'static LocalExecutor<'static>) {
     let (log, http) = unreachable(|| false);
-    let (_ops, events) = start_on(executor, linked_store().await, http, || true).await;
+    let (_ops, events) = start_on(executor, linked_store().await, http, network_is_up).await;
     assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == NOT_CONNECTED));
     let started = Instant::now();
     wait_for(&log, "no connection", 3).await;
