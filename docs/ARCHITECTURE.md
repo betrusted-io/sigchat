@@ -199,6 +199,18 @@ When you change this:
 - `sigchat.dialogue` is written by xous-core's chat library, which names
   no basis, so it can still appear in a second one. Version 1.0.0 used
   the contact's identifier as its key; those records stay until a wipe.
+- A record of at least one page of 4064 bytes is overwritten in place, a
+  page at a time, if the new value is not shorter and fits the space the
+  PDDB has reserved for the record. If that is interrupted, a record of
+  several pages can be part new and part old. If it still decodes,
+  nothing notices.
+- Any other record is deleted and created again. A record shorter than a
+  page shares its page with others, and if that page cannot be read, an
+  overwrite in place stops the whole PDDB. A shorter value would
+  keep the old end, because a write never truncates. A record that
+  outgrows its space must not grow in place: after a restart the PDDB
+  can place a new large record directly behind the last one, and the
+  growing record would then overwrite it without an error.
 - Without the feature `pddb-real` the store is in memory only and is
   gone when the app ends. With it, if the PDDB service cannot be reached
   at start, there is no store and sigchat refuses to link.
