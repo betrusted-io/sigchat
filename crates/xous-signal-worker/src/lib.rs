@@ -1038,18 +1038,15 @@ async fn process_received(
             if body.is_empty() {
                 return true;
             }
-            let sender_sid = content.metadata.sender.clone();
+            let sender_sid = content.metadata.sender;
             let sender = peer;
             let timestamp = content.metadata.timestamp;
             mark_at("recv-opened", timestamp, opened_at);
 
             use presage::libsignal_service::protocol::ServiceId;
             use presage::store::ContentsStore;
-            let lookup_sid = if outgoing {
-                ServiceId::parse_from_service_id_string(&sender)
-            } else {
-                Some(sender_sid.clone())
-            };
+            let lookup_sid =
+                if outgoing { ServiceId::parse_from_service_id_string(&sender) } else { Some(sender_sid) };
             let (sender_phone, sender_name) = match lookup_sid {
                 Some(sid) => match store.contact_by_id(&sid).await {
                     Ok(Some(c)) => {
@@ -1274,11 +1271,8 @@ async fn handle_send(
             attempt,
             batch_guard.as_ref().map(|g| g.buffered_len()).unwrap_or(0)
         );
-        let send_fut = std::panic::AssertUnwindSafe(manager.send_message(
-            recipient.clone(),
-            content_body.clone(),
-            timestamp,
-        ));
+        let send_fut =
+            std::panic::AssertUnwindSafe(manager.send_message(recipient, content_body.clone(), timestamp));
         let limit = async {
             futures_timer::Delay::new(SEND_LIMIT).await;
             None
