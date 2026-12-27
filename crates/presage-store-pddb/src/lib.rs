@@ -20,6 +20,8 @@ mod redact;
 mod skip_unchanged;
 mod state;
 mod store;
+#[cfg(test)]
+mod store_fails_test;
 #[cfg(any(feature = "pddb-backend", test))]
 mod write_record;
 
