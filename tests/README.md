@@ -109,6 +109,8 @@ with it; [precursor/README.md](precursor/README.md) describes it.
 ## What a change needs
 
 - Every change: `t0` and `t1`.
+- Code that only the device build contains: also `t3`, because clippy in
+  `t0` does not see it.
 - Dependencies or build settings: also `t3` and `deny`.
 - The user interface or the link flow: also a run in hosted mode.
 - The network layer, the storage backend or the xous-core tag: also
