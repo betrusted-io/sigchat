@@ -13,6 +13,8 @@ XOUS_CORE_DIR="${XOUS_CORE_DIR:-$REPO_ROOT/../xous-core}"
 XOUS_TARGET="${XOUS_TARGET:-riscv32imac-unknown-xous-elf}"
 XOUS_IMG="$XOUS_CORE_DIR/target/$XOUS_TARGET/release/xous.img"
 PI_CI_DIR="${PI_CI_DIR:-~/ci}"
+PI_FLASH_DIR="${PI_FLASH_DIR:-~/xous-flash}"
+BUILD_TIME='[A-Z][a-z]{2}, [0-9]{1,2} [A-Z][a-z]{2} [0-9]{4} [0-9:]{8} [+-][0-9]{4}'
 T_LOG_GROWS="${T_LOG_GROWS:-120}"
 T_SYNC_FOCUS="${T_SYNC_FOCUS:-3}"
 T_SYNC="${T_SYNC:-60}"
@@ -145,11 +147,15 @@ boot_state() {
     "$here/inject-pin.sh" --state "$boot" || echo unknown
 }
 
+one_build_time() {
+    [ -n "$BUILT_ON" ] && [[ $BUILT_ON != *$'\n'* ]] || fail "the image does not hold exactly one build time"
+}
+
 image_ok() {
     [ -f "$XOUS_IMG" ] || fail "no image at $XOUS_IMG"
     [ "$(sha256sum -- "$XOUS_IMG" | cut -d' ' -f1)" = "$EXPECT_SHA256" ] || fail "hash mismatch: $XOUS_IMG is not EXPECT_SHA256"
-    BUILT_ON=$(LC_ALL=C grep -aoE '[A-Z][a-z]{2}, [0-9]{1,2} [A-Z][a-z]{2} [0-9]{4} [0-9:]{8} [+-][0-9]{4}' "$XOUS_IMG" | sort -u)
-    [ -n "$BUILT_ON" ] && [[ $BUILT_ON != *$'\n'* ]] || fail "the image does not hold exactly one build time"
+    BUILT_ON=$(LC_ALL=C grep -aoE "$BUILD_TIME" "$XOUS_IMG" | sort -u)
+    one_build_time
 }
 
 capture_ok() {
@@ -169,6 +175,10 @@ do_preflight() {
     [ -z "$lines" ] || stop storage yes "a format request is in the serial log"
     if ((!FLASH)) && [ -n "${EXPECT_SHA256:-}" ]; then export EXPECT_IMG_SHA=$EXPECT_SHA256; fi
     timeout --foreground -k 5 180 bash "$here/preflight.sh" 2>&1 || fail "preflight.sh found a fault"
+    if [ -n "${EXPECT_IMG_SHA:-}" ]; then
+        BUILT_ON=$(pi "LC_ALL=C grep -aoE '$BUILD_TIME' $PI_FLASH_DIR/xous.img" | sort -u)
+        one_build_time
+    fi
     capture_ok
     START=$(serial mark) || fail "the serial log cannot be read"
     if [ "$(boot_state)" != prompt ]; then
@@ -244,11 +254,11 @@ do_flash() {
 }
 
 do_boot() {
-    local until built
+    local until built out
     now
     until=$((NOW + T_BOOT))
+    built=$(sed 's/[][\\.*^$+?(){}|]/\\&/g' <<<"${BUILT_ON:-}")
     if ((FLASH)); then
-        built=$(sed 's/[][\\.*^$+?(){}|]/\\&/g' <<<"$BUILT_ON")
         await "$MARK" "$until" boot yes 'Signature check passed'
         await "$AT" "$until" boot yes "Built on $built( \\(|\\s*\$)"
         BOOT_LINE=$AT
@@ -263,6 +273,17 @@ do_boot() {
         export STOP_FROM
         await "$STOP_FROM" "$until" boot no 'xous_ticktimer: Built on '
         BOOT_LINE=$AT
+        if [ -z "${EXPECT_SHA256:-}" ]; then
+            say "Which image runs is not known: EXPECT_SHA256 is not set."
+            return
+        fi
+        out=$(serial wait "$STOP_FROM" 0 "xous_ticktimer: Built on $built( \\(|\\s*\$)")
+        case $? in
+            0) ;;
+            1) fail "the image that runs does not have the build time of the one that EXPECT_SHA256 names" ;;
+            3) stop_seen "$out" ;;
+            *) rig "the serial log cannot be read" ;;
+        esac
     fi
 }
 

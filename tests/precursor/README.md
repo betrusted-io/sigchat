@@ -138,7 +138,9 @@ your Pi. Read them before you give them to anyone.
 With `--no-flash` the test leaves out `sync` and `flash` and takes the
 image that is running. If you give `EXPECT_SHA256` as well, it must be the
 hash of `xous.img` in the flash folder on the Pi, which is the image last
-put there for a flash.
+put there for a flash. The `boot` step then fails unless the running image
+has the build time of that one. Without `EXPECT_SHA256` the test says that
+it does not know which image runs.
 
 | Exit code | Meaning |
 |---|---|

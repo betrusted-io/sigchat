@@ -37,7 +37,14 @@ esac
 if [ "$1" = -F ]; then set -- -n +1 "$2"; fi
 PATH="${PATH#*:}" exec tail "$@"
 """,
+    "pgrep": """#!/bin/bash
+echo '12 SCREEN -dmS uart -L -Logfile log /dev/ttyAMA0 115200,cs8,-ixon,-ixoff'
+""",
     "python3": """#!/bin/bash
+case "$1" in
+    -*) PATH="${PATH#*:}" exec python3 "$@" ;;
+    */peer.py) exec cat > /dev/null ;;
+esac
 echo "$*" >> "$HOME/update-calls"
 echo 'made-up flash output'
 """,
@@ -144,6 +151,27 @@ class DeviceScripts(unittest.TestCase):
         code, out = self.run_script("inject-pin.sh", "0", str(self.pin_file))
         self.assertEqual(code, 0, out)
         self.assertIn("paste", self.calls("screen-calls"))
+
+    def test_no_flash_compares_the_build_time(self):
+        built, other = "Sat, 26 Dec 2026 21:20:28 +0100", "Fri, 25 Dec 2026 10:00:00 +0100"
+        image = f"made-up {built} image".encode()
+        (self.home / "xous-flash/xous.img").write_bytes(image)
+        sha = hashlib.sha256(image).hexdigest()
+        unknown = "Which image runs is not known"
+        for runs, expect, passes in ((built, sha, True), (other, sha, False), (other, "", True)):
+            with self.subTest(runs=runs, expect=expect):
+                self.log.write_text(
+                    f"Signature check passed\nINFO:xous_ticktimer: Built on {runs} (services/main.rs:32)\n"
+                    "pddb: Requesting login password\n_|TT|_ROOTKEY.BOOTPW,_|TE|_\nsigchat/clock: question open\n")
+                code, out = self.run_script("device-test.sh", "--no-flash", PIN_FILE=str(self.pin_file),
+                                            EXPECT_SHA256=expect, TMPDIR=str(self.home))
+                self.assertEqual(code, 1, out)
+                self.assertIn("PASS preflight", out)
+                self.assertIn("PASS boot" if passes else "FAIL boot: the image that runs does not have", out)
+                self.assertEqual("FAIL unlock: sigchat asks about the clock" in out, passes, out)
+                self.assertEqual(unknown in out, not expect, out)
+                self.assertNotIn("paste", self.calls("screen-calls"))
+                self.assertEqual(self.calls("update-calls"), "")
 
 
 if __name__ == "__main__":
