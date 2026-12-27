@@ -136,7 +136,7 @@ anything, and it does not link. Restart the Precursor and enter your PIN.
 | Up, down | Move through the list, or through the messages of a conversation |
 | Right | Open the selected conversation |
 | Enter | Open the selected conversation, or send what you typed |
-| Left | sigchat's own menu, or the cursor if you have typed something |
+| Left | sigchat's own menu, but not after you typed something or pressed Enter; see below |
 | Centre key | The system's main menu |
 
 The newest conversation is at the bottom of the list, and Enter opens it
@@ -156,8 +156,9 @@ marked at first, so Enter on "Okay" alone answers No.
 
 The left arrow opens a menu with "Conversations...", "Link device" and
 "Close menu". "Link device" does the same as "Link new account" under
-F1. After you type something or press Enter, the left arrow moves the
-cursor instead; press up, and it opens the menu again.
+F1. After you type something or press Enter, the left arrow does nothing;
+press up, and it opens the menu again. By the source, no key moves the
+cursor in the line you type: to correct a word, delete back to it.
 
 ## Messages
 
