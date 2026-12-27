@@ -68,6 +68,10 @@ presage-store-pddb = { path = "../presage-store-pddb" }
 async-channel = { workspace = true }
 uuid = { version = "1", default-features = false, features = ["std", "v5"] }
 
+[dev-dependencies]
+futures-lite = { workspace = true }
+presage = { git = "https://github.com/whisperfish/presage", rev = "600c4ed" }
+
 [target.'cfg(target_os = "xous")'.dependencies]
 getrandom = { version = "0.3", default-features = false }
 

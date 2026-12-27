@@ -1327,6 +1327,20 @@ mod account_test;
 mod send_test;
 
 #[cfg(test)]
+#[path = "../../sigchat/dialogue.rs"]
+mod dialogue;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../sigchat/msgreq.rs"]
+mod msgreq;
+#[cfg(test)]
+#[allow(dead_code)]
+const INBOX_CAPACITY: usize = 5;
+#[cfg(test)]
+#[allow(dead_code)]
+const THREAD_CAPACITY: usize = INBOX_CAPACITY;
+
+#[cfg(test)]
 mod tests {
     use std::time::Instant;
 

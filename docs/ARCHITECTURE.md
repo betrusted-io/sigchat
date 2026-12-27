@@ -149,7 +149,7 @@ phone number.
 | `signal.contacts`, `signal.profile_keys` | account identifier | Names, numbers, profile keys |
 | `signal.profiles`, `signal.profile_avatars` | a hash | Profiles and pictures |
 | `signal.groups`, `signal.group_avatars` | the group's master key | Groups and pictures |
-| `signal.request_state` | account identifier, or one derived from the group's master key | One letter: accepted or rejected |
+| `signal.request_state` | account identifier, or one derived from the group's master key | One letter: accepted; earlier builds also stored rejected |
 | `sigchat.dialogue` | `boot`, `overview`, `lookup`, `thread` | An empty record for each kind of screen opened, made by the chat library; no messages |
 
 Messages are not stored. Builds before version 1.0.0 wrote every
@@ -186,6 +186,13 @@ When you change this:
   front and before a link. If a `signal.` dictionary there holds a key, it
   says so. It refuses a link when the system basis has no account and
   such data is open, and when the system basis is locked.
+- Deleting a message request deletes the group, and the contact, profile
+  key and profile of its senders and the group's members, unless an
+  accepted conversation or group or another open request needs them.
+  Sessions, identity keys and sender keys stay.
+- A contact from the phone's own list has no profile key. If it has a
+  name, a contact made from a message does not replace it, and it stays
+  when a request is deleted.
 - `sigchat.dialogue` is written by xous-core's chat library, which names
   no basis, so it can still appear in a second one. Version 1.0.0 used
   the contact's identifier as its key; those records stay until a wipe.
