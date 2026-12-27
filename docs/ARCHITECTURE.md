@@ -198,7 +198,7 @@ When you change this:
   when a request is deleted.
 - `sigchat.dialogue` is written by xous-core's chat library, which names
   no basis, so it can still appear in a second one. Builds of `main` from
-  before 26 December 2026 used the contact's identifier as its key;
+  before 27 December 2026 used the contact's identifier as its key;
   those records stay until a wipe.
 - A record of at least one page of 4064 bytes is overwritten in place, a
   page at a time, if the new value is not shorter and fits the space the
