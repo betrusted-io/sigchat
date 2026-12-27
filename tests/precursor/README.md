@@ -67,6 +67,30 @@ The recording ends when the Pi restarts. Start it again the same way.
 | `messages.sh`, `peer.py` | send and receive messages, with signal-cli as the other side |
 | `mask.sh` | hides the PIN, phone numbers and other identifiers in text |
 
+`marks.py` shows where the time of a message goes; its test is
+`marks_test.py`. sigchat logs a line `perf/mark: <moment>` at each step
+of a message it sends or receives, with the message's time stamp and a
+clock in milliseconds. Only an image built with the cargo feature
+`timing-marks` writes these lines. To build one for the device, and to
+build sigchat with them for hosted mode:
+
+```sh
+SIGCHAT_EXTRA_FEATURES=timing-marks bash tests/precursor/build-and-bundle.sh
+cargo build --locked --release -p sigchat --features pddb-real,hosted,timing-marks
+```
+
+`<line>` is a number that `serial.sh mark` printed before the messages:
+
+```sh
+bash tests/precursor/serial.sh since <line> 'perf/mark: ' | python3 tests/precursor/marks.py
+```
+
+The first mark of a send is when sigchat takes the Enter key from its
+queue. The way of the key to sigchat, and any wait while sigchat is
+busy, come before it. A row counts as shown when sigchat has asked for
+it to be drawn, not when the drawing is done. The sessions are saved
+meanwhile; if that ends first, `saved` is negative.
+
 ## The device test
 
 It flashes an image, unlocks the device and exchanges messages with it.
@@ -305,6 +329,7 @@ the reset hole in the lower right-hand edge. Neither was needed here.
 | `XOUS_TARGET` | `riscv32imac-unknown-xous-elf` | the folder in `target/` that holds the image |
 | `XOUS_EXTRA_LOCALES` | `locales/` | `build-and-bundle.sh` |
 | `GIT_DESCRIBE`, `GIT_REV` | another device's version, with a warning | `build-and-bundle.sh`; see [Build the device image](../../BUILDING.md#build-the-device-image) |
+| `SIGCHAT_EXTRA_FEATURES` | none | `build-and-bundle.sh`: more cargo features for sigchat, separated by commas |
 | `BUILD_LOG` | a file in `/tmp` | `build-and-bundle.sh` |
 | `FLASH_LOG` | a file in `/tmp`; for `flash-via-pi.sh` one on the Pi, in `PI_FLASH_DIR` | the flash scripts |
 | `FLASH_TIMEOUT`, `POLL_INTERVAL` | 2700, 30 | `flash-via-pi.sh`: seconds until it stops watching, while the flash goes on, and between two looks |

@@ -3,17 +3,22 @@ use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use libsignal_service::prelude::ProtobufMessage;
+use libsignal_service::proto::envelope::Type;
+use libsignal_service::proto::{Envelope, WebSocketMessage};
 use libsignal_service::transport::{BasicAuth, HeaderMap, HttpError, WebSocketChannels, WsFrame};
 use rustls::ClientConfig;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::handshake::{HandshakeError, HandshakeRole};
 use tungstenite::protocol::{CloseFrame, Message, WebSocket};
 
+use crate::timing::{clock_ms, mark_at};
 use crate::tls::{RustlsStream, tls_connect_with_config};
 
 const FRAME_CHANNEL_CAPACITY: usize = 16;
 const READ_WITH_LOCK: Duration = Duration::from_millis(10);
 const WAIT_WITHOUT_LOCK: Duration = Duration::from_secs(5);
+const TIMED_FRAME_BYTES: usize = 64 * 1024;
 
 pub const SIGNED_IN_403: &str = "403 on the signed-in websocket";
 
@@ -124,6 +129,21 @@ fn wait_for_data(sock: &TcpStream) -> io::Result<()> {
     sock.set_read_timeout(Some(READ_WITH_LOCK))
 }
 
+fn envelope_time(frame: &[u8]) -> Option<u64> {
+    if frame.len() > TIMED_FRAME_BYTES {
+        return None;
+    }
+    let request = WebSocketMessage::decode(frame).ok()?.request?;
+    if !request.is_signal_service_envelope() {
+        return None;
+    }
+    let envelope = Envelope::decode(request.body?.as_slice()).ok()?;
+    match envelope.r#type() {
+        Type::PrekeyBundle | Type::PlaintextContent => envelope.server_timestamp,
+        _ => envelope.timestamp,
+    }
+}
+
 fn reader_loop(
     ws: Arc<Mutex<WebSocket<RustlsStream>>>,
     sock: TcpStream,
@@ -143,6 +163,7 @@ fn reader_loop(
             guard.read()
         };
         let _perf_read_ms = _perf_read_start.elapsed().as_millis();
+        let read_at = clock_ms();
 
         let (kind, payload_len, frame) = match msg {
             Ok(Message::Binary(b)) => {
@@ -208,9 +229,16 @@ fn reader_loop(
             _perf_read_ms
         );
 
+        let time = match &frame {
+            Ok(WsFrame::Binary(b)) if cfg!(feature = "timing-marks") => envelope_time(b),
+            _ => None,
+        };
         if tx.send_blocking(frame).is_err() {
             tracing::warn!(frame_count, "ws reader: tx send_blocking failed (receiver gone), exiting");
             break;
+        }
+        if let Some(ts) = time {
+            mark_at("recv-frame", ts, read_at);
         }
     }
     tracing::info!(frame_count, "ws reader: loop exited");
@@ -292,10 +320,13 @@ mod tests {
     use std::thread;
     use std::time::Instant;
 
+    use libsignal_service::proto::{WebSocketRequestMessage, WebSocketResponseMessage};
     use rustls::pki_types::PrivatePkcs8KeyDer;
     use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 
     use super::*;
+
+    const ENVELOPE_PATH: &str = "/api/v1/message";
 
     fn tls_configs() -> (Arc<ServerConfig>, Arc<ClientConfig>) {
         let key_pair = rcgen::KeyPair::generate().expect("keypair");
@@ -463,6 +494,56 @@ mod tests {
             }
         }
         all_read_rx.recv_timeout(Duration::from_secs(60)).expect("the server got every frame whole");
+    }
+
+    fn frame(path: &str, envelope: Envelope) -> Vec<u8> {
+        let request = WebSocketRequestMessage {
+            verb: Some("PUT".into()),
+            path: Some(path.into()),
+            body: Some(envelope.encode_to_vec()),
+            ..Default::default()
+        };
+        WebSocketMessage { request: Some(request), ..Default::default() }.encode_to_vec()
+    }
+
+    fn envelope(kind: Type) -> Envelope {
+        Envelope {
+            r#type: Some(kind.into()),
+            timestamp: Some(1000),
+            server_timestamp: Some(2000),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_time_of_an_envelope_is_the_one_the_library_gives_its_message() {
+        for (kind, time) in [
+            (Type::Ciphertext, 1000),
+            (Type::UnidentifiedSender, 1000),
+            (Type::PrekeyBundle, 2000),
+            (Type::PlaintextContent, 2000),
+        ] {
+            assert_eq!(envelope_time(&frame(ENVELOPE_PATH, envelope(kind))), Some(time), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_frame_without_a_readable_envelope_has_no_time() {
+        let whole = frame(ENVELOPE_PATH, envelope(Type::Ciphertext));
+        let response = WebSocketMessage {
+            response: Some(WebSocketResponseMessage { body: Some(whole.clone()), ..Default::default() }),
+            ..Default::default()
+        };
+        let large = Envelope { content: Some(vec![0; TIMED_FRAME_BYTES]), ..envelope(Type::Ciphertext) };
+        for (what, bytes) in [
+            ("response", response.encode_to_vec()),
+            ("queue empty", frame("/api/v1/queue/empty", envelope(Type::Ciphertext))),
+            ("envelope without a time", frame(ENVELOPE_PATH, Envelope::default())),
+            ("broken", whole[..whole.len() - 1].to_vec()),
+            ("large", frame(ENVELOPE_PATH, large)),
+        ] {
+            assert_eq!(envelope_time(&bytes), None, "{what}");
+        }
     }
 
     struct CannedServer(std::io::Cursor<Vec<u8>>);

@@ -10,6 +10,7 @@ publish.workspace = true
 [features]
 link-uri-uart = []
 verbose-pii = ["presage-store-pddb/verbose-pii"]
+timing-marks = ["xous-net-bridge/timing-marks"]
 
 [dependencies]
 presage = { git = "https://github.com/whisperfish/presage", rev = "600c4ed" }

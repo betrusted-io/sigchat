@@ -41,6 +41,8 @@ link-uri-uart = ["xous-signal-worker/link-uri-uart"]
 
 verbose-pii = ["xous-signal-worker/verbose-pii"]
 
+timing-marks = ["xous-signal-worker/timing-marks"]
+
 verbose-upstream-logs = []
 
 [dependencies]

@@ -7,8 +7,10 @@ usage: tests/ci/run.sh <tier>...
 
   t0            cargo metadata, rustfmt, trailing whitespace, shell syntax,
                 account ids and message text in log calls, tests of the
-                capability check and of the device scripts
-  t1            hosted check and the unit tests of every crate
+                capability check, of the script that reads the timing marks
+                and of the device scripts
+  t1            hosted check and the unit tests of every crate, the tests
+                once more with the feature timing-marks
   t3            rv32 release build of the sigchat binary
   deny          cargo deny check of advisories, bans and sources
   hw-preflight  read-only check of the Pi rig (needs PI_HOST)
@@ -70,11 +72,13 @@ for tier in "$@"; do
         step t0-shell-syntax shell_syntax
         step t0-log-ids python3 tests/ci/check_log_ids.py
         step t0-capability-check python3 -B tests/ci/test_check_capability_parity.py
+        step t0-marks python3 tests/precursor/marks_test.py
         step t0-device-scripts python3 -B tests/ci/test_device_scripts.py
         ;;
     t1)
         step t1-check cargo check --locked --workspace --features hosted
         step t1-test cargo test --locked --workspace --features hosted
+        step t1-test-marks cargo test --locked --workspace --features hosted,timing-marks
         ;;
     t3)
         step t3-rv32-sigchat cargo build --locked --release \

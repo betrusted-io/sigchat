@@ -285,6 +285,10 @@ Someone who reads the log still learns when you write and how much.
   keys. The feature `link-uri-uart`, made for automated tests, prints
   the link address; whoever reads it while you link can attach your
   sigchat to an account of theirs. Use neither in a build for yourself.
+- The feature `timing-marks`, made for measuring, adds the time stamp of
+  each message and of every other envelope that comes in, such as a
+  receipt or a typing notice, with a clock in milliseconds at each step
+  of its way (`perf/mark:`).
 - The filter for typed keys, for identifiers inside error texts and for
   the Signal libraries' own messages (`sigchat/log_filter.rs`) works only
   on the device. A hosted run prints typed keys in its terminal.

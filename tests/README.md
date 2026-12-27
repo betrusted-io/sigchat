@@ -25,8 +25,8 @@ tests/ci/run.sh t0 t1
 
 | Tier | What it does |
 |---|---|
-| `t0` | `cargo metadata --locked`, rustfmt on every crate, trailing whitespace, shell syntax, a check that no log call prints an account identifier or message text in full, the tests of the capability check described below, and tests of the device scripts with stand-ins for the Pi and the update tool |
-| `t1` | `cargo check` and the unit tests of every crate, with the feature `hosted` |
+| `t0` | `cargo metadata --locked`, rustfmt on every crate, trailing whitespace, shell syntax, a check that no log call prints an account identifier or message text in full, the tests of the capability check described below, the test of the script that reads the timing marks, and tests of the device scripts with stand-ins for the Pi and the update tool |
+| `t1` | `cargo check` and the unit tests of every crate, with the feature `hosted`; the tests once more with the feature `timing-marks` as well |
 | `t3` | release build of sigchat for the device; needs the [Xous library](../BUILDING.md#pin-the-rust-toolchain) |
 | `deny` | `cargo deny` on advisories, bans and sources, but not licences; skipped with a message if cargo-deny is not installed |
 | `hw-preflight` | read-only look at the rig, a Raspberry Pi that carries the Precursor's debug board: is the device there, is the serial log running and free of panics, is nothing being flashed; needs `PI_HOST` |
