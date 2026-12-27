@@ -64,7 +64,7 @@ rewrites every JSON file below the folder it is started in.
 
 ## presage-store-pddb
 
-The store writes through the trait `KvBackend`, which has five
+The store writes through the trait `KvBackend`, which has these
 implementations:
 
 - `PddbBackend`, the real one. It needs the feature `pddb-backend`, which
@@ -94,6 +94,5 @@ it.
 
 The numbers and structures in `src/api.rs` are copies of those in
 xous-core's `services/pddb/src/api.rs` and must stay equal to them.
-Nothing checks this when you build, and the crate's one test looks only
-at the basis named in a request. Compare the two files whenever the
-xous-core fork moves.
+Nothing checks this, neither the build nor the crate's tests. Compare
+the two files whenever the xous-core fork moves.

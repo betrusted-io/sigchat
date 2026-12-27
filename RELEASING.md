@@ -9,8 +9,8 @@ that it is built against. The tag is needed because sigchat reaches
 xous-core by path, so `Cargo.lock` cannot record which commit was used.
 The other three forks are pinned by commit in `Cargo.toml`.
 
-The tag on xous-core is named `sigchat-vX.Y`, after the sigchat release;
-the tree now names `sigchat-v1.0`. Once pushed, a tag is never moved or
+The tag on xous-core is named `sigchat-vX.Y`, after the sigchat release,
+for example `sigchat-v1.0`. Once pushed, a tag is never moved or
 deleted, because every later build of that sigchat version needs it.
 
 The sections below are in the order in which the steps are done.
@@ -44,7 +44,7 @@ On a branch from `main`:
      FAQ.md under "What do the marks on my messages mean?". They need a
      measuring build, as [Test it](#test-it) says. Without a new one,
      leave them and make sure that the text names the build they are from.
-   - docs/FORKS.md: the commits, the counts and what upstream has taken.
+   - docs/FORKS.md: the commits and what upstream has taken.
 
 [docs/FORKS.md](docs/FORKS.md) describes the other forks, and how their
 pins are moved.

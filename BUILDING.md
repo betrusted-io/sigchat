@@ -119,7 +119,7 @@ each release of it fits one compiler version. Hosted mode needs it too.
   wins over them.
 - `--no-verify` skips a comparison of some of xous-core's own crates
   with their copies on crates.io. It has nothing to do with the library.
-- Four messages do no harm: "Outdated toolchain installed." from the
+- These messages do no harm: "Outdated toolchain installed." from the
   installer on a new machine, and in the builds on this page "unused
   manifest key `lints.cargo`", a list of warnings that name `i18n.json`
   files, and "Local package does not match the published source" for
@@ -160,10 +160,10 @@ cargo test --locked --workspace --features hosted
 cargo build --locked --release -p sigchat --features pddb-real,hosted
 ```
 
-The first build downloads about 350 crates. The second command alone
-took 72 seconds on a 24-core computer; expect several minutes on a
-laptop. It makes the program, `target/release/sigchat`. The unit tests
-need no device, account or display;
+The first build downloads a few hundred crates. The second command alone
+takes a little over a minute on a 24-core computer; expect several
+minutes on a laptop. It makes the program, `target/release/sigchat`. The
+unit tests need no device, account or display;
 [tests/README.md](tests/README.md) describes the other tests.
 
 ## Hosted mode
@@ -201,7 +201,7 @@ You need no Signal account and no phone for this. Open sigchat as above.
 
 1. The first screen shows "(not linked)". Enter leads to the
    conversation list, which says "No conversations yet."
-2. F4 shows the help: five dialogs, one after the other, and any key
+2. F4 shows the help: several dialogs, one after the other, and any key
    closes each. The code in the last one opens the FAQ on the web. It is
    not the code for linking.
 3. F1 shows the menu "Account and settings". To leave it without

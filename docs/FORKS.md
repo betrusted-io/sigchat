@@ -19,49 +19,45 @@ sigchat compiles against and the system that ends up on the device.
 |---|---|
 | Original | [betrusted-io/xous-core](https://github.com/betrusted-io/xous-core), branch `dev`, at `9d0e8614c` (2026-12-23) |
 | Fork | [tunnell/xous-core](https://github.com/tunnell/xous-core), branch `sigchat-v1`, tag `sigchat-v1.0`, at `5d281c0db` |
-| Difference | 29 commits, 35 files; [compare](https://github.com/betrusted-io/xous-core/compare/dev...tunnell:xous-core:sigchat-v1) |
+| Difference | [compare](https://github.com/betrusted-io/xous-core/compare/dev...tunnell:xous-core:sigchat-v1) |
 
 You clone the fork beside sigchat; [BUILDING.md](../BUILDING.md) has
 the commands. `Cargo.lock` cannot record its commit, because sigchat
-reaches these crates by path. BUILDING.md and two of the three CI
-workflows name the tag instead, and a published tag is never moved.
+reaches these crates by path. BUILDING.md and the CI workflows that
+build sigchat name the tag instead, and a published tag is never moved.
 
-What the 29 commits do:
+What the commits do:
 
-| Commits | Change | Does sigchat need it? |
-|---|---|---|
-| 5 | Network. One commit: the name service accepts answers that contain an alias (CNAME), which Signal's servers send. Three commits: read and write timeouts fire when they should. One commit: the network service ignores a report without an address, which arrives when Wi-Fi drops. | Yes, to run. Without the first, linking fails with "DNS failure". Without the second, a read with a 5 second timeout blocked for about 89 seconds and held up sends. Without the third, the network service crashed on a Precursor and took the storage service with it; the kernel with the fix has run on a device, but not through a Wi-Fi drop. |
-| 9 | The chat screen library, `libs/chat`: fixes, and new calls for alignment, headers and labels. | Yes: the new calls to compile, the fixes to draw correctly. |
-| 3 | Build. An app can take its translations from outside the xous-core tree. A newer curve25519-dalek is accepted. | Yes, to compile. |
-| 1 | Keyboard input is meant to keep working after an app quits. It has run on the device, but this case was not tested. | Useful. |
-| 5 | Conveniences for running on a desktop. One also acts on the device: Enter selects in menus. | For tests. |
-| 6 | One commit for an old menu entry, three for a fix to the password manager and its tests, two for swap, which moves what does not fit in the RAM to other memory. | No. |
+| Change | Does sigchat need it? |
+|---|---|
+| Network. First, the name service accepts answers that contain an alias (CNAME), which Signal's servers send. Second, read and write timeouts fire when they should. Third, the network service ignores a report without an address, which arrives when Wi-Fi drops. | Yes, to run. Without the first, linking fails with "DNS failure". Without the second, a read with a timeout of a few seconds could block for more than a minute and hold up sends. Without the third, the network service crashed on a Precursor and took the storage service with it; the kernel with the fix has run on a device, but not through a Wi-Fi drop. |
+| The chat screen library, `libs/chat`: fixes, and new calls for alignment, headers and labels. | Yes: the new calls to compile, the fixes to draw correctly. |
+| Build. An app can take its translations from outside the xous-core tree. A newer curve25519-dalek is accepted. | Yes, to compile. |
+| Keyboard input is meant to keep working after an app quits. It has run on the device, but this case was not tested. | Useful. |
+| Conveniences for running on a desktop. One also acts on the device: Enter selects in menus. | For tests. |
+| An old menu entry, a fix to the password manager and its tests, and changes for swap, which moves what does not fit in the RAM to other memory. | No. |
 
 Offered upstream, to betrusted-io/xous-core: the timeout fixes, as
 pull request [880](https://github.com/betrusted-io/xous-core/pull/880),
-opened 2026-05-16, and the password manager fix, as
+and the password manager fix, as
 [883](https://github.com/betrusted-io/xous-core/pull/883). Both were
-closed without being merged on 2026-07-17. Two more were each withdrawn
-on the day they were opened: the author flags of the chat library (856),
-with which sigchat puts your own messages on the right, and the menu
-entry (908).
+closed without being merged. Two more were withdrawn: the author flags
+of the chat library (856), with which sigchat puts your own messages on
+the right, and the menu entry (908).
 
-The five network commits were offered again on 2026-12-25 as three pull
-requests, and upstream merged all three the same day: the alias in a
-name answer ([1044](https://github.com/betrusted-io/xous-core/pull/1044)),
+The network changes were then offered as three pull requests, and
+upstream merged all three: the alias in a name answer
+([1044](https://github.com/betrusted-io/xous-core/pull/1044)),
 the timeouts ([1045](https://github.com/betrusted-io/xous-core/pull/1045))
 and the report without an address
 ([1046](https://github.com/betrusted-io/xous-core/pull/1046)). The tag
 `sigchat-v1.0` is older than that and still carries its own copies; they
-go at the next move to a newer upstream. A fourth request, which is not
-in the fork, is open: the network library smoltcp from 0.11 to 0.14
-([1047](https://github.com/betrusted-io/xous-core/pull/1047)). The rest
-has not been offered.
+go at the next move to a newer upstream. The rest has not been offered.
 
 Two earlier changes that began in this work are upstream and no longer in
 the fork: the network error codes, pull request
-[877](https://github.com/betrusted-io/xous-core/pull/877), merged
-2026-06-02, and test plumbing for the Renode emulator, pull request
+[877](https://github.com/betrusted-io/xous-core/pull/877), and test
+plumbing for the Renode emulator, pull request
 [918](https://github.com/betrusted-io/xous-core/pull/918).
 
 ## The three Signal libraries
@@ -81,8 +77,8 @@ To read a difference, open the comparison below or run
 
 ### presage
 
-Six commits, 7 files
-([compare](https://github.com/whisperfish/presage/compare/600c4ed...tunnell:presage:xous-600c4ed)).
+What the commits change
+([compare](https://github.com/whisperfish/presage/compare/600c4ed...tunnell:presage:xous-600c4ed)):
 
 - It runs on a small single-threaded executor. The original needs
   tokio, which has no port to Xous.
@@ -108,9 +104,8 @@ here because the base is older.
 
 ### libsignal-service-rs
 
-Seven commits, 24 files
+This is the largest of the three
 ([compare](https://github.com/whisperfish/libsignal-service-rs/compare/782c0d6...tunnell:libsignal-service-rs:xous-782c0d6)).
-This is the largest of the three.
 
 - Network access goes through an interface that sigchat implements.
   The original uses reqwest and tokio, which do not compile for Xous.
@@ -129,9 +124,9 @@ This is the largest of the three.
 
 Offered upstream: the keepalive change only, as pull request
 [431](https://github.com/whisperfish/libsignal-service-rs/pull/431),
-opened 2026-05-10 and closed unmerged by its author on 2026-07-18. The
-capabilities change is a port of two commits that upstream already
-has. Upstream has since rewritten the prekey upload (pull request
+closed unmerged by its author. The capabilities change is a port of two
+commits that upstream already has. Upstream has since rewritten the
+prekey upload (pull request
 [462](https://github.com/whisperfish/libsignal-service-rs/pull/462),
 merged 2026-11-22), which should make that commit unnecessary at the
 next base. The `backup5` marker and the network interface are not
@@ -139,7 +134,7 @@ upstream and have not been offered.
 
 ### curve25519-dalek
 
-Three commits, on top of the Xous project's own fork, not on the
+The commits are on top of the Xous project's own fork, not on the
 original crate
 ([compare](https://github.com/betrusted-io/curve25519-dalek/compare/16e087ab9...tunnell:curve25519-dalek:xous-signal-4.1.3)).
 
@@ -148,9 +143,9 @@ original crate
   signalapp/curve25519-dalek at the tag `signal-curve25519-4.1.3`.
 - The correction that made the original crate's 4.1.3 a security
   release: scalar subtraction no longer lets the compiler make a branch
-  that depends on a secret. It touches three files: the 32 and 64 bit
-  code, which now equals the original 4.1.3, and the Xous project's
-  copy of the 32 bit code for its hardware engine.
+  that depends on a secret. It touches the 32 and 64 bit code, which
+  now equals the original 4.1.3, and the Xous project's copy of the 32
+  bit code for its hardware engine.
 
 Apart from that correction no existing arithmetic is changed. Xous and
 Signal each keep a fork of this crate, and libsignal needs the module
@@ -177,7 +172,7 @@ which uses the AES instructions of the Precursor's processor. sigchat
 does not repeat that entry, so the Signal libraries run the stock aes
 crate in software.
 
-Seven async crates (async-task, async-executor, async-channel,
+The async crates (async-task, async-executor, async-channel,
 async-lock, event-listener, futures-lite and futures-timer) are pinned
 to exact commits of their original repositories and are not modified.
 They replace tokio, and pinning them gives the whole build one copy of

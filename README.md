@@ -108,12 +108,10 @@ serial log:
 - The serial log held nothing of the messages' text, and no account
   identifier or phone number in full.
 
-The times of a message come from one run of a measuring build, the code
-of 24 December 2026 with timing marks added, and not from this version. A
-typed message had left about 2 seconds after Enter and showed as sent
-after about 6. A message that came in was on its way to the screen within
-a second (one Precursor, by its own clock, medians of eleven messages
-sent and ten received).
+A typed message leaves about 2 seconds after Enter and shows as sent
+after about 6. A message that comes in is on its way to the screen within
+a second. These times were measured on one Precursor, by its own clock,
+with a measuring build of December 2026 and not with this version.
 
 Seen on a Precursor with earlier builds, and not tried again with this
 version: linking to an account, starting a conversation by account
@@ -221,17 +219,16 @@ come from Signal's own
 the Whisperfish project's
 [presage](https://github.com/whisperfish/presage) and
 [libsignal-service-rs](https://github.com/whisperfish/libsignal-service-rs).
-What sigchat adds is in five crates of its own, about 15,500 lines of
-Rust, tests included: storage in the PDDB, a network layer that works
-without tokio, the usual Rust async runtime, and the user interface.
-With everything it depends on, the program is built from about 350
-crates.
+What sigchat adds is in a few crates of its own: storage in the PDDB, a
+network layer that works without tokio, the usual Rust async runtime,
+and the user interface. With everything it depends on, the program is
+built from a few hundred crates.
 
 sigchat needs changed versions of four projects: xous-core, presage,
 libsignal-service-rs and curve25519-dalek. For each it uses a fork,
 kept under [github.com/tunnell](https://github.com/tunnell): the
-original at a fixed commit plus a few commits, about 30 in the case of
-xous-core. libsignal itself is not changed.
+original at a fixed commit plus a few commits, more for xous-core than
+for the others. libsignal itself is not changed.
 [docs/FORKS.md](docs/FORKS.md) says what each fork changes and why, and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) how the parts work
 together, what is stored and what is trusted.
