@@ -51,8 +51,8 @@ device.
 ## What you need
 
 - A Linux computer with about 30 GB of free disk, of which everything on
-  this page took 17 GB, and for hosted mode an X11 display. XWayland will
-  do.
+  this page except Renode took 17 GB, and for hosted mode an X11 display.
+  XWayland will do.
 - For the device: a Precursor, a phone with Signal on it, a 2.4 GHz
   Wi-Fi network, and a Raspberry Pi with the Precursor debug board or
   only a USB data cable. [Flashing](#flashing) compares the two.
@@ -93,8 +93,9 @@ mode started; with 59 it hung at its start, and an image built there
 restarted again and again in Renode. Stay well below that, because other
 libraries have longer paths and may log later. If you cannot, set
 `CARGO_HOME` to a folder with a short path in every shell you build in;
-that cured the hang. The folder of the clones matters less: one of 80
-characters worked.
+that cured the hang. The folder of the clones seems to matter less:
+hosted mode started from clones in a folder of 80 characters. Renode and
+the device image were not tried from there, so keep both paths short.
 
 ## Pin the Rust toolchain
 
@@ -176,11 +177,11 @@ WAYLAND_DISPLAY= cargo xtask run sigchat:$HOME/code/sigchat/target/release/sigch
 ```
 
 The first start also compiles Xous, which took a minute and a half on a
-24-core computer. Then a window named "Precursor" opens and shows
-Shellchat, the system's command line. The Home key or the backquote key stands for
-the Precursor's centre key and opens the main menu, the arrow keys move
-and Enter selects; F1 to F4 stand for the Precursor's four function
-keys, just below its screen.
+24-core computer with the crates already downloaded. Then a window named
+"Precursor" opens and shows Shellchat, the system's command line. The
+Home key or the backquote key stands for the Precursor's centre key and
+opens the main menu, the arrow keys move and Enter selects; F1 to F4
+stand for the Precursor's four function keys, just below its screen.
 Choose "Switch to App...", then "sigchat". Hosted mode does not ask for
 an unlock PIN, and its warnings about time offsets and about the version
 of the EC are normal. Ctrl-C in the terminal ends it. The terminal shows
@@ -188,8 +189,9 @@ the log, and in hosted mode the log holds every key you type and, when
 you link, the link address, the text inside the QR code. Do not post it.
 
 `XOUS_EXTRA_LOCALES` tells xous-core where sigchat's screen texts are.
-Only a build of sigchat needs it, and in sigchat's own folder
-`.cargo/config.toml` sets it. The start above worked without it too. The
+You need it whenever you run `cargo xtask` yourself; the scripts under
+`tests/renode` and `tests/precursor` set it. The start works without it,
+but the next build of sigchat then fails with "Missing translation". The
 empty `WAYLAND_DISPLAY` makes the window an X11 window, which the scripts
 in `tests/hosted` need.
 
