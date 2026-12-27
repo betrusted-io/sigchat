@@ -1236,6 +1236,13 @@ async fn handle_send(
 
         match outcome {
             Ok(Ok(())) => {
+                log::info!(
+                    "worker/send: SendComplete ts={} cause=server-accept (attempt {})",
+                    timestamp,
+                    attempt
+                );
+                let _ = event_tx.send(Event::SendComplete { timestamp }).await;
+
                 let _perf_pre_commit = std::time::Instant::now();
                 let _perf_buffered_at_commit = batch_guard.as_ref().map(|g| g.buffered_len()).unwrap_or(0);
                 if let Some(g) = batch_guard {
@@ -1265,17 +1272,11 @@ async fn handle_send(
                     _perf_commit_ms
                 );
                 log::info!(
-                    "worker/send: SendComplete ts={} cause=server-accept (attempt {})",
-                    timestamp,
-                    attempt
-                );
-                log::info!(
                     "perf/cold-send: END ts={} attempt={} handle_send_total_ms={}",
                     timestamp,
                     attempt,
                     _perf_handle_send_start.elapsed().as_millis()
                 );
-                let _ = event_tx.send(Event::SendComplete { timestamp }).await;
                 return;
             }
             Ok(Err(e)) => {

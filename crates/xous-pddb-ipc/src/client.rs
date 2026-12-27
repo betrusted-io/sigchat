@@ -7,8 +7,8 @@ use xous_ipc::Buffer;
 use crate::api::SYSTEM_BASIS;
 use crate::api::{
     ApiToken, DICT_NAME_LEN, Error, ErrorKind, KEY_NAME_LEN, MAX_PDDBKLISTLEN, Opcode, PDDB_BUF_DATA_LEN,
-    PddbBuf, PddbDictRequest, PddbKeyList, PddbKeyRequest, PddbRequestCode, PddbRetcode, SERVER_NAME_PDDB,
-    SERVER_NAME_PDDB_POLLER,
+    PddbBuf, PddbDictRequest, PddbKeyAttrIpc, PddbKeyList, PddbKeyRequest, PddbRequestCode, PddbRetcode,
+    SERVER_NAME_PDDB, SERVER_NAME_PDDB_POLLER, VPAGE_SIZE,
 };
 
 #[derive(Debug)]
@@ -233,6 +233,32 @@ pub struct KeyHandle<'a> {
     buf: Buffer<'a>,
 }
 
+impl KeyHandle<'_> {
+    pub fn len_and_reserved(&self) -> Result<(u64, u64), Error> {
+        let request = PddbKeyAttrIpc {
+            len: 0,
+            reserved: 0,
+            age: 0,
+            dict: String::new(),
+            basis: String::new(),
+            flags: 0,
+            index: 0,
+            token: self.token,
+            code: PddbRequestCode::Uninit,
+        };
+        let mut buf = Buffer::into_buf(request).map_err(|e| ipc_err(format!("Buffer::into_buf: {:?}", e)))?;
+        buf.lend_mut(self.conn, Opcode::KeyAttributes.to_u32().unwrap())
+            .map_err(|e| ipc_err(format!("lend_mut KeyAttributes: {:?}", e)))?;
+        let response = buf
+            .to_original::<PddbKeyAttrIpc, _>()
+            .map_err(|e| ipc_err(format!("to_original KeyAttributes: {:?}", e)))?;
+        match response.code {
+            PddbRequestCode::NoErr => Ok((response.len, response.reserved)),
+            other => Err(Error::new(ErrorKind::Internal, format!("KeyAttributes: {:?}", other))),
+        }
+    }
+}
+
 impl<'a> Read for KeyHandle<'a> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
@@ -279,7 +305,7 @@ impl<'a> Write for KeyHandle<'a> {
         let writelen = {
             let pbuf = PddbBuf::from_slice_mut(self.buf.as_mut());
             pbuf.token = self.token;
-            let n = if buf.len() <= PDDB_BUF_DATA_LEN { buf.len() } else { PDDB_BUF_DATA_LEN };
+            let n = buf.len().min(VPAGE_SIZE);
             pbuf.data[..n].copy_from_slice(&buf[..n]);
             pbuf.len = n as u16;
             pbuf.retcode = PddbRetcode::Uninit;
@@ -325,6 +351,8 @@ impl<'a> Drop for KeyHandle<'a> {
         );
     }
 }
+
+fn ipc_err(msg: impl Into<String>) -> Error { Error::new(ErrorKind::Ipc, msg) }
 
 fn random_token_4() -> [u32; 4] { xous::create_server_id().expect("create_server_id").to_array() }
 

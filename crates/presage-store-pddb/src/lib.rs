@@ -20,6 +20,8 @@ mod redact;
 mod skip_unchanged;
 mod state;
 mod store;
+#[cfg(any(feature = "pddb-backend", test))]
+mod write_record;
 
 pub use backend_mock::MockBackend;
 pub use backend_none::NoBackend;
