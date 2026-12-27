@@ -85,11 +85,9 @@ pub fn rebuild_summaries(
 }
 
 pub fn apply_username_hints(summaries: &mut [DialogueSummary], peer_usernames: &HashMap<Uuid, String>) {
-    for s in summaries.iter_mut() {
-        if s.display_name.starts_with("uuid:") {
-            if let Some(name) = peer_usernames.get(&s.uuid) {
-                s.display_name = name.clone();
-            }
+    for s in summaries.iter_mut().filter(|s| s.display_name.starts_with("uuid:")) {
+        if let Some(name) = peer_usernames.get(&s.uuid) {
+            s.display_name = name.clone();
         }
     }
 }
