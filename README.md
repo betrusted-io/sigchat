@@ -13,7 +13,7 @@ Foundation neither makes nor supports the app.
 
 ![sigchat: a message request is accepted, a reply is sent and delivered, three messages arrive](docs/demo.gif)
 
-The recording shows version 1.0.0 in hosted mode. Waiting times are cut.
+The recording shows sigchat in hosted mode. Waiting times are cut.
 
 ## What it does today
 
@@ -178,10 +178,11 @@ Known weaknesses:
   remove the device under Linked devices in Signal on your phone. That
   stops the device from connecting. It does not change the account's
   identity key, which the device held as well.
-- sigchat keeps the account in the storage's system basis only. Version
-  1.0.0 wrote it into whichever PDDB basis was unlocked last, so a device
-  that used it with a second basis open may hold Signal data there. This
-  version says so and does not use that data; see
+- sigchat keeps the account in the storage's system basis only. Builds
+  of `main` from before 26 December 2026 wrote it into whichever PDDB
+  basis was unlocked last, so a device that used one with a second basis
+  open may hold Signal data there. This version says so and does not use
+  that data; see
   [FAQ.md](FAQ.md#what-does-signal-data-lies-in-the-pddb-basis-mean).
 - The time server's answer in the clock check is not authenticated, so
   whoever controls the network can choose the time it offers;
