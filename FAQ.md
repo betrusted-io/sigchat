@@ -267,6 +267,21 @@ medians of eleven messages). A message marked "not sent" may still have
 arrived if the connection broke at the wrong moment, so ask before you
 send it again.
 
+### What does "Not sent, may not be for this chat" mean?
+
+Xous has one input line for all apps, and what you typed stays in it when
+you open another conversation. sigchat sends a line only if you typed all
+of it in the conversation in which you press Enter. Otherwise it sends
+nothing and shows the text under this notice; type it again if you want
+to send it. The notice is gone when you next open the conversation.
+
+On the list, Enter opens the selected conversation, and a line that was
+already typed appears there under the same notice. On the first screen
+and during a username lookup, Enter drops the line without a notice.
+
+sigchat can also refuse a line that was right, for example once after you
+began it in sigchat and erased it in another app.
+
 ## Connection and clock
 
 ### sigchat does not connect. What can I check?

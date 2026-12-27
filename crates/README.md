@@ -24,6 +24,7 @@ you would not guess from the code of each crate.
 | `main.rs` | The main loop, the screens, sending and receiving as the user sees them, the wipe |
 | `lib.rs`, `api.rs` | Wrappers around the chat library and the dialogs; message numbers |
 | `store.rs`, `dialogue.rs` | The messages in memory and the conversation list made from them |
+| `draft.rs` | The typed keys, and whether a line belongs to the open conversation |
 | `msgreq.rs` | Message requests: which senders are accepted |
 | `clock.rs` | The check of the clock at start |
 | `log_filter.rs` | What reaches the serial log |
