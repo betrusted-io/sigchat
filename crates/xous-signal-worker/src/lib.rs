@@ -801,7 +801,7 @@ async fn manager_task(
             use presage::libsignal_service::protocol::{Aci, ServiceId};
             use presage::libsignal_service::zkgroup::profiles::ProfileKey;
             use presage::store::ContentsStore;
-            let drained: Vec<_> = std::mem::take(&mut pending_profile_fetches);
+            let drained = std::mem::take(&mut pending_profile_fetches);
             for (aci_uuid, key_bytes) in drained {
                 if !kept.fetched_or_failed.insert(aci_uuid) {
                     continue;
@@ -1271,13 +1271,13 @@ async fn handle_send(
             attempt,
             batch_guard.as_ref().map(|g| g.buffered_len()).unwrap_or(0)
         );
-        let send_fut =
-            std::panic::AssertUnwindSafe(manager.send_message(recipient, content_body.clone(), timestamp));
+        let sending = manager.send_message(recipient, content_body.clone(), timestamp);
+        let sending = std::panic::AssertUnwindSafe(sending).catch_unwind();
         let limit = async {
             futures_timer::Delay::new(SEND_LIMIT).await;
             None
         };
-        let outcome = futures_lite::future::or(async { Some(send_fut.catch_unwind().await) }, limit).await;
+        let outcome = futures_lite::future::or(async { Some(sending.await) }, limit).await;
         let Some(outcome) = outcome else {
             log::warn!("worker/send: ts={} no answer within {:?}", timestamp, SEND_LIMIT);
             let deadline = std::time::Instant::now() + pending_grace;

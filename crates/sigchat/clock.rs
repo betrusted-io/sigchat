@@ -254,7 +254,7 @@ mod device {
         let server = server(&addresses, query_no)
             .ok_or_else(|| Error::new(ErrorKind::NotFound, "the time server's name has no address"))?;
         let mut rand = [0u8; 10];
-        getrandom::fill(&mut rand).map_err(|_| Error::other("no entropy"))?;
+        getrandom::fill(&mut rand).map_err(|e| Error::other(format!("no entropy: {e}")))?;
         let nonce: Nonce = rand[..8].try_into().unwrap();
         // xous-core's net service does not pick a port when asked for port 0.
         let port = 49152 + u16::from_le_bytes([rand[8], rand[9]]) % 16384;
