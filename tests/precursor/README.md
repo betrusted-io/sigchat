@@ -212,8 +212,8 @@ repair.
   otherwise.
 - Keep the checks of hash and size in both flash scripts. The images of
   the Renode tests lie at the same path as the device image, and one of
-  them has a smaller storage area. An image must stay just under 20 MiB
-  (`KERNEL_MAX` in both scripts): one over that limit would run into the
+  them has a smaller storage area. An image must stay at least 4 KiB
+  under 20 MiB (`KERNEL_MAX` in both scripts): one over that limit would run into the
   page before the storage, which Xous uses for backups, and a larger one
   into the storage.
 - Do not turn the device off while it deletes data. That can take minutes

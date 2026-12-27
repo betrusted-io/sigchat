@@ -44,7 +44,7 @@ In hosted mode the same processes run as programs on Linux.
 
 ## Crates
 
-The five crates are `sigchat`, `xous-signal-worker`, `xous-net-bridge`,
+The crates are `sigchat`, `xous-signal-worker`, `xous-net-bridge`,
 `presage-store-pddb` and `xous-pddb-ipc`;
 [crates/README.md](../crates/README.md) has a table of what each is for.
 They all run in the sigchat process. The split is for reading and

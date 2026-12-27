@@ -128,7 +128,7 @@ closed unmerged by its author. The capabilities change is a port of two
 commits that upstream already has. Upstream has since rewritten the
 prekey upload (pull request
 [462](https://github.com/whisperfish/libsignal-service-rs/pull/462),
-merged 2026-11-22), which should make that commit unnecessary at the
+merged), which should make that commit unnecessary at the
 next base. The `backup5` marker and the network interface are not
 upstream and have not been offered.
 
