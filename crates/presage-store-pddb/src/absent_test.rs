@@ -52,6 +52,7 @@ impl Kind {
 struct Storage {
     records: MockBackend,
     unreadable: AtomicBool,
+    refuse_next_put: AtomicBool,
     changes: AtomicUsize,
 }
 
@@ -71,6 +72,9 @@ impl KvBackend for Storage {
     }
 
     fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> {
+        if self.refuse_next_put.swap(false, Ordering::Relaxed) {
+            return Err(Error::backend("refused"));
+        }
         self.change().put(dict, key, value)
     }
 
@@ -357,6 +361,26 @@ fn a_storage_error_stays_an_error_and_nothing_is_written() {
         assert!(keys.delete_all_sessions(&peer_id()).await.is_err());
     });
     assert_eq!(storage.changes.load(Ordering::Relaxed), before, "something was written");
+}
+
+#[test]
+fn a_refused_session_does_not_hold_back_another() {
+    let storage = Arc::new(Storage::default());
+    let store = PddbStore::new(storage.clone());
+    block_on(async {
+        let other = ProtocolAddress::new("other".into(), DeviceId::new(1).unwrap());
+        for address in [peer(), other] {
+            let mut keys = store.aci_protocol_store();
+            keys.store_session(&address, &SessionRecord::new_fresh()).await.unwrap();
+        }
+    });
+    let stored = || storage.list_keys(&dict_session(Aci)).unwrap().len();
+
+    storage.refuse_next_put.store(true, Ordering::Relaxed);
+    assert!(store.flush_sessions().is_err());
+    assert_eq!((stored(), store.session_dirty_len()), (1, 1), "only the refused one is left");
+    assert_eq!(store.flush_sessions().unwrap(), 1, "only the refused one is written again");
+    assert_eq!((stored(), store.session_dirty_len()), (2, 0));
 }
 
 #[test]

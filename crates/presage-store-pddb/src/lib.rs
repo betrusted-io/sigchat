@@ -125,9 +125,7 @@ impl PddbStore {
     pub fn session_dirty_len(&self) -> usize { self.session_dirty.lock().map(|d| d.len()).unwrap_or(0) }
 
     pub fn flush_sessions(&self) -> Result<usize, Error> {
-        use protocol::session_store::{
-            SessionBundle, backend_get_session_bundle, backend_put_session_bundle,
-        };
+        use protocol::session_store::{backend_get_session_bundle, backend_put_session_bundle};
 
         let mut dirty =
             self.session_dirty.lock().map_err(|_| Error::backend("session dirty mutex poisoned"))?;
@@ -145,20 +143,29 @@ impl PddbStore {
             groups.entry((key.0, key.1.clone())).or_default().push((key.2, bytes));
         }
 
-        let mut written = 0_usize;
-        for ((identity, name), entries) in groups {
+        let write = |identity, name: &str, entries: Vec<(u32, Vec<u8>)>| -> Result<usize, Error> {
             let dict = protocol::dict_session(identity);
+            let written = entries.len();
+            let mut bundle = backend_get_session_bundle(&*self.backend, &dict, name)?.unwrap_or_default();
+            bundle.extend(entries);
+            backend_put_session_bundle(&*self.backend, &dict, name, &bundle)?;
+            Ok(written)
+        };
 
-            let mut bundle: SessionBundle =
-                backend_get_session_bundle(&*self.backend, &dict, &name)?.unwrap_or_default();
-            for (device_id, ser) in entries {
-                bundle.insert(device_id, ser);
-                written += 1;
+        let mut written = 0_usize;
+        let mut failed = HashSet::new();
+        let mut first_err = None;
+        for ((identity, name), entries) in groups {
+            match write(identity, &name, entries) {
+                Ok(n) => written += n,
+                Err(e) => {
+                    failed.insert((identity, name));
+                    first_err.get_or_insert(e);
+                }
             }
-            backend_put_session_bundle(&*self.backend, &dict, &name, &bundle)?;
         }
-        dirty.clear();
-        Ok(written)
+        dirty.retain(|key| failed.contains(&(key.0, key.1.clone())));
+        first_err.map_or(Ok(written), Err)
     }
 }
 
@@ -725,6 +732,38 @@ mod tests {
             assert_eq!(all.len(), 1);
             store.clear_contacts().await.unwrap();
             assert!(store.contact_by_id(&aci).await.unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn a_message_does_not_replace_a_named_contact_from_the_phone() {
+        let mut store = PddbStore::with_mock_backend();
+        let uuid = Uuid::from_str("00000000-0000-4000-8000-000000000050").unwrap();
+        let aci = ServiceId::Aci(uuid.into());
+        let contact = |name: &str, profile_key: Vec<u8>| presage::model::contacts::Contact {
+            uuid,
+            phone_number: None,
+            name: name.to_string(),
+            verified: Default::default(),
+            profile_key,
+            expire_timer: 0,
+            expire_timer_version: 2,
+            inbox_position: 0,
+            avatar: None,
+        };
+        block_on(async {
+            for (stored, saved, kept) in [
+                (contact("Phone", vec![]), contact("Profile", vec![1; 32]), "Phone"),
+                (contact("", vec![]), contact("Profile", vec![1; 32]), "Profile"),
+                (contact("Old", vec![1; 32]), contact("New", vec![2; 32]), "New"),
+                (contact("Profile", vec![1; 32]), contact("Phone", vec![]), "Phone"),
+                (contact("Old", vec![]), contact("New", vec![]), "New"),
+            ] {
+                store.clear_contacts().await.unwrap();
+                store.save_contact(&stored).await.unwrap();
+                store.save_contact(&saved).await.unwrap();
+                assert_eq!(store.contact_by_id(&aci).await.unwrap().unwrap().name, kept);
+            }
         });
     }
 

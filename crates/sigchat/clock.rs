@@ -91,9 +91,9 @@ fn utc_text(ms: u64) -> String {
     format!("{}-{:02}-{:02} {:02}:{:02} UTC", year, month, day, minutes / 60, minutes % 60)
 }
 
-fn question(old_ms: u64, new_ms: u64) -> String {
+pub fn question(old_ms: u64, new_ms: u64) -> String {
     format!(
-        "Change the clock?\n\n\
+        "sigchat: Change the clock?\n\n\
          This device: {}\nNetwork: {}\n\n\
          The network time comes from a time server that is not authenticated: \
          whoever controls the network can choose it. Compare it with a watch, \
@@ -104,9 +104,9 @@ fn question(old_ms: u64, new_ms: u64) -> String {
     )
 }
 
-fn notice(new_ms: u64) -> String {
+pub fn notice(new_ms: u64) -> String {
     format!(
-        "The clock was not set and has been set from the network.\n\n\
+        "sigchat: The clock was not set and has been set from the network.\n\n\
          Now: {}\n\n\
          The time server is not authenticated. If this time is wrong, \
          correct it with Set time in Preferences.",
@@ -427,8 +427,9 @@ mod tests {
     }
 
     #[test]
-    fn the_question_names_both_times_and_the_source() {
+    fn the_question_names_sigchat_both_times_and_the_source() {
         let text = question(0, BUILD);
+        assert!(text.starts_with("sigchat: "), "{}", text);
         assert!(text.contains("This device: 1970-01-01 00:00 UTC\n"), "{}", text);
         assert!(text.contains("Network: 2027-01-15 08:00 UTC\n"), "{}", text);
         assert!(text.contains("time server that is not authenticated"), "{}", text);
@@ -437,7 +438,9 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_names_the_new_time() {
-        assert!(notice(BUILD).contains("Now: 2027-01-15 08:00 UTC"));
+    fn the_notice_names_sigchat_and_the_new_time() {
+        let text = notice(BUILD);
+        assert!(text.starts_with("sigchat: "), "{}", text);
+        assert!(text.contains("Now: 2027-01-15 08:00 UTC"), "{}", text);
     }
 }

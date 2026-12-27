@@ -2,6 +2,7 @@ mod api;
 #[cfg(any(target_os = "xous", test))]
 mod clock;
 mod dialogue;
+mod draft;
 #[cfg(any(target_os = "xous", test))]
 mod log_filter;
 mod msgreq;
@@ -108,7 +109,8 @@ fn build_store() -> (PddbStore, bool, Arc<dyn KvBackend>) {
     (PddbStore::new(backend.clone()), false, backend)
 }
 
-const INBOX_CAPACITY: usize = 5;
+const THREAD_CAPACITY: usize = 5;
+const INBOX_CAPACITY: usize = 50;
 
 struct AppStub {
     screen: Screen,
@@ -142,6 +144,7 @@ struct AppStub {
     unmarked_rows: Vec<u64>,
     pddb: pddb::Pddb,
     bases_looked: Vec<Vec<String>>,
+    draft: draft::Draft,
 }
 
 impl AppStub {
@@ -150,7 +153,7 @@ impl AppStub {
         AppStub {
             screen: Screen::Menu,
             linked: false,
-            store: MessageStore::new(INBOX_CAPACITY),
+            store: MessageStore::new(THREAD_CAPACITY, INBOX_CAPACITY),
             llio: llio::Llio::new(&xns),
             last_status: String::new(),
             linking_in_progress: false,
@@ -179,6 +182,7 @@ impl AppStub {
             unmarked_rows: Vec::new(),
             pddb: pddb::Pddb::new(),
             bases_looked: Vec::new(),
+            draft: draft::Draft::default(),
         }
     }
 
@@ -1494,7 +1498,7 @@ fn should_mark_read_on_deliver(screen: &Screen, uuid: Uuid, is_pending: bool) ->
 
 fn deliver_message(app: &mut AppStub, sigchat: &SigChat, m: InboundMessage) {
     let InboundMessage {
-        aci: _,
+        aci,
         thread: uuid,
         group,
         author_label,
@@ -1535,7 +1539,7 @@ fn deliver_message(app: &mut AppStub, sigchat: &SigChat, m: InboundMessage) {
             GateOutcome::GatePending => {
                 let dropped = app.reqs.buffer_pending(
                     uuid,
-                    PendingMsg { author_label, body, timestamp, group },
+                    PendingMsg { sender: aci, author_label, body, timestamp, group },
                     sender_phone,
                 );
                 log::info!(
@@ -1595,14 +1599,18 @@ fn handle_compose(
     app: &mut AppStub,
     sigchat: &SigChat,
     cmd_tx: &Sender<Cmd>,
-    body: String,
+    line: String,
     entered_at: Option<u64>,
 ) {
-    let body = sanitize_compose_line(&body);
+    let keys = app.draft.take_entered();
+    let body = sanitize_compose_line(&line);
     let uuid = match app.screen {
         Screen::Thread { uuid } => uuid,
         Screen::Home => {
             open_selected(app, sigchat);
+            if matches!(app.screen, Screen::Thread { .. }) && !body.is_empty() {
+                show_not_sent(sigchat, &body);
+            }
             return;
         }
         Screen::Boot => {
@@ -1615,6 +1623,11 @@ fn handle_compose(
         }
     };
     if body.trim().is_empty() {
+        return;
+    }
+    if !draft::typed_in(&keys, &line, uuid) {
+        open_thread(app, sigchat, uuid);
+        show_not_sent(sigchat, &body);
         return;
     }
     if app.reqs.is_pending(uuid) {
@@ -1665,6 +1678,12 @@ fn handle_compose(
         log_mark(timestamp, Some(uuid), "not-sent", "SendError");
         repost_row(app, sigchat, timestamp);
     }
+}
+
+fn show_not_sent(sigchat: &SigChat, body: &str) {
+    log::info!("composed line may not be for this thread; not sent ({} bytes)", body.len());
+    sigchat.post_add(SYSTEM_AUTHOR, unix_now_ms(), &format!("Not sent, may not be for this chat:\n{body}"));
+    sigchat.redraw();
 }
 
 fn unix_now_ms() -> u64 {
@@ -1921,14 +1940,15 @@ fn wrapped_main() -> ! {
                 }
                 app.render(&sigchat);
             }
-            Some(SigchatOp::Rawkeys) => {
-                xous::msg_scalar_unpack!(msg, k1, k2, k3, k4, {
-                    if [k1, k2, k3, k4].contains(&ENTER) {
-                        entered_at = Some(clock_ms());
-                    }
-                });
-                log::info!("got sigchat rawkeys");
-            }
+            Some(SigchatOp::Rawkeys) => xous::msg_scalar_unpack!(msg, k1, k2, k3, k4, {
+                if [k1, k2, k3, k4].contains(&ENTER) {
+                    entered_at = Some(clock_ms());
+                }
+                let thread = if let Screen::Thread { uuid } = app.screen { Some(uuid) } else { None };
+                for key in [k1, k2, k3, k4] {
+                    app.draft.key(char::from_u32(key as u32).unwrap_or('\u{0}'), thread);
+                }
+            }),
             Some(SigchatOp::HoldExpired) => {
                 flush_holds(&mut app, &sigchat, FlushCause::Deadline);
             }
@@ -1949,7 +1969,7 @@ const RECEIVE_STATUS: &str = "Receive: ";
 fn peer_and_thread(peer: &str, group_key: Option<&[u8]>) -> Option<(Uuid, Uuid)> {
     let aci = Uuid::parse_str(peer).unwrap_or_default();
     match group_key {
-        Some(key) => Some((aci, Uuid::new_v5(&Uuid::NAMESPACE_OID, key))),
+        Some(key) => Some((aci, msgreq::group_thread(key))),
         None if aci.is_nil() => None,
         None => Some((aci, aci)),
     }
@@ -2381,7 +2401,7 @@ mod tests {
         m
     }
 
-    fn test_store() -> MessageStore { MessageStore::new(16) }
+    fn test_store() -> MessageStore { MessageStore::new(16, 16) }
 
     const AUG13: u64 = 20_678 * 86_400_000 + 14 * 3_600_000 + 32 * 60_000;
 
@@ -2516,8 +2536,13 @@ mod tests {
     #[test]
     fn a_contact_cannot_take_the_author_key_of_own_rows_or_notices() {
         let (own, ..) = row_for(&outgoing_at(SendStatus::Sent, "mine", AUG13), &test_store(), Some(0));
-        let request =
-            PendingMsg { author_label: own.clone(), body: "x".into(), timestamp: AUG13, group: false };
+        let request = PendingMsg {
+            sender: Uuid::nil(),
+            author_label: own.clone(),
+            body: "x".into(),
+            timestamp: AUG13,
+            group: false,
+        };
         for m in [
             incoming_at(&own, "theirs", AUG13),
             incoming_at(SYSTEM_AUTHOR, "theirs", AUG13),
@@ -3311,6 +3336,8 @@ mod tests {
             ("wipe_left_text", &wipe_left_text(28)),
             ("SYSTEM_LOCKED_TEXT", SYSTEM_LOCKED_TEXT),
             ("LOOK_FAILED_TEXT", LOOK_FAILED_TEXT),
+            ("clock question", &clock::question(0, 0)),
+            ("clock notice", &clock::notice(0)),
             ("Leftovers", &elsewhere_text(&Elsewhere::Leftovers(vec!["x".repeat(64)])).unwrap()),
             ("OnlyThere", &elsewhere_text(&Elsewhere::OnlyThere(vec!["x".repeat(64)])).unwrap()),
         ] {
@@ -3470,6 +3497,7 @@ mod tests {
             msgs: bodies
                 .iter()
                 .map(|(b, ts)| PendingMsg {
+                    sender: Uuid::nil(),
                     author_label: "caa0817c-396f-4f56-bb38-837eb29446a4".into(),
                     body: b.to_string(),
                     timestamp: *ts,
@@ -3479,6 +3507,7 @@ mod tests {
             first_contact_ms: bodies.first().map(|(_, ts)| *ts).unwrap_or(0),
             phone: None,
             total_seen: bodies.len() as u32,
+            senders: Default::default(),
         }
     }
 

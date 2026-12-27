@@ -1,14 +1,14 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use presage_store_pddb::KvBackend;
+use presage_store_pddb::{Error, KvBackend, PddbStore};
 use uuid::Uuid;
 
 use crate::dialogue::{SendStatus, ThreadMessage};
 
 pub const DICT_REQUEST_STATE: &str = "signal.request_state";
 
-pub const PENDING_BUFFER_CAP: usize = crate::INBOX_CAPACITY;
+pub const PENDING_BUFFER_CAP: usize = crate::THREAD_CAPACITY;
 
 const PENDING_REQUESTS_MAX: usize = 20;
 
@@ -59,8 +59,11 @@ pub fn gate_decision(state: Option<RequestState>, self_initiated: bool) -> GateO
     }
 }
 
+pub fn group_thread(master_key: &[u8]) -> Uuid { Uuid::new_v5(&Uuid::NAMESPACE_OID, master_key) }
+
 #[derive(Debug, Clone)]
 pub struct PendingMsg {
+    pub sender: Uuid,
     pub author_label: String,
     pub body: String,
     pub timestamp: u64,
@@ -88,6 +91,7 @@ pub struct PendingRequest {
     pub first_contact_ms: u64,
     pub phone: Option<String>,
     pub total_seen: u32,
+    pub senders: HashSet<Uuid>,
 }
 
 impl PendingRequest {
@@ -226,10 +230,12 @@ impl RequestStore {
             first_contact_ms: msg.timestamp,
             phone: None,
             total_seen: 0,
+            senders: HashSet::new(),
         });
         if entry.phone.is_none() {
             entry.phone = phone;
         }
+        entry.senders.insert(msg.sender);
         entry.total_seen = entry.total_seen.saturating_add(1);
         if entry.msgs.len() >= PENDING_BUFFER_CAP {
             entry.msgs.remove(0);
@@ -247,9 +253,39 @@ impl RequestStore {
 
     pub fn reject(&mut self, uuid: Uuid) {
         self.ensure_loaded();
-        self.persist(uuid, RequestState::Rejected);
+        self.states.remove(&uuid);
         self.arrivals.retain(|u| *u != uuid);
-        self.pending.remove(&uuid);
+        let senders = self.pending.remove(&uuid).map(|p| p.senders).unwrap_or_default();
+        if let Err(e) = self.forget(uuid, senders) {
+            log::warn!(
+                "sigchat/msgreq: records of {} not all deleted ({})",
+                presage_store_pddb::log_id(&uuid.to_string()),
+                e
+            );
+        }
+    }
+
+    fn forget(&self, uuid: Uuid, senders: HashSet<Uuid>) -> Result<(), Error> {
+        self.backend.delete(DICT_REQUEST_STATE, &uuid.simple().to_string())?;
+        if !self.loaded {
+            return Err(Error::Backend("earlier answers unknown, contacts left".into()));
+        }
+        let in_use = |u: &Uuid| self.states.get(u).is_some_and(|s| *s != RequestState::Rejected);
+        let store = PddbStore::new(self.backend.clone());
+        let mut contacts = senders;
+        contacts.insert(uuid);
+        let mut needed: HashSet<Uuid> = self.pending.values().flat_map(|p| &p.senders).copied().collect();
+        for (master_key, members) in store.group_members()? {
+            let thread = group_thread(&master_key);
+            if thread == uuid {
+                store.forget_group(&master_key)?;
+                contacts.extend(members);
+            } else if in_use(&thread) {
+                needed.extend(members);
+            }
+        }
+        contacts.retain(|u| !in_use(u) && !needed.contains(u));
+        store.forget_contacts(&contacts)
     }
 
     pub fn resolve_author_labels(&mut self, uuid: Uuid, name: &str) -> bool {
@@ -280,6 +316,13 @@ impl RequestStore {
 
 #[cfg(test)]
 mod tests {
+    use futures_lite::future::block_on;
+    use presage::libsignal_service::Profile;
+    use presage::libsignal_service::groups_v2::Role;
+    use presage::libsignal_service::prelude::ProfileKey;
+    use presage::model::contacts::Contact;
+    use presage::model::groups::{Group, Member};
+    use presage::store::ContentsStore;
     use presage_store_pddb::MockBackend;
 
     use super::*;
@@ -288,8 +331,16 @@ mod tests {
     fn uuid_b() -> Uuid { Uuid::from_u128(0xf0f0_f0f0_f0f0_f0f0_f0f0_f0f0_f0f0_f0f0) }
 
     fn msg(body: &str, ts: u64) -> PendingMsg {
-        PendingMsg { author_label: "Mallory".into(), body: body.into(), timestamp: ts, group: false }
+        PendingMsg {
+            sender: uuid_a(),
+            author_label: "Mallory".into(),
+            body: body.into(),
+            timestamp: ts,
+            group: false,
+        }
     }
+
+    fn group_msg(sender: Uuid, ts: u64) -> PendingMsg { PendingMsg { sender, group: true, ..msg("hi", ts) } }
 
     fn store_over(backend: &Arc<MockBackend>) -> RequestStore { RequestStore::new(backend.clone()) }
 
@@ -418,11 +469,11 @@ mod tests {
     }
 
     #[test]
-    fn reject_persists_drops_the_buffer_and_the_next_message_starts_fresh() {
+    fn reject_drops_the_buffer_and_the_next_message_starts_fresh() {
         let mut s = fresh();
         s.buffer_pending(uuid_a(), msg("spam", 100), None);
         s.reject(uuid_a());
-        assert_eq!(s.state(uuid_a()), Some(RequestState::Rejected));
+        assert_eq!(s.state(uuid_a()), None);
         assert!(s.pending(uuid_a()).is_none(), "buffer dropped, overview row gone");
         assert_eq!(gate_decision(s.state(uuid_a()), false), GateOutcome::GatePending);
         s.buffer_pending(uuid_a(), msg("hello again", 300), None);
@@ -474,7 +525,7 @@ mod tests {
         assert_eq!(s.buffer_pending(id(101), msg("hi", 4), None), None);
         assert_eq!(s.buffer_pending(id(102), msg("hi", 5), None), Some(id(2)));
         assert_eq!(s.state(id(0)), Some(RequestState::Accepted));
-        assert_eq!(s.state(id(1)), Some(RequestState::Rejected));
+        assert_eq!(s.state(id(1)), None);
         assert_eq!(s.state(id(2)), None);
     }
 
@@ -527,13 +578,174 @@ mod tests {
     }
 
     #[test]
-    fn rejected_round_trips_too() {
+    fn a_rejected_mark_of_an_older_build_is_read_and_goes_with_the_next_delete() {
         let backend = Arc::new(MockBackend::new());
-        let mut a = store_over(&backend);
-        a.buffer_pending(uuid_a(), msg("x", 1), None);
-        a.reject(uuid_a());
-        let mut b = store_over(&backend);
-        assert_eq!(b.state(uuid_a()), Some(RequestState::Rejected));
+        backend.put(DICT_REQUEST_STATE, &uuid_a().simple().to_string(), b"R").unwrap();
+        let mut s = store_over(&backend);
+        assert_eq!(s.state(uuid_a()), Some(RequestState::Rejected));
+        s.buffer_pending(uuid_a(), msg("x", 1), None);
+        s.reject(uuid_a());
+        assert_eq!(contents(&backend), contents(&MockBackend::new()));
+    }
+
+    const GROUP: [u8; 32] = [7; 32];
+
+    fn contents(backend: &MockBackend) -> String { format!("{:?}", backend) }
+
+    fn save_contact(backend: &Arc<MockBackend>, uuid: Uuid, profile_key: Vec<u8>) {
+        let contact = Contact {
+            uuid,
+            phone_number: None,
+            name: "Mallory".into(),
+            verified: Default::default(),
+            profile_key,
+            expire_timer: 0,
+            expire_timer_version: 1,
+            inbox_position: 0,
+            avatar: None,
+        };
+        block_on(PddbStore::new(backend.clone()).save_contact(&contact)).unwrap();
+    }
+
+    fn save_sender(backend: &Arc<MockBackend>, uuid: Uuid) {
+        let key = ProfileKey::create([1; 32]);
+        let mut store = PddbStore::new(backend.clone());
+        save_contact(backend, uuid, key.get_bytes().to_vec());
+        block_on(async {
+            store.upsert_profile_key(&uuid, key).await.unwrap();
+            store.save_profile(uuid, key, Profile::default()).await.unwrap();
+            store.save_profile_avatar(uuid, key, &vec![1]).await.unwrap();
+        });
+    }
+
+    fn save_group(backend: &Arc<MockBackend>, members: &[Uuid]) {
+        let member = |u: &Uuid| Member {
+            aci: (*u).into(),
+            role: Role::Default,
+            profile_key: ProfileKey::create([1; 32]),
+            joined_at_revision: 0,
+        };
+        let group = Group {
+            title: "party".into(),
+            avatar: String::new(),
+            disappearing_messages_timer: None,
+            access_control: None,
+            revision: 1,
+            members: members.iter().map(member).collect(),
+            pending_members: vec![],
+            requesting_members: vec![],
+            invite_link_password: vec![],
+            description: None,
+        };
+        let store = PddbStore::new(backend.clone());
+        block_on(async {
+            store.save_group(GROUP, group).await.unwrap();
+            store.save_group_avatar(GROUP, &vec![1]).await.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_deleted_request_leaves_nothing_in_the_store() {
+        let backend = Arc::new(MockBackend::new());
+        let mut s = store_over(&backend);
+        s.buffer_pending(uuid_a(), msg("spam", 1), None);
+        save_sender(&backend, uuid_a());
+        s.reject(uuid_a());
+        assert_eq!(contents(&backend), contents(&MockBackend::new()));
+    }
+
+    #[test]
+    fn a_deleted_group_request_leaves_nothing_in_the_store() {
+        let backend = Arc::new(MockBackend::new());
+        let mut s = store_over(&backend);
+        s.buffer_pending(group_thread(&GROUP), msg("party?", 1), None);
+        save_sender(&backend, uuid_a());
+        save_sender(&backend, uuid_b());
+        save_group(&backend, &[uuid_a(), uuid_b()]);
+        s.reject(group_thread(&GROUP));
+        assert_eq!(contents(&backend), contents(&MockBackend::new()));
+    }
+
+    #[test]
+    fn a_delete_spares_what_an_accepted_conversation_or_group_needs() {
+        let backend = Arc::new(MockBackend::new());
+        let count = |dict| backend.list_keys(dict).unwrap().len();
+        let mut s = store_over(&backend);
+        save_sender(&backend, uuid_a());
+        save_sender(&backend, uuid_b());
+        save_group(&backend, &[uuid_a(), uuid_b()]);
+
+        s.note_exempt(group_thread(&GROUP), "test");
+        s.buffer_pending(uuid_a(), msg("hi", 1), None);
+        s.reject(uuid_a());
+        assert_eq!((count("signal.contacts"), count("signal.profiles")), (2, 2), "a member of the group");
+
+        backend.delete_dict(DICT_REQUEST_STATE).unwrap();
+        let mut s = store_over(&backend);
+        s.note_exempt(uuid_b(), "test");
+        s.buffer_pending(group_thread(&GROUP), msg("hi", 2), None);
+        s.reject(group_thread(&GROUP));
+        assert_eq!(backend.list_keys("signal.contacts").unwrap(), [uuid_b().to_string()]);
+        assert_eq!(
+            (count("signal.profile_keys"), count("signal.profiles"), count("signal.groups")),
+            (1, 1, 0)
+        );
+    }
+
+    #[test]
+    fn a_delete_spares_what_another_open_request_needs() {
+        let backend = Arc::new(MockBackend::new());
+        let count = |dict| backend.list_keys(dict).unwrap().len();
+        let kept = |dict| (count("signal.contacts"), count("signal.profile_keys"), count(dict));
+        let mut s = store_over(&backend);
+        save_sender(&backend, uuid_a());
+        save_sender(&backend, uuid_b());
+        save_group(&backend, &[uuid_a(), uuid_b()]);
+        s.buffer_pending(uuid_a(), msg("hi", 1), None);
+        s.buffer_pending(group_thread(&GROUP), group_msg(uuid_b(), 2), None);
+        s.reject(group_thread(&GROUP));
+        assert_eq!(kept("signal.groups"), (1, 1, 0));
+        assert_eq!(backend.list_keys("signal.contacts").unwrap(), [uuid_a().to_string()]);
+
+        s.buffer_pending(group_thread(&GROUP), group_msg(uuid_a(), 3), None);
+        s.reject(uuid_a());
+        assert_eq!(kept("signal.profiles"), (1, 1, 1), "wrote in the open group request");
+
+        s.reject(group_thread(&GROUP));
+        save_sender(&backend, uuid_a());
+        save_group(&backend, &[uuid_a(), uuid_b()]);
+        s.buffer_pending(group_thread(&GROUP), group_msg(uuid_b(), 4), None);
+        s.buffer_pending(uuid_a(), msg("hi", 5), None);
+        s.reject(uuid_a());
+        assert_eq!(kept("signal.profiles"), (1, 1, 1), "a member of the open group request");
+        s.reject(group_thread(&GROUP));
+        assert_eq!(contents(&backend), contents(&MockBackend::new()));
+    }
+
+    #[test]
+    fn a_deleted_group_request_without_a_group_record_takes_its_senders() {
+        let backend = Arc::new(MockBackend::new());
+        let mut s = store_over(&backend);
+        save_sender(&backend, uuid_a());
+        save_sender(&backend, uuid_b());
+        s.buffer_pending(group_thread(&GROUP), group_msg(uuid_b(), 0), None);
+        for ts in 1..=PENDING_BUFFER_CAP as u64 {
+            s.buffer_pending(group_thread(&GROUP), group_msg(uuid_a(), ts), None);
+        }
+        s.reject(group_thread(&GROUP));
+        assert_eq!(contents(&backend), contents(&MockBackend::new()));
+    }
+
+    #[test]
+    fn a_contact_from_the_phones_list_outlives_a_deleted_request() {
+        let backend = Arc::new(MockBackend::new());
+        let mut s = store_over(&backend);
+        save_contact(&backend, uuid_a(), vec![]);
+        let phone_only = contents(&backend);
+        save_sender(&backend, uuid_a());
+        s.buffer_pending(uuid_a(), msg("hi", 1), None);
+        s.reject(uuid_a());
+        assert_eq!(contents(&backend), phone_only);
     }
 
     #[test]

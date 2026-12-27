@@ -25,10 +25,11 @@ fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -n "${PI_HOST:-}" ] || { echo "PI_HOST is not set" >&2; exit 2; }
 PI_UART_LOG="${PI_UART_LOG:-~/uart-logs/precursor-uart.log}"
+PI_CI_DIR="${PI_CI_DIR:-~/ci}"
 
 remote=$(cat <<'REMOTE'
 set -uo pipefail
-mode=$1 start=$2 log=$3
+mode=$1 start=$2 log=$3 ci=$4
 refuse() { echo "refused, nothing typed: $1" >&2; exit 3; }
 [ -r "$log" ] || refuse "cannot read the UART log"
 state() {
@@ -49,6 +50,7 @@ if [ "$mode" = state ]; then state; exit; fi
 
 sessions=$(screen -ls)
 grep -qE '[.](sigchat|xas)_flash_' <<< "$sessions" && refuse "a flash or hold session exists"
+ls "$ci"/stop* >/dev/null 2>&1 && refuse "there was a stop; a person looks and removes $ci/stop*"
 uart=$(awk '$1 ~ /^[0-9]+[.]uart$/ { print $1 }' <<< "$sessions")
 [ "$(grep -c . <<< "$uart")" -eq 1 ] || refuse "need exactly one screen session named uart"
 exec 9< "$log"
@@ -74,7 +76,7 @@ screen -S "$uart" -X register P x || exit 4
 for _ in {1..10}; do [ "$(state)" = prompt ] || break; sleep 1; done
 REMOTE
 )
-printf '%s' "$pin" | ssh -o ConnectTimeout=10 -o ServerAliveInterval=5 "$PI_HOST" "bash -c $(printf '%q' "$remote") _ $mode $start $PI_UART_LOG" \
+printf '%s' "$pin" | ssh -o ConnectTimeout=10 -o ServerAliveInterval=5 "$PI_HOST" "bash -c $(printf '%q' "$remote") _ $mode $start $PI_UART_LOG $PI_CI_DIR" \
     2> >(grep -v 'post-quantum\|store now\|openssh.com/pq' | "$here/mask.sh" >&2)
 rc=${PIPESTATUS[1]}
 [ "$mode" = state ] || printf '%s inject <PIN>\\r rc=%d\n' "$(date -Is)" "$rc"

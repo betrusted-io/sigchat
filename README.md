@@ -24,7 +24,7 @@ The recording shows version 1.0.0 in hosted mode. Waiting times are cut.
 | Groups | read only; marks appear only on what you wrote to the group on your phone |
 | First message from someone new | arrives as a request that you accept or delete; sigchat cannot block anyone |
 | Starting a conversation | by username (not tried on the device) or account identifier, not by phone number |
-| Messages kept | the five most recent over all conversations, and none after a restart |
+| Messages kept | up to five for each conversation and 50 in all, and none after a restart |
 | Contacts | not taken from your phone; names come from Signal profiles |
 | Pictures, voice notes, stickers, reactions, calls | not shown; a picture with a caption appears as its caption only |
 | Edited, deleted and disappearing messages | the text stays as it first came |
@@ -101,13 +101,17 @@ On a Precursor, in the tests of this version, read from the device's
 serial log:
 
 - Text messages to and from one person. In a conversation of twenty
-  messages, ten each way, every one arrived once and in order, 5 to
-  10 seconds after it was sent.
+  messages, ten each way, every one arrived once and in order.
 - The link to the account survived every update of the image.
 - At start sigchat compared the device's clock with a time server and
   found it right.
 - The serial log held nothing of the messages' text, and no account
   identifier or phone number in full.
+
+A typed message leaves about 2 seconds after Enter and shows as sent
+after about 6. A message that comes in is on its way to the screen within
+a second. These times were measured on one Precursor, by its own clock,
+with a measuring build of December 2026 and not with this version.
 
 Seen on a Precursor with earlier builds, and not tried again with this
 version: linking to an account, starting a conversation by account
@@ -126,10 +130,11 @@ task again after a fault.
 
 The [table](#what-it-does-today) names more limits, such as groups.
 
-- History. sigchat shows the five most recent messages, counted across
-  all conversations, and keeps none of them: after a restart the list is
-  empty. A sixth message pushes out the oldest, read or not, and one of
-  your own can go before its delivered mark has come.
+- History. sigchat shows up to five messages for each conversation and
+  50 in all, and keeps none of them: after a restart the list is empty.
+  At a limit a new message pushes out the oldest read one, or the oldest
+  unread one if none is read. Your own count as read, so one of them can
+  go before its delivered mark has come.
 - Long messages. By the source, the part of a message that does not fit
   on one screen is not drawn, and nothing marks the cut. That has not
   been tried.
@@ -214,17 +219,16 @@ come from Signal's own
 the Whisperfish project's
 [presage](https://github.com/whisperfish/presage) and
 [libsignal-service-rs](https://github.com/whisperfish/libsignal-service-rs).
-What sigchat adds is in five crates of its own, about 13,600 lines of
-Rust, tests included: storage in the PDDB, a network layer that works
-without tokio, the usual Rust async runtime, and the user interface.
-With everything it depends on, the program is built from about 350
-crates.
+What sigchat adds is in a few crates of its own: storage in the PDDB, a
+network layer that works without tokio, the usual Rust async runtime,
+and the user interface. With everything it depends on, the program is
+built from a few hundred crates.
 
 sigchat needs changed versions of four projects: xous-core, presage,
 libsignal-service-rs and curve25519-dalek. For each it uses a fork,
 kept under [github.com/tunnell](https://github.com/tunnell): the
-original at a fixed commit plus a few commits, about 30 in the case of
-xous-core. libsignal itself is not changed.
+original at a fixed commit plus a few commits, more for xous-core than
+for the others. libsignal itself is not changed.
 [docs/FORKS.md](docs/FORKS.md) says what each fork changes and why, and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) how the parts work
 together, what is stored and what is trusted.

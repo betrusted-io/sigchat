@@ -977,7 +977,6 @@ async fn process_received(
             let timestamp = content.metadata.timestamp;
             mark_at("recv-opened", timestamp, opened_at);
 
-            use presage::libsignal_service::prelude::phonenumber::Mode;
             use presage::libsignal_service::protocol::ServiceId;
             use presage::store::ContentsStore;
             let lookup_sid = if outgoing {
@@ -988,8 +987,7 @@ async fn process_received(
             let (sender_phone, sender_name) = match lookup_sid {
                 Some(sid) => match store.contact_by_id(&sid).await {
                     Ok(Some(c)) => {
-                        let phone =
-                            c.phone_number.as_ref().map(|pn| pn.format().mode(Mode::E164).to_string());
+                        let phone = c.phone_number.as_ref().map(cmd::plain_number);
                         let name = if c.name.is_empty() { None } else { Some(c.name) };
                         (phone, name)
                     }
@@ -1238,25 +1236,25 @@ async fn handle_send(
 
         match outcome {
             Ok(Ok(())) => {
-                let _perf_pre_flush = std::time::Instant::now();
-                if let Err(e) = store_for_batch.flush_sessions() {
-                    log::warn!("worker/send: flush_sessions inside batch failed: {}", e);
-                }
-                let _perf_flush_ms = _perf_pre_flush.elapsed().as_millis();
-
                 let _perf_pre_commit = std::time::Instant::now();
                 let _perf_buffered_at_commit = batch_guard.as_ref().map(|g| g.buffered_len()).unwrap_or(0);
                 if let Some(g) = batch_guard {
                     match g.commit() {
-                        Ok(n) => log::info!(
-                            "worker/send: batch committed (sessions inside) ts={} (n={})",
-                            timestamp,
-                            n
-                        ),
+                        Ok(n) => log::info!("worker/send: batch committed ts={} (n={})", timestamp, n),
                         Err(e) => log::warn!("worker/send: batch commit failed ts={}: {}", timestamp, e),
                     }
                 }
                 let _perf_commit_ms = _perf_pre_commit.elapsed().as_millis();
+
+                let _perf_pre_flush = std::time::Instant::now();
+                if let Err(e) = store_for_batch.flush_sessions() {
+                    log::warn!(
+                        "worker/send: flush_sessions failed, next try when the open receive stream is idle ts={}: {}",
+                        timestamp,
+                        e
+                    );
+                }
+                let _perf_flush_ms = _perf_pre_flush.elapsed().as_millis();
                 mark("send-saved", timestamp);
                 log::info!(
                     "perf/send: batch_scope_commit ts={} attempt={} buffered_at_commit={} flush_sessions_ms={} commit_ms={}",
@@ -1334,6 +1332,20 @@ async fn handle_send(
 mod account_test;
 #[cfg(test)]
 mod send_test;
+
+#[cfg(test)]
+#[path = "../../sigchat/dialogue.rs"]
+mod dialogue;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../sigchat/msgreq.rs"]
+mod msgreq;
+#[cfg(test)]
+#[allow(dead_code)]
+const INBOX_CAPACITY: usize = 5;
+#[cfg(test)]
+#[allow(dead_code)]
+const THREAD_CAPACITY: usize = INBOX_CAPACITY;
 
 #[cfg(test)]
 mod tests {
