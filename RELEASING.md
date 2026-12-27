@@ -65,8 +65,9 @@ worker took for one send, the save after it included. The seconds that
 the device test notes for each message include the test's own waiting.
 
 That total is all this line gives. How long after Enter a message leaves
-or shows as sent, and how long a received one takes to the screen, need a
-measuring build with timing marks added, which `main` does not have.
+or shows as sent, and how long a received one takes to the screen, need
+an image built with the feature `timing-marks`;
+[tests/precursor/README.md](tests/precursor/README.md) says how.
 
 ## Tag xous-core
 

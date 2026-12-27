@@ -183,9 +183,9 @@ When you change this:
   whose name begins with `signal.` or `sigchat.` in every basis that is
   open, lists again, and says "wiped" only when none is left. While the
   system basis is locked it deletes nothing and says so.
-- Every request of the store names the system basis, `.System`. Version
-  1.0.0 named none, and the PDDB then writes to the basis that was opened
-  last. So the app looks into the other open bases when it comes to the
+- Every request of the store names the system basis, `.System`. Builds
+  of `main` from before 26 December 2026 named none, and the PDDB then
+  writes to the basis that was opened last. So the app looks into the other open bases when it comes to the
   front and before a link. If a `signal.` dictionary there holds a key, it
   says so. It refuses a link when the system basis has no account and
   such data is open, and when the system basis is locked.
@@ -197,8 +197,9 @@ When you change this:
   name, a contact made from a message does not replace it, and it stays
   when a request is deleted.
 - `sigchat.dialogue` is written by xous-core's chat library, which names
-  no basis, so it can still appear in a second one. Version 1.0.0 used
-  the contact's identifier as its key; those records stay until a wipe.
+  no basis, so it can still appear in a second one. Builds of `main` from
+  before 26 December 2026 used the contact's identifier as its key;
+  those records stay until a wipe.
 - A record of at least one page of 4064 bytes is overwritten in place, a
   page at a time, if the new value is not shorter and fits the space the
   PDDB has reserved for the record. If that is interrupted, a record of

@@ -96,10 +96,11 @@ Look under Linked devices in Signal on your phone:
 
 The Precursor's storage, the PDDB, can hold several separately locked
 parts, called bases. sigchat keeps your account in the system basis, the
-one your PIN opens. Version 1.0.0 wrote into the basis that was unlocked
-last. If you used it with a second basis open, part of the account or all
-of it may lie there. sigchat looks when it comes to the front and when
-you link, tells you once, and neither uses, moves nor deletes that data.
+one your PIN opens. Builds of `main` from before 26 December 2026 wrote
+into the basis that was unlocked last. If you used one with a second
+basis open, part of the account or all of it may lie there. sigchat
+looks when it comes to the front and when you link, tells you once, and
+neither uses, moves nor deletes that data.
 
 - If the message says that the system basis has no account, the account
   is only in the other basis, and sigchat does not link while that basis
@@ -114,7 +115,7 @@ you link, tells you once, and neither uses, moves nor deletes that data.
   unlock the other basis, choose "Wipe and quit", restart the Precursor
   and link again.
 
-sigchat does not report the empty records that version 1.0.0 left for
+sigchat does not report the empty records that such a build left for
 each conversation opened with a second basis open. Their names are the
 contacts' identifiers. A wipe with that basis open deletes them.
 
@@ -264,11 +265,11 @@ By the source:
 | cross, "not sent" | NOT SENT | It failed, or could not be confirmed |
 
 sigchat never shows whether a message was read. A message has left about
-2 seconds after Enter, but the mark for sent comes only after about 6,
-because sigchat first saves the state of the encryption (measured on one
-Precursor with a measuring build of December 2026). A message marked
-"not sent" may still have arrived if the connection broke at the wrong
-moment, so ask before you send it again.
+2 seconds after Enter (measured on one Precursor with a measuring build
+of December 2026), and the mark for sent comes once Signal's server has
+taken it. sigchat saves the state of the encryption after that. A
+message marked "not sent" may still have arrived if the connection broke
+at the wrong moment, so ask before you send it again.
 
 ### What does "Not sent, may not be for this chat" mean?
 
@@ -365,8 +366,8 @@ wiped because the system basis is locked, restart the Precursor, enter
 your PIN when asked, and repeat it.
 
 The wipe covers the storage that is unlocked at that moment. If you
-ever used version 1.0.0 while another PDDB basis was open, unlock that
-basis first, so that one wipe covers both.
+ever used a build from before 26 December 2026 while another PDDB basis
+was open, unlock that basis first, so that one wipe covers both.
 
 The wipe does not tell Signal. Remove the device under Linked devices on
 your phone as well.
