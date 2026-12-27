@@ -109,9 +109,10 @@ serial log:
   identifier or phone number in full.
 
 A typed message leaves about 2 seconds after Enter and shows as sent
-after about 6. A message that comes in is on its way to the screen within
-a second. These times were measured on one Precursor, by its own clock,
-with a measuring build of December 2026 and not with this version.
+once Signal's server has taken it. A message that comes in is on its way
+to the screen within a second. These times were measured on one
+Precursor, by its own clock, with a measuring build of December 2026 and
+not with this version.
 
 Seen on a Precursor with earlier builds, and not tried again with this
 version: linking to an account, starting a conversation by account
