@@ -10,7 +10,7 @@ RECV = ["frame", "opened", "passed", "app", "row"]
 
 
 def line(moment, ts, t):
-    return "INFO:xous_net_bridge::mark: perf/mark: %s ts=%s t=%s (crates/xous-net-bridge/src/mark.rs:12)\n" % (
+    return "INFO:xous_net_bridge::timing: perf/mark: %s ts=%s t=%s (crates/xous-net-bridge/src/timing.rs:12)\n" % (
         moment, ts, t)
 
 

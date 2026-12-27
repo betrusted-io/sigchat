@@ -12,7 +12,7 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::handshake::{HandshakeError, HandshakeRole};
 use tungstenite::protocol::{CloseFrame, Message, WebSocket};
 
-use crate::mark::{clock_ms, mark_at};
+use crate::timing::{clock_ms, mark_at};
 use crate::tls::{RustlsStream, tls_connect_with_config};
 
 const FRAME_CHANNEL_CAPACITY: usize = 16;
