@@ -95,4 +95,5 @@ it.
 The numbers and structures in `src/api.rs` are copies of those in
 xous-core's `services/pddb/src/api.rs` and must stay equal to them.
 Nothing checks this when you build, and the crate's one test looks only
-at the basis named in a request. Compare the two files whenever the xous-core fork moves.
+at the basis named in a request. Compare the two files whenever the
+xous-core fork moves.
