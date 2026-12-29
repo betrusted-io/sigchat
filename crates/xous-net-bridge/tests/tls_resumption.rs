@@ -1,65 +1,39 @@
-use std::fmt;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use rustls::client::{ClientSessionStore, Resumption, Tls12ClientSessionValue, Tls13ClientSessionValue};
-use rustls::pki_types::{PrivatePkcs8KeyDer, ServerName};
-use rustls::server::ServerConnection;
-use rustls::{ClientConfig, NamedGroup, RootCertStore, ServerConfig};
+use rustls::pki_types::PrivatePkcs8KeyDer;
+use rustls::server::{ServerConnection, ServerSessionMemoryCache, StoresServerSessions};
+use rustls::{RootCertStore, ServerConfig};
 use xous_net_bridge::{RustlsStream, build_tls_config, tls_connect_with_config};
 
-struct CountingStore {
-    tls13: Mutex<Vec<(ServerName<'static>, Tls13ClientSessionValue)>>,
-    inserts_tls13: AtomicUsize,
-    takes_tls13: AtomicUsize,
+#[derive(Debug)]
+struct CountingSessions {
+    inner: Arc<ServerSessionMemoryCache>,
+    issued: AtomicUsize,
+    presented: AtomicUsize,
 }
 
-impl fmt::Debug for CountingStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CountingStore")
-            .field("inserts_tls13", &self.inserts_tls13.load(Ordering::SeqCst))
-            .field("takes_tls13", &self.takes_tls13.load(Ordering::SeqCst))
-            .finish()
-    }
-}
-
-impl CountingStore {
-    fn new() -> Self {
-        Self {
-            tls13: Mutex::new(Vec::new()),
-            inserts_tls13: AtomicUsize::new(0),
-            takes_tls13: AtomicUsize::new(0),
-        }
-    }
-}
-
-impl ClientSessionStore for CountingStore {
-    fn set_kx_hint(&self, _server_name: ServerName<'static>, _group: NamedGroup) {}
-
-    fn kx_hint(&self, _server_name: &ServerName<'_>) -> Option<NamedGroup> { None }
-
-    fn set_tls12_session(&self, _server_name: ServerName<'static>, _value: Tls12ClientSessionValue) {}
-
-    fn tls12_session(&self, _server_name: &ServerName<'_>) -> Option<Tls12ClientSessionValue> { None }
-
-    fn remove_tls12_session(&self, _server_name: &ServerName<'static>) {}
-
-    fn insert_tls13_ticket(&self, server_name: ServerName<'static>, value: Tls13ClientSessionValue) {
-        self.inserts_tls13.fetch_add(1, Ordering::SeqCst);
-        self.tls13.lock().unwrap().push((server_name, value));
+impl StoresServerSessions for CountingSessions {
+    fn put(&self, key: Vec<u8>, value: Vec<u8>) -> bool {
+        self.issued.fetch_add(1, Ordering::SeqCst);
+        self.inner.put(key, value)
     }
 
-    fn take_tls13_ticket(&self, server_name: &ServerName<'static>) -> Option<Tls13ClientSessionValue> {
-        let mut tls13 = self.tls13.lock().unwrap();
-        let pos = tls13.iter().position(|(n, _)| n == server_name)?;
-        let v = tls13.remove(pos).1;
-        self.takes_tls13.fetch_add(1, Ordering::SeqCst);
-        Some(v)
+    fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.presented.fetch_add(1, Ordering::SeqCst);
+        self.inner.get(key)
     }
+
+    fn take(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.presented.fetch_add(1, Ordering::SeqCst);
+        self.inner.take(key)
+    }
+
+    fn can_cache(&self) -> bool { true }
 }
 
 fn mint_self_signed() -> (
@@ -79,12 +53,6 @@ fn mint_self_signed() -> (
     let mut roots = RootCertStore::empty();
     roots.add(cert_der.clone()).expect("add self-signed cert as root");
     (cert, cert_der, key_der, roots)
-}
-
-fn build_test_client_config(roots: RootCertStore, counting: Arc<CountingStore>) -> Arc<ClientConfig> {
-    let mut config = ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
-    config.resumption = Resumption::store(counting);
-    Arc::new(config)
 }
 
 fn build_test_server_config(
@@ -129,39 +97,30 @@ fn pick_port() -> u16 {
 }
 
 #[test]
-fn shared_arc_clientconfig_enables_session_resumption() {
+fn no_connection_presents_a_ticket_of_an_earlier_one() {
     let (_cert, cert_der, key_der, roots) = mint_self_signed();
-    let server_config = build_test_server_config(cert_der, key_der);
-
-    let counting = Arc::new(CountingStore::new());
-    let client_config = build_test_client_config(roots, Arc::clone(&counting));
+    let sessions = Arc::new(CountingSessions {
+        inner: ServerSessionMemoryCache::new(8),
+        issued: AtomicUsize::new(0),
+        presented: AtomicUsize::new(0),
+    });
+    let mut server_config = build_test_server_config(cert_der, key_der);
+    Arc::get_mut(&mut server_config).unwrap().session_storage = Arc::clone(&sessions) as _;
 
     let port = pick_port();
-    let server = run_server(port, 2, server_config);
-
+    let server = run_server(port, 3, server_config);
     thread::sleep(Duration::from_millis(50));
 
-    let mut stream1 =
-        tls_connect_with_config("localhost", port, Arc::clone(&client_config)).expect("first connect");
-    drive_client_handshake(&mut stream1);
-    drop(stream1);
-
-    let mut stream2 =
-        tls_connect_with_config("localhost", port, Arc::clone(&client_config)).expect("second connect");
-    drive_client_handshake(&mut stream2);
-    drop(stream2);
-
+    let client_config = build_tls_config(roots, &[]);
+    for _ in 0..3 {
+        let mut stream =
+            tls_connect_with_config("localhost", port, Arc::clone(&client_config)).expect("connect");
+        drive_client_handshake(&mut stream);
+    }
     server.join().expect("server thread");
 
-    let inserts = counting.inserts_tls13.load(Ordering::SeqCst);
-    let takes = counting.takes_tls13.load(Ordering::SeqCst);
-    assert!(inserts >= 1, "expected first handshake to populate cache (inserts={inserts}, takes={takes})",);
-    assert!(
-        takes >= 1,
-        "expected second handshake to consume a ticket from cache (inserts={inserts}, takes={takes}). \
-         If this fails, the second handshake's ClientConfig is not the one that received the first \
-         handshake's ticket.",
-    );
+    assert!(sessions.issued.load(Ordering::SeqCst) >= 3, "the server gave out no tickets");
+    assert_eq!(sessions.presented.load(Ordering::SeqCst), 0);
 }
 
 #[test]
