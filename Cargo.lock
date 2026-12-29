@@ -3324,6 +3324,7 @@ dependencies = [
  "pddb",
  "presage",
  "presage-store-pddb",
+ "serde_json",
  "trng",
  "utralib",
  "uuid",

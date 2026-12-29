@@ -3,6 +3,3 @@ rustflags = [
     "--cfg", "getrandom_backend=\"custom\"",
 
 ]
-
-[env]
-XOUS_EXTRA_LOCALES = { value = "locales", relative = true }
