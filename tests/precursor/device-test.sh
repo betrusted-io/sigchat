@@ -218,8 +218,8 @@ do_sync() {
     no_clock_question
     sync_key MENU
     sync_key DOWN
-    sync_key ENTER
-    sync_key ENTER
+    sync_key SELECT
+    sync_key SELECT
     sleep "$T_SYNC_FOCUS"
     behind "nothing is typed"
     sync_key TEXT 'pddb sync'

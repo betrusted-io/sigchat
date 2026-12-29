@@ -99,10 +99,10 @@ def main():
     wait_for(log, rb"allow_mainmenu: true", pos, 10, "system menu")
     time.sleep(1.5)
     key(down, "Down → Switch to App...")
-    key(enter, "Enter → app list")
+    key(home, "Home → app list")
     time.sleep(2.5)
     key(down, "Down → sigchat")
-    pos = key(enter, "Enter → launch sigchat")
+    pos = key(home, "Home → launch sigchat")
     wait_for(log, rb"sigchat: got Chat UI Event", pos, 30, "sigchat in the foreground")
 
     print("=== F1 → Link new account → Okay ===")

@@ -67,8 +67,10 @@ fail, look at what the new value holds before you add its name.
 
 `drive_link.py` presses these keys:
 
-1. Home opens the system menu; Down and Enter pick "Switch to App...".
-2. Down passes Shellchat, the first entry of the app list; Enter starts
+1. Home opens the system menu; Down and Home pick "Switch to App...".
+   Home is the centre key, the only one that selects in a menu of the
+   original xous-core.
+2. Down passes Shellchat, the first entry of the app list; Home starts
    sigchat.
 3. F1 opens "Account and settings", a list of three entries of which "Link
    new account" is the second. Such a list marks an entry on Enter and is
@@ -246,11 +248,19 @@ prints.
 
 ### `keys.sh` and `inject.sh`
 
-`keys.sh` knows MENU, DOWN, ENTER and TEXT and nothing else, so F1, whose
-menu holds "Wipe and quit", F3, Up, Left and Right cannot be sent. A
-second menu key in an open menu chooses the marked item, and the first one
-is "sleep". So MENU is refused while an earlier menu key of this boot was
-not followed by two Enters. A menu opened by hand is not seen.
+`keys.sh` knows MENU, DOWN, SELECT, ENTER and TEXT and nothing else, so F1,
+whose menu holds "Wipe and quit", F3, Up, Left and Right cannot be sent.
+
+MENU and SELECT send the same byte sequence, that of the centre key. With
+an app in front it opens the main menu, and in an open menu it chooses the
+marked item; the first one is "sleep". Only the first case logs
+`allow_mainmenu: true`. The steps here always choose twice, "Switch to
+App..." and then the app. So `serial.sh` takes a menu for open from that
+line until two more centre keys, and also when a centre key was sent and
+the line did not come. MENU and TEXT are refused while a menu may be open,
+SELECT when none is known to be open. Enter does not count, because it
+selects only on a kernel that has the change for it. A menu opened by hand
+is not seen.
 
 `inject.sh` looks on the Pi in the same call that sends, because the look
 of `keys.sh` is a second or two old. It escapes `^`, `\` and `$`, because

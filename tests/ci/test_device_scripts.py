@@ -217,6 +217,22 @@ class DeviceScripts(unittest.TestCase):
                 self.assertNotIn("paste", self.calls("screen-calls"))
                 self.assertEqual(self.calls("update-calls"), "")
 
+    def test_enter_does_not_close_the_main_menu(self):
+        (self.home / "bin/python3").unlink()
+        centre = "injecting key '∴'(2234)\n"
+        opened = centre + "INFO:gam::contexts: allow_mainmenu: true\n"
+        for name, text, menu, select in (("no menu yet", "", 0, 1),
+                                         ("open", opened, 1, 0),
+                                         ("two times Enter", opened + "injecting key '\r'(d)\n" * 2, 1, 0),
+                                         ("one choice", opened + centre, 1, 0),
+                                         ("two choices", opened + centre * 2, 0, 1),
+                                         ("not known to have opened", centre, 1, 1)):
+            with self.subTest(name):
+                self.log.write_text("Signature check passed\n" + text)
+                for word, expected in (("menu", menu), ("select", select)):
+                    code, out = self.run_script("serial.sh", "check", word, STOP_FROM="0", PIN_FILE=str(self.pin_file))
+                    self.assertEqual(code, expected, f"check {word}: {out}")
+
 
 if __name__ == "__main__":
     unittest.main()

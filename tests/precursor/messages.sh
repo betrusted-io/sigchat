@@ -173,10 +173,10 @@ to_device() {
     watch 2
     not_pending
 
-    key MENU && key DOWN && key ENTER && key DOWN || end 1 "a menu key was not echoed"
+    key MENU && key DOWN && key SELECT && key DOWN || end 1 "a menu key was not echoed"
     mark
     menu=$MARK
-    key ENTER || end 1 "a menu key was not echoed"
+    key SELECT || end 1 "a menu key was not echoed"
     wait_for "$menu" "$T_FOCUS" 'chat::ui: Event Focus' || end 1 "sigchat did not come to the front"
 
     mark

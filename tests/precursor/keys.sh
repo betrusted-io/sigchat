@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: STOP_FROM=<line> keys.sh MENU | DOWN | ENTER | TEXT <a-z0-9 .,?! up to 80>
+# usage: STOP_FROM=<line> keys.sh MENU | DOWN | SELECT | ENTER | TEXT <a-z0-9 .,?! up to 80>
 # Sends one key, or one text, and waits for its echo. Nothing is ever sent twice.
 # STOP_FROM is the mark after which a stop pattern forbids every key (serial.sh).
 # Exit: 0 sent and echoed; 1 refused, or no right echo: send nothing more in this step;
@@ -13,9 +13,9 @@ text_re='^[a-z0-9 .,?!]{1,80}$'
 [ -n "${STOP_FROM:-}" ] || fault "STOP_FROM is not set"
 word="${1:-}" text=''
 case "$word $#" in
-    'MENU 1' | 'DOWN 1' | 'ENTER 1') ;;
+    'MENU 1' | 'DOWN 1' | 'SELECT 1' | 'ENTER 1') ;;
     'TEXT 2') LC_ALL=C; [[ $2 =~ $text_re ]] || fault "not a text that may be sent"; text=$2 ;;
-    *) fault "usage: MENU, DOWN, ENTER or TEXT <text>" ;;
+    *) fault "usage: MENU, DOWN, SELECT, ENTER or TEXT <text>" ;;
 esac
 
 # send <bytes> <echoed code>...
@@ -38,8 +38,10 @@ menu=''
 case $word in
     MENU) menu=menu; send $'\e[1~' 2234 ;;
     DOWN) send $'\e[B' 2193 ;;
+    SELECT) menu=select; send $'\e[1~' 2234 ;;
     ENTER) send $'\r' d ;;
     TEXT)
+        menu=menu
         while [ -n "$text" ]; do
             piece=${text:0:9} text=${text:9} codes=()
             for ((i = 0; i < ${#piece}; i++)); do codes+=("$(printf '%x' "'${piece:i:1}")"); done

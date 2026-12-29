@@ -2,8 +2,9 @@
 # usage: serial.sh mark                              prints the number of whole lines in the serial log
 #        serial.sh wait <line> <seconds> <pattern>   prints "<line number> <masked line>"
 #        serial.sh since <line> [pattern]            prints the masked lines, 0 also when there is none
-#        serial.sh check [menu]                      prints the mark; 1 when no key may be sent (with menu: also
-#                                                    when a menu opened by an earlier key may still be open)
+#        serial.sh check [menu|select]               prints the mark; 1 when no key may be sent (with menu: also
+#                                                    when a menu opened by an earlier key may still be open;
+#                                                    with select: also when none is known to be open)
 #        serial.sh echo <line> <seconds> <hex>...    0 when the keys logged after <line> are exactly these,
 #                                                    1 at once when another key is among them
 #        serial.sh behind                            0 when sigchat is known not to be in front
@@ -25,7 +26,7 @@ mode="${1:-}"; line=0 seconds=0 pattern='' codes=''
 case "$mode $#" in
     'mark 1' | 'check 1' | 'behind 1' | 'clock 1' | 'boot 1') ;;
     'boot 2') line=$2; number "$line"; [ "$line" -gt 0 ] || bad "usage" ;;
-    'check 2') [ "$2" = menu ] || bad "usage"; mode=check-menu ;;
+    'check 2') [[ $2 =~ ^(menu|select)$ ]] || bad "usage"; mode=check-$2 ;;
     'since 2' | 'since 3') line=$2 pattern="${3:-}" ;;
     'wait 4') line=$2 seconds=$3 pattern=$4; [ -n "$pattern" ] || bad "empty pattern" ;;
     echo\ *) [ $# -ge 4 ] || bad "usage"; line=$2 seconds=$3; shift 3; codes="$*" ;;
@@ -154,15 +155,24 @@ clock = asked > last("sigchat/clock: question answered", max(boot, 0)) or (
     last("sigchat/clock: set from unset", max(boot, 0)) > last(r"\binjecting key '", max(boot, 0)))
 if mode == "clock":
     answer("NO", 0, "sigchat asks about the clock; a person answers on the device") if clock else answer("YES")
-if mode in ("check", "check-menu"):
+if mode in ("check", "check-menu", "check-select"):
     if clock:
         answer("NO", 0, "sigchat asks about the clock; a person answers on the device")
     if last("Ensuring FIDO", a["stop_from"]) >= 0:
         answer("NO", 0, "a wrong menu item was chosen")
-    if mode == "check-menu":
-        since = keys(max(boot, 0))
-        if "2234" in since and since[::-1][:since[::-1].index("2234")].count("d") < 2:
-            answer("NO", 0, "a menu may still be open")
+    selects, key = 0, ""
+    for row in lines[max(boot, 0):]:
+        found = re.search(r"\binjecting key '.*'\(([0-9a-f]+)\)", row)
+        if found:
+            key = found.group(1)
+            if key == "2234":
+                selects = selects - 1 if selects > 0 else -1
+        elif key == "2234" and "allow_mainmenu: true" in row:
+            selects = 2
+    if mode == "check-menu" and selects != 0:
+        answer("NO", 0, "a menu may still be open")
+    if mode == "check-select" and selects < 1:
+        answer("NO", 0, "no menu is known to be open")
     answer("YES", size)
 sys.exit("unknown mode")
 PY
