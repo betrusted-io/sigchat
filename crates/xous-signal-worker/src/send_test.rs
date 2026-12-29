@@ -14,13 +14,14 @@ use presage::libsignal_service::proto::{
 };
 use presage::libsignal_service::protocol::{
     DeviceId, GenericSignedPreKey, IdentityKeyPair, IdentityKeyStore, InMemSignalProtocolStore, KeyPair,
-    KyberPreKeyRecord, KyberPreKeyStore, PreKeyBundle, ProtocolAddress, SenderCertificate, ServerCertificate,
-    SessionStore, SignedPreKeyRecord, SignedPreKeyStore, Timestamp, kem, message_encrypt,
-    process_prekey_bundle,
+    KyberPreKeyRecord, KyberPreKeyStore, PreKeyBundle, PreKeySignalMessage, ProtocolAddress,
+    SenderCertificate, ServerCertificate, SessionStore, SignedPreKeyRecord, SignedPreKeyStore, Timestamp,
+    kem, message_decrypt_prekey, message_encrypt, process_prekey_bundle,
 };
 use presage::libsignal_service::transport::{
     self, BasicAuth, HeaderMap, HttpClient, HttpError, HttpRequest, HttpResponse, WebSocketChannels, WsFrame,
 };
+use presage::model::contacts::Contact;
 use presage::store::{ContentsStore, StateStore, Store};
 use presage_store_pddb::{KvBackend, MockBackend};
 
@@ -30,6 +31,7 @@ use crate::msgreq::{GateOutcome, PendingMsg, RequestStore, gate_decision};
 const OWN: &str = "00000000-0000-4000-8000-000000000001";
 const PEER: &str = "00000000-0000-4000-8000-000000000003";
 const HANGS_UP: &str = "00000000-0000-4000-8000-000000000004";
+const NO_PROFILE_KEY: &str = "00000000-0000-4000-8000-00000000000a";
 const SILENT: &str = "00000000-0000-4000-8000-00000000000d";
 const GROUP_CREDENTIALS: &str = "/v1/certificate/auth/group";
 const PREKEY_COUNT: &str = "/v2/keys?identity=ACI";
@@ -67,14 +69,17 @@ impl HttpClient for FakeServer {
     }
 }
 
-fn keys() -> Vec<u8> {
-    let mut rng = rand::rng();
-    let identity = IdentityKeyPair::generate(&mut rng);
-    let signed = KeyPair::generate(&mut rng);
-    let kyber = kem::KeyPair::generate(kem::KeyType::Kyber1024, &mut rng);
+async fn keys(phone: &mut InMemSignalProtocolStore) -> Vec<u8> {
+    let identity = phone.get_identity_key_pair().await.unwrap();
+    let signed = KeyPair::generate(&mut rand::rng());
     let sign = |b: &[u8]| identity.private_key().calculate_signature(b, &mut rand::rng()).unwrap();
     let b64 = |b: &[u8]| BASE64_STANDARD.encode(b);
-    let (s, k) = (signed.public_key.serialize(), kyber.public_key.serialize());
+    let kyber =
+        KyberPreKeyRecord::generate(kem::KeyType::Kyber1024, 1.into(), identity.private_key()).unwrap();
+    let (s, k) = (signed.public_key.serialize(), kyber.public_key().unwrap().serialize());
+    let record = SignedPreKeyRecord::new(1.into(), Timestamp::from_epoch_millis(0), &signed, &sign(&s));
+    phone.save_signed_pre_key(1.into(), &record).await.unwrap();
+    phone.save_kyber_pre_key(1.into(), &kyber).await.unwrap();
     serde_json::to_vec(&serde_json::json!({
         "identityKey": b64(&identity.identity_key().serialize()),
         "devices": [{
@@ -84,6 +89,30 @@ fn keys() -> Vec<u8> {
         }],
     }))
     .unwrap()
+}
+
+async fn first_message(phone: &mut InMemSignalProtocolStore, to: &str, body: &[u8]) -> Option<DataMessage> {
+    let body: serde_json::Value = serde_json::from_slice(body).unwrap();
+    let message = &body["messages"][0];
+    if message["type"] != 3 {
+        return None;
+    }
+    let sealed = BASE64_STANDARD.decode(message["content"].as_str().unwrap()).unwrap();
+    let mut text = message_decrypt_prekey(
+        &PreKeySignalMessage::try_from(&sealed[..]).unwrap(),
+        &ProtocolAddress::new(OWN.into(), DeviceId::new(2).unwrap()),
+        &ProtocolAddress::new(to.into(), DeviceId::new(1).unwrap()),
+        &mut phone.session_store,
+        &mut phone.identity_store,
+        &mut phone.pre_key_store,
+        &phone.signed_pre_key_store,
+        &mut phone.kyber_pre_key_store,
+        &mut rand::rng(),
+    )
+    .await
+    .unwrap();
+    text.truncate(text.iter().rposition(|b| *b == 0x80).unwrap());
+    Content::decode(&text[..]).unwrap().data_message
 }
 
 fn serve(
@@ -109,6 +138,7 @@ fn serve(
         });
     };
     let peer_profile = format!("/v1/profile/{PEER}/");
+    let mut phone = InMemSignalProtocolStore::new(IdentityKeyPair::generate(&mut rand::rng()), 1).unwrap();
     let mut batch = if name == "signed-in" { envelopes.lock().unwrap().pop_front() } else { None };
     while let Ok(frame) = from_client.recv_blocking() {
         let WsFrame::Binary(b) = frame else { continue };
@@ -124,12 +154,19 @@ fn serve(
         if path.ends_with(HANGS_UP) && count(&log, &hangs_up) == 1 {
             return;
         }
+        if let Some(to) = path.strip_prefix("/v1/messages/") {
+            let to = to.split('?').next().unwrap();
+            if let Some(m) = block_on(first_message(&mut phone, to, &req.body.unwrap())) {
+                let (timer, version) = (m.expire_timer, m.expire_timer_version);
+                log.lock().unwrap().push(format!("to {to} timer {timer:?} version {version:?}"));
+            }
+        }
         if path == format!("/v1/messages/{SILENT}") {
             continue;
         }
         let body = match path.as_str() {
             p if p.starts_with("/v1/messages/") => br#"{"needsSync":false}"#.to_vec(),
-            p if p.starts_with("/v2/keys/0") => keys(),
+            p if p.starts_with("/v2/keys/0") => block_on(keys(&mut phone)),
             p if p.starts_with("/v2/keys?") => br#"{"count":100,"pqCount":100}"#.to_vec(),
             p if p.starts_with(&peer_profile) => profile(),
             _ => Vec::new(),
@@ -1191,6 +1228,44 @@ async fn damaged_sender_key(executor: &'static LocalExecutor<'static>) {
     let sealed = group_encrypt(&mut keys, &peer, group, b"to the group", &mut rng).await.unwrap();
     let opened = group_decrypt(sealed.serialized(), &mut store.aci_protocol_store(), &peer).await;
     assert_eq!(opened.unwrap(), b"to the group");
+}
+
+#[test]
+fn a_message_to_a_contact_carries_the_stored_timer_and_its_version() {
+    on_big_stack(|e| sent_timer(e, Some((60, 3)), "timer Some(60) version Some(3)"));
+}
+
+#[test]
+fn a_message_to_someone_without_a_contact_record_carries_no_timer() {
+    on_big_stack(|e| sent_timer(e, None, "timer None version Some(0)"));
+}
+
+fn contact(uuid: &str, expire_timer: u32, expire_timer_version: u32) -> Contact {
+    Contact {
+        uuid: uuid.parse().unwrap(),
+        phone_number: None,
+        name: "Bill".into(),
+        verified: Default::default(),
+        profile_key: vec![],
+        expire_timer,
+        expire_timer_version,
+        inbox_position: 0,
+        avatar: None,
+    }
+}
+
+async fn sent_timer(executor: &'static LocalExecutor<'static>, stored: Option<(u32, u32)>, expected: &str) {
+    let mut store = linked_store().await;
+    if let Some((timer, version)) = stored {
+        store.save_contact(&contact(NO_PROFILE_KEY, timer, version)).await.unwrap();
+    }
+    let (log, ops, events) = start(executor, store, vec![]).await;
+    let send = InnerSend { recipient: NO_PROFILE_KEY.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    assert!(matches!(next_event(&events).await, Event::SendComplete { timestamp: 1 }));
+
+    println!("{}", log.lock().unwrap().join("\n"));
+    assert_eq!(count(&log, &format!("to {NO_PROFILE_KEY} {expected}")), 1);
 }
 
 #[test]
