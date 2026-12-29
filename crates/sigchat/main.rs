@@ -439,7 +439,7 @@ fn footer_time(msg_ms: u64, offset_ms: Option<i64>) -> String {
 
 fn status_marks(status: SendStatus) -> &'static str {
     match status {
-        SendStatus::Pending => "",
+        SendStatus::Pending => "sending",
         SendStatus::Sent => "\u{2714}",
         SendStatus::Delivered => "\u{2714}\u{2714}",
         SendStatus::Failed => "\u{274C} not sent",
@@ -447,9 +447,7 @@ fn status_marks(status: SendStatus) -> &'static str {
 }
 
 fn outgoing_footer(m: &ThreadMessage, offset_ms: Option<i64>) -> String {
-    let time = footer_time(m.timestamp, offset_ms);
-    let marks = status_marks(m.status);
-    if marks.is_empty() { time } else { format!("{} {}", time, marks) }
+    format!("{} {}", footer_time(m.timestamp, offset_ms), status_marks(m.status))
 }
 
 type ThreadRow = (String, u64, Option<String>, String, Option<String>);
@@ -2460,7 +2458,7 @@ mod tests {
 
     #[test]
     fn status_marks_glyph_table() {
-        assert_eq!(status_marks(SendStatus::Pending), "");
+        assert_eq!(status_marks(SendStatus::Pending), "sending");
         assert_eq!(status_marks(SendStatus::Sent), "\u{2714}");
         assert_eq!(status_marks(SendStatus::Delivered), "\u{2714}\u{2714}");
         assert_eq!(status_marks(SendStatus::Failed), "\u{274C} not sent");
@@ -2477,10 +2475,10 @@ mod tests {
     }
 
     #[test]
-    fn row_for_outgoing_footer_is_bare_time_while_sending() {
+    fn row_for_outgoing_footer_says_sending_until_the_server_has_it() {
         let (_, _, _, _, footer) =
             row_for(&outgoing_at(SendStatus::Pending, "x", AUG13), &test_store(), Some(0));
-        assert_eq!(footer.as_deref(), Some("14:32Z"));
+        assert_eq!(footer.as_deref(), Some("14:32Z sending"));
     }
 
     #[test]

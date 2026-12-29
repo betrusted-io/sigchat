@@ -259,7 +259,7 @@ By the source:
 
 | In a conversation | In the list | Meaning |
 |---|---|---|
-| no mark | sending | Not confirmed yet |
+| "sending" | sending | Not confirmed yet |
 | one check mark | sent | Signal's server has it |
 | two check marks | delivered | The other person's device has it |
 | cross, "not sent" | NOT SENT | It failed, or could not be confirmed |
