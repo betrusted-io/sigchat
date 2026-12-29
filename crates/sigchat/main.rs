@@ -1770,6 +1770,9 @@ fn wrapped_main() -> ! {
     let sid = xns.register_name(SERVER_NAME_SIGCHAT, None).expect("can't register server");
     log::trace!("registered with NS -- {:?}", sid);
 
+    #[cfg(target_os = "xous")]
+    std::mem::forget(trng::Trng::new(&xns).expect("connect to TRNG service"));
+
     let chat = Chat::new(
         gam::APP_NAME_SIGCHAT,
         gam::APP_MENU_0_SIGCHAT,

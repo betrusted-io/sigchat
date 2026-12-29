@@ -20,7 +20,6 @@ hosted = [
     "gam/hosted",
     "modals/hosted",
     "graphics-server/hosted",
-    "pddb/hosted",
     "llio/hosted",
 ]
 precursor = [
@@ -29,7 +28,6 @@ precursor = [
     "gam/precursor",
     "modals/precursor",
     "graphics-server/precursor",
-    "pddb/precursor",
     "llio/precursor",
     "utralib/precursor",
     "utralib/precursor-pvt",
@@ -61,7 +59,8 @@ blitstr2 = { path = "../../../xous-core/libs/blitstr2", default-features = false
 utralib = { version = "0.1.27", default-features = false }
 locales = { path = "../../../xous-core/locales" }
 llio = { path = "../../../xous-core/services/llio" }
-pddb = { path = "../../../xous-core/services/pddb" }
+pddb = { path = "../../../xous-core/services/pddb", features = ["doc-deps"] }
+keystore-api = { path = "../../../xous-core/libs/keystore-api", features = ["gen1"] }
 chat = { path = "../../../xous-core/libs/chat" }
 modals = { path = "../../../xous-core/services/modals" }
 
