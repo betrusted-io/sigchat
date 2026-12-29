@@ -1458,6 +1458,12 @@ fn releasable_prefix(held: &VecDeque<Held>, cause: FlushCause, now_ms: u64) -> u
     n
 }
 
+fn name_held(held: &mut VecDeque<Held>, aci: Uuid, name: &str) {
+    for h in held {
+        dialogue::give_name(&mut h.m.author_label, aci, name);
+    }
+}
+
 fn release_cause_label(cause: FlushCause, h: &Held, now_ms: u64) -> &'static str {
     match cause {
         FlushCause::Compose => "compose",
@@ -1975,6 +1981,10 @@ fn peer_and_thread(peer: &str, group_key: Option<&[u8]>) -> Option<(Uuid, Uuid)>
     }
 }
 
+fn author_label(name: Option<&str>, phone: Option<&str>, sender: &str) -> String {
+    name.filter(|n| !dialogue::looks_like_raw_uuid(n)).or(phone).unwrap_or(sender).to_string()
+}
+
 fn ends_link_attempt(event: &Event) -> bool {
     matches!(event, Event::LinkComplete { .. } | Event::LinkError(_) | Event::StaleStoreDetected)
 }
@@ -2072,8 +2082,7 @@ fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, si
             outgoing,
         } => {
             mark("recv-app", timestamp);
-            let author_label =
-                sender_name.clone().or_else(|| sender_phone.clone()).unwrap_or_else(|| sender.clone());
+            let author_label = author_label(sender_name.as_deref(), sender_phone.as_deref(), &sender);
             log::info!(
                 "sigchat/gam_app: {} message, peer {} ({} bytes) group={} ts={}",
                 if outgoing { "sync-sent" } else { "inbound" },
@@ -2245,20 +2254,26 @@ fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, si
             boot_no_account(app, sigchat);
         }
         Event::ContactResolved { aci_uuid, name } => {
+            name_held(&mut app.held, aci_uuid, &name);
             flush_holds(app, sigchat, FlushCause::Resolved(aci_uuid));
             let rows_updated = app.store.resolve_author_labels(aci_uuid, &name);
             let reqs_updated = app.reqs.resolve_author_labels(aci_uuid, &name);
             let updated = rows_updated || reqs_updated;
+            let in_thread = |uuid| {
+                uuid == aci_uuid
+                    || app.store.is_group_thread(uuid)
+                    || app.reqs.pending(uuid).is_some_and(|p| p.is_group())
+            };
             let surface = match app.screen {
                 Screen::Home => "home",
-                Screen::Thread { uuid } if uuid == aci_uuid => "thread",
+                Screen::Thread { uuid } if in_thread(uuid) => "thread",
                 _ => "other",
             };
             let reposted = updated && surface != "other";
             if updated {
                 match app.screen {
                     Screen::Home => show_overview(app, sigchat),
-                    Screen::Thread { uuid } if uuid == aci_uuid => open_thread(app, sigchat, uuid),
+                    Screen::Thread { uuid } if surface == "thread" => open_thread(app, sigchat, uuid),
                     _ => {}
                 }
             }
@@ -2859,6 +2874,27 @@ mod tests {
     fn drain(held: &mut VecDeque<Held>, cause: FlushCause, now_ms: u64) -> Vec<u64> {
         let n = releasable_prefix(held, cause, now_ms);
         (0..n).map(|_| held.pop_front().unwrap().m.timestamp).collect()
+    }
+
+    #[test]
+    fn a_name_in_the_shape_of_an_identifier_does_not_count() {
+        let sender = Uuid::from_u128(2).to_string();
+        assert_eq!(author_label(Some("Alice"), Some("+15555550100"), &sender), "Alice");
+        assert_eq!(author_label(Some(RAW_UUID), Some("+15555550100"), &sender), "+15555550100");
+        assert_eq!(author_label(Some(RAW_UUID), None, &sender), sender);
+        let mut label = sender.clone();
+        assert!(!dialogue::give_name(&mut label, Uuid::from_u128(2), RAW_UUID));
+        assert_eq!(label, sender);
+    }
+
+    #[test]
+    fn a_name_reaches_the_held_messages_of_that_sender_only() {
+        let aci = Uuid::parse_str(RAW_UUID).unwrap().as_u128();
+        let mut held = VecDeque::from([held_msg(aci, 7, 10, 5_000), held_msg(2, 7, 20, 5_000)]);
+        held[1].m.author_label = Uuid::from_u128(2).to_string();
+        name_held(&mut held, Uuid::from_u128(aci), "Alice");
+        let labels: Vec<_> = held.iter().map(|h| h.m.author_label.clone()).collect();
+        assert_eq!(labels, ["Alice".to_string(), Uuid::from_u128(2).to_string()]);
     }
 
     #[test]

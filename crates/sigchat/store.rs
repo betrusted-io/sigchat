@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::dialogue::{
-    DialogueSummary, SendStatus, ThreadMessage, apply_username_hints, looks_like_raw_uuid, rebuild_summaries,
+    DialogueSummary, SendStatus, ThreadMessage, apply_username_hints, give_name, looks_like_raw_uuid,
+    rebuild_summaries,
 };
 
 const RECEIPT_TIMESTAMPS_MAX: usize = 100;
@@ -182,10 +183,7 @@ impl MessageStore {
     pub fn resolve_author_labels(&mut self, uuid: Uuid, name: &str) -> bool {
         let mut touched = false;
         for m in self.messages.iter_mut() {
-            if m.uuid == uuid && looks_like_raw_uuid(&m.author_label) {
-                m.author_label = name.to_string();
-                touched = true;
-            }
+            touched |= give_name(&mut m.author_label, uuid, name);
         }
         if touched {
             self.rebuild();

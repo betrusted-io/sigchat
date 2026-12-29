@@ -289,13 +289,9 @@ impl RequestStore {
     }
 
     pub fn resolve_author_labels(&mut self, uuid: Uuid, name: &str) -> bool {
-        let Some(p) = self.pending.get_mut(&uuid) else { return false };
         let mut touched = false;
-        for m in p.msgs.iter_mut() {
-            if crate::dialogue::looks_like_raw_uuid(&m.author_label) {
-                m.author_label = name.to_string();
-                touched = true;
-            }
+        for m in self.pending.values_mut().flat_map(|p| &mut p.msgs) {
+            touched |= crate::dialogue::give_name(&mut m.author_label, uuid, name);
         }
         touched
     }
