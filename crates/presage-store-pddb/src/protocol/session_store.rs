@@ -6,7 +6,7 @@ use presage::libsignal_service::protocol::{
 };
 
 use super::{IdentityType, PddbProtocolStore, dict_session, protocol_backend_err};
-use crate::{Error, KvBackend, get_or_absent};
+use crate::{Error, KvBackend, get_or_absent, log_id};
 
 pub(crate) type SessionKey = (IdentityType, String, u32);
 
@@ -96,24 +96,28 @@ impl SessionStore for PddbProtocolStore {
             return Ok(None);
         };
 
-        {
-            let mut cache = self
-                .store
-                .session_cache
-                .lock()
-                .map_err(|_| SignalProtocolError::InvalidState("session cache", "poisoned".into()))?;
-            for (dev_id, ser) in &bundle {
-                let cache_key = (self.identity, key.1.clone(), *dev_id);
-                if !cache.contains_key(&cache_key) {
-                    cache.insert(cache_key, SessionRecord::deserialize(ser)?);
+        let mut cache = self
+            .store
+            .session_cache
+            .lock()
+            .map_err(|_| SignalProtocolError::InvalidState("session cache", "poisoned".into()))?;
+        for (dev_id, ser) in &bundle {
+            let cache_key = (self.identity, key.1.clone(), *dev_id);
+            if cache.contains_key(&cache_key) {
+                continue;
+            }
+            match SessionRecord::deserialize(ser) {
+                Ok(record) => {
+                    cache.insert(cache_key, record);
                 }
+                Err(_) => tracing::warn!(
+                    "{dict}/{}: device {dev_id}: {} bytes are no session, read as absent",
+                    log_id(&key.1),
+                    ser.len()
+                ),
             }
         }
-
-        match bundle.get(&key.2) {
-            Some(ser) => SessionRecord::deserialize(ser).map(Some),
-            None => Ok(None),
-        }
+        Ok(cache.get(&key).cloned())
     }
 
     async fn store_session(

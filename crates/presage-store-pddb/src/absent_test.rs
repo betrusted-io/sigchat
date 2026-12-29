@@ -307,6 +307,34 @@ fn a_damaged_session_record_can_be_listed_and_deleted() {
 }
 
 #[test]
+fn a_damaged_session_does_not_hide_those_of_the_other_devices() {
+    let _alone = DAMAGED_READS.lock().unwrap();
+    let storage = Arc::new(Storage::default());
+    let whole = SessionRecord::new_fresh().serialize().unwrap();
+    let sessions = SessionBundle::from([(1, whole), (2, vec![0xff; 64])]);
+    storage.put(&dict_session(Aci), PEER, &serialize_session_bundle(&sessions).unwrap()).unwrap();
+    let (first, second) = (peer(), ProtocolAddress::new(PEER.into(), DeviceId::new(2).unwrap()));
+    let load = |store: &PddbStore, address: &ProtocolAddress| {
+        let keys = store.aci_protocol_store();
+        block_on(keys.load_session(address)).map(|s| s.is_some()).map_err(|e| e.to_string())
+    };
+
+    let store = PddbStore::new(storage.clone());
+    let (found, warnings) = warnings_of(|| [load(&store, &first), load(&store, &second)]);
+    assert_eq!(found, [Ok(true), Ok(false)]);
+    assert!(warnings.iter().all(|w| w.contains("device 2") && !w.contains(PEER)), "{warnings:?}");
+    let mut keys = store.aci_protocol_store();
+    let devices = block_on(keys.get_sub_device_sessions(&peer_id())).unwrap();
+    assert_eq!(devices, [DeviceId::new(2).unwrap()], "messages still go to the device");
+
+    block_on(keys.store_session(&second, &SessionRecord::new_fresh())).unwrap();
+    store.flush_sessions().unwrap();
+    let restarted = PddbStore::new(storage);
+    let (found, warnings) = warnings_of(|| [load(&restarted, &first), load(&restarted, &second)]);
+    assert_eq!((found, warnings), ([Ok(true), Ok(true)], vec![]));
+}
+
+#[test]
 fn the_number_of_a_damaged_prekey_stays_taken() {
     let _alone = DAMAGED_READS.lock().unwrap();
     let storage = filled();
