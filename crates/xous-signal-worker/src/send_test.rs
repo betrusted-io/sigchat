@@ -1120,3 +1120,38 @@ async fn damaged_record_of_a_contact(executor: &'static LocalExecutor<'static>, 
     }
     assert!(!backend.get(dict, PEER).unwrap().unwrap().is_empty(), "{dict} is still damaged");
 }
+
+#[test]
+fn a_new_group_key_replaces_a_damaged_one() { on_big_stack(damaged_sender_key); }
+
+async fn damaged_sender_key(executor: &'static LocalExecutor<'static>) {
+    use presage::libsignal_service::protocol::{
+        create_sender_key_distribution_message, group_decrypt, group_encrypt,
+    };
+
+    let mut rng = rand::rng();
+    let backend = Arc::new(MockBackend::new());
+    let store = linked_store_on(backend.clone()).await;
+    let peer = ProtocolAddress::new(PEER.into(), DeviceId::new(1).unwrap());
+    let group = uuid::Uuid::from_u128(1);
+    let mut keys =
+        InMemSignalProtocolStore::new(IdentityKeyPair::generate(&mut rng), 1).unwrap().sender_key_store;
+    let new_key = create_sender_key_distribution_message(&peer, group, &mut keys, &mut rng).await.unwrap();
+    let message = DataMessage { body: Some("hi".into()), timestamp: Some(1), ..Default::default() };
+    let contents = [
+        Content {
+            sender_key_distribution_message: Some(new_key.serialized().to_vec()),
+            ..Default::default()
+        },
+        Content { data_message: Some(message), ..Default::default() },
+    ];
+    let envelopes = messages_from(&store, PEER, 1, contents).await;
+    let record = format!("{PEER}.1.{}", group.simple());
+    backend.put("signal.protocol.aci.sender_key", &record, &[1, 2, 3]).unwrap();
+
+    let (_log, _ops, events) = start(executor, store.clone(), vec![envelopes]).await;
+    assert!(matches!(next_event(&events).await, Event::Message { body, .. } if body == "hi"));
+    let sealed = group_encrypt(&mut keys, &peer, group, b"to the group", &mut rng).await.unwrap();
+    let opened = group_decrypt(sealed.serialized(), &mut store.aci_protocol_store(), &peer).await;
+    assert_eq!(opened.unwrap(), b"to the group");
+}

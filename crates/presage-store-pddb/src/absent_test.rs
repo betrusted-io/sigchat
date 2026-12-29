@@ -15,7 +15,7 @@ use tracing::span;
 use crate::IdentityType::{Aci, Pni};
 use crate::protocol::session_store::{SessionBundle, serialize_session_bundle};
 use crate::protocol::{
-    dict_identity, dict_kyber_prekey, dict_prekey_bundle, dict_session, dict_signed_prekey,
+    dict_identity, dict_kyber_prekey, dict_prekey_bundle, dict_sender_key, dict_session, dict_signed_prekey,
 };
 use crate::{Error, KvBackend, MockBackend, PddbStore, state};
 
@@ -570,4 +570,38 @@ fn a_damaged_registration_or_identity_is_an_error() {
         assert!(is_error()[i], "{dict} {key} on a damaged page");
         storage.put(dict, key, &whole).unwrap();
     }
+}
+
+#[test]
+fn a_new_sender_key_replaces_a_damaged_one() {
+    let _alone = DAMAGED_READS.lock().unwrap();
+    let mut rng = rand::rng();
+    let group = presage::libsignal_service::prelude::Uuid::from_u128(1);
+    let identity = IdentityKeyPair::generate(&mut rng);
+    let mut sender = InMemSignalProtocolStore::new(identity, 1).unwrap().sender_key_store;
+    let storage = Arc::new(Storage::default());
+    let mut keys = PddbStore::new(storage.clone()).aci_protocol_store();
+    block_on(async {
+        let new_key =
+            create_sender_key_distribution_message(&peer(), group, &mut sender, &mut rng).await.unwrap();
+        process_sender_key_distribution_message(&peer(), &new_key, &mut keys).await.unwrap();
+        let dict = dict_sender_key(Aci);
+        let key = storage.list_keys(&dict).unwrap().remove(0);
+        let whole = storage.get(&dict, &key).unwrap().unwrap();
+        for bytes in damaged(&whole).into_iter().map(Some).chain([None]) {
+            let what = match &bytes {
+                Some(bytes) => format!("{} of {} bytes", bytes.len(), whole.len()),
+                None => "a damaged page".into(),
+            };
+            match bytes {
+                Some(bytes) => storage.put(&dict, &key, &bytes).unwrap(),
+                None => storage.damage(&dict, &key),
+            }
+            let replaced = process_sender_key_distribution_message(&peer(), &new_key, &mut keys).await;
+            assert!(replaced.is_ok(), "{what}: {replaced:?}");
+            let sealed = group_encrypt(&mut sender, &peer(), group, b"hi", &mut rng).await.unwrap();
+            let opened = group_decrypt(sealed.serialized(), &mut keys, &peer()).await;
+            assert_eq!(opened.unwrap(), b"hi", "{what}");
+        }
+    });
 }
