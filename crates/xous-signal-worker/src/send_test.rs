@@ -129,6 +129,10 @@ fn serve(
         }
         if path == PREKEY_COUNT {
             for envelope in batch.take().unwrap_or_default() {
+                if envelope.is_empty() {
+                    std::thread::sleep(Duration::from_millis(300));
+                    return;
+                }
                 request(8, "/api/v1/message", Some(envelope));
             }
         }
@@ -374,7 +378,8 @@ async fn one_name(executor: &'static LocalExecutor<'static>) {
 fn a_panic_does_not_end_receiving() { on_big_stack(two_panics); }
 
 async fn two_panics(executor: &'static LocalExecutor<'static>) {
-    let store = linked_store().await;
+    let backend = Arc::new(MockBackend::new());
+    let store = linked_store_on(backend.clone()).await;
     let envelopes = vec![
         vec![group_message(&store, 2, vec![7; 32]).await],
         vec![group_message(&store, 3, vec![7; 32]).await],
@@ -385,6 +390,8 @@ async fn two_panics(executor: &'static LocalExecutor<'static>) {
     for seconds in [2, 4] {
         let text = format!("Signal stopped, starting it again in {seconds} s");
         assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == text));
+        assert!(stored_session(&backend).await, "what the task had read before it stopped is written");
+        backend.delete_dict(SESSIONS).unwrap();
         ops.send(send(1)).await.unwrap();
         assert!(matches!(next_event(&events).await, Event::SendError { timestamp: Some(1), .. }));
         assert!(matches!(next_event(&events).await, Event::ReceiveStarted));
@@ -978,6 +985,19 @@ impl KvBackend for StopsBeforeSession {
     fn list_keys(&self, dict: &str) -> Result<Vec<String>, presage_store_pddb::Error> {
         self.records.list_keys(dict)
     }
+}
+
+#[test]
+fn a_session_is_written_when_the_connection_ends() { on_big_stack(connection_ends); }
+
+async fn connection_ends(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(MockBackend::new());
+    let store = linked_store_on(backend.clone()).await;
+    let envelope = message_from(&store, PEER, 1, text_message("hi")).await;
+    let (_log, _ops, events) = start(executor, store, vec![vec![envelope, Vec::new()]]).await;
+    assert_eq!(next_text(&events).await, "hi");
+    assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == CONNECTION_ENDED));
+    assert!(stored_session(&backend).await, "the session is in storage before the next connection");
 }
 
 const OTHER: &str = "00000000-0000-4000-8000-000000000004";
