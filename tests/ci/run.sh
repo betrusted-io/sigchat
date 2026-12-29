@@ -13,8 +13,8 @@ usage: tests/ci/run.sh <tier>...
   t1            hosted check and the unit tests of every crate, the tests
                 once more with the feature timing-marks
   t3            rv32 release build of the sigchat binary
-  deny          cargo deny check of advisories, bans and sources, and the
-                advisories for packages that come from git
+  deny          cargo deny check of advisories, bans and sources
+                and the advisories for packages that come from git
   hw-preflight  read-only check of the Pi rig (needs PI_HOST)
   hw-device     flash the built image through the Pi and test it on the
                 device (needs PI_HOST, PIN_FILE and EXPECT_SHA256)
