@@ -132,6 +132,7 @@ struct AppStub {
     boot_device_ts: Option<u64>,
     boot_account_noted: Option<&'static str>,
     last_status_one_shot: bool,
+    failed_send: Option<u64>,
     localtime: llio::LocalTime,
     tz_offset_ms: Option<i64>,
     held: VecDeque<Held>,
@@ -170,6 +171,7 @@ impl AppStub {
             boot_device_ts: None,
             boot_account_noted: None,
             last_status_one_shot: false,
+            failed_send: None,
             localtime: llio::LocalTime::new(),
             tz_offset_ms: None,
             held: VecDeque::new(),
@@ -1969,6 +1971,7 @@ fn wrapped_main() -> ! {
 }
 
 const RECEIVE_STATUS: &str = "Receive: ";
+const SEND_STATUS: &str = "Send: ";
 
 fn peer_and_thread(peer: &str, group_key: Option<&[u8]>) -> Option<(Uuid, Uuid)> {
     let aci = Uuid::parse_str(peer).unwrap_or_default();
@@ -1987,9 +1990,20 @@ fn ends_link_attempt(event: &Event) -> bool {
     matches!(event, Event::LinkComplete { .. } | Event::LinkError(_) | Event::StaleStoreDetected)
 }
 
+fn ends_send_status(event: &Event, failed: Option<u64>) -> bool {
+    match event {
+        Event::SendComplete { .. } => true,
+        Event::DeliveryReceipt { timestamps, .. } => failed.is_some_and(|ts| timestamps.contains(&ts)),
+        _ => false,
+    }
+}
+
 fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, sigchat: &SigChat) {
     if ends_link_attempt(&event) {
         sigchat.set_busy_state(false);
+    }
+    if app.last_status.starts_with(SEND_STATUS) && ends_send_status(&event, app.failed_send) {
+        app.clear_status();
     }
     match event {
         Event::LinkUrl(url) => {
@@ -2208,7 +2222,8 @@ fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, si
                     timestamp
                 );
             }
-            app.set_persistent_status(format!("Send: {}", reason));
+            app.failed_send = timestamp;
+            app.set_persistent_status(format!("{SEND_STATUS}{reason}"));
         }
         Event::AccountInfo(Ok(Some(info))) => {
             app.account_query_pending = false;
@@ -3481,6 +3496,15 @@ mod tests {
             assert!(ends_link_attempt(&event), "{:?}", event);
         }
         assert!(!ends_link_attempt(&Event::LinkUrl("x".into())));
+    }
+
+    #[test]
+    fn the_reason_of_a_failed_send_goes_when_a_later_one_is_sent_or_it_arrived_after_all() {
+        let receipt = |timestamps| Event::DeliveryReceipt { timestamps, sender: String::new() };
+        assert!(ends_send_status(&Event::SendComplete { timestamp: 8 }, Some(7)));
+        assert!(ends_send_status(&receipt(vec![6, 7]), Some(7)));
+        assert!(!ends_send_status(&receipt(vec![6]), Some(7)), "a receipt for another message");
+        assert!(!ends_send_status(&Event::ReceiveStarted, Some(7)));
     }
 
     #[test]
