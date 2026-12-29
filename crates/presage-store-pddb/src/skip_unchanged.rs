@@ -15,8 +15,10 @@ impl KvBackend for SkipUnchanged {
     fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, Error> { self.inner.get(dict, key) }
 
     fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> {
-        if matches!(self.inner.get(dict, key), Ok(Some(stored)) if stored == value) {
-            return Ok(());
+        match self.inner.get(dict, key) {
+            Ok(Some(stored)) if stored == value => return Ok(()),
+            Ok(Some(stored)) if stored.is_empty() => self.inner.delete(dict, key)?,
+            _ => {}
         }
         self.inner.put(dict, key, value)
     }
@@ -92,6 +94,15 @@ mod tests {
         b.put("d", "empty", b"").unwrap();
         assert_eq!(storage.changes(), 3);
         assert_eq!(b.get("d", "empty").unwrap().as_deref(), Some(b"".as_slice()));
+    }
+
+    #[test]
+    fn a_record_that_reads_as_empty_is_deleted_before_it_is_written() {
+        let (storage, b) = make();
+        storage.records.put("d", "k", b"").unwrap();
+        b.put("d", "k", b"one").unwrap();
+        assert_eq!(storage.changes(), 2);
+        assert_eq!(b.get("d", "k").unwrap().as_deref(), Some(b"one".as_slice()));
     }
 
     #[test]
