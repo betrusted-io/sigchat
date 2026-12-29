@@ -146,6 +146,13 @@ struct AppStub {
     pddb: pddb::Pddb,
     bases_looked: Vec<Vec<String>>,
     draft: draft::Draft,
+    refused: Option<Refused>,
+}
+
+struct Refused {
+    thread: Uuid,
+    at: u64,
+    text: String,
 }
 
 impl AppStub {
@@ -185,6 +192,7 @@ impl AppStub {
             pddb: pddb::Pddb::new(),
             bases_looked: Vec::new(),
             draft: draft::Draft::default(),
+            refused: None,
         }
     }
 
@@ -241,6 +249,7 @@ impl AppStub {
         self.wipe_quit_pending = false;
         self.link_refused = false;
         self.account_unreadable = false;
+        self.refused = None;
     }
 
     fn status_base(&self) -> &'static str {
@@ -468,6 +477,13 @@ fn row_for(m: &ThreadMessage, store: &MessageStore, offset_ms: Option<i64>) -> T
     }
 }
 
+fn with_refused_line(mut rows: Vec<ThreadRow>, refused: Option<&Refused>, uuid: Uuid) -> Vec<ThreadRow> {
+    if let Some(r) = refused.filter(|r| r.thread == uuid) {
+        rows.push((SYSTEM_AUTHOR.to_string(), r.at, None, r.text.clone(), None));
+    }
+    rows_in_draw_order(rows)
+}
+
 fn log_thread_render(uuid: Uuid, ts: u64, header: Option<&str>, text: &str, footer: Option<&str>) {
     let dir = match (header, footer) {
         (Some(_), _) => "in",
@@ -557,9 +573,8 @@ fn open_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     sigchat.dialogue_set(Some(THREAD_DIALOGUE));
     sigchat.author_right_align("You");
     let offset_ms = app.tz_offset_ms;
-    let rows = rows_in_draw_order(
-        app.store.thread_messages(uuid).map(|m| row_for(m, &app.store, offset_ms)).collect(),
-    );
+    let rows = app.store.thread_messages(uuid).map(|m| row_for(m, &app.store, offset_ms)).collect();
+    let rows = with_refused_line(rows, app.refused.as_ref(), uuid);
     let mut prev_ts: Option<u64> = None;
     for (author, ts, header, text, footer) in rows {
         prev_ts = Some(post_row_with_date_separator(
@@ -595,14 +610,14 @@ fn open_pending_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     sigchat.dialogue_set(Some(THREAD_DIALOGUE));
     sigchat.author_right_align("You");
     let offset_ms = app.tz_offset_ms;
-    let rows = rows_in_draw_order(
-        app.reqs
-            .pending(uuid)
-            .map(|p| {
-                p.msgs.iter().map(|pm| row_for(&pm.to_thread_message(uuid), &app.store, offset_ms)).collect()
-            })
-            .unwrap_or_default(),
-    );
+    let rows = app
+        .reqs
+        .pending(uuid)
+        .map(|p| {
+            p.msgs.iter().map(|pm| row_for(&pm.to_thread_message(uuid), &app.store, offset_ms)).collect()
+        })
+        .unwrap_or_default();
+    let rows = with_refused_line(rows, app.refused.as_ref(), uuid);
     let mut prev_ts: Option<u64> = None;
     for (author, ts, header, text, footer) in rows {
         prev_ts = Some(post_row_with_date_separator(
@@ -835,12 +850,13 @@ fn overview_move(app: &mut AppStub, delta: isize) {
 
 fn overview_resolve(uuids: &[Uuid], idx: usize) -> Option<Uuid> { uuids.get(idx).copied() }
 
+fn selected(app: &AppStub) -> Option<Uuid> {
+    let last = app.overview_uuids.len().checked_sub(1)?;
+    overview_resolve(&app.overview_uuids, app.overview_sel.unwrap_or(last))
+}
+
 fn open_selected(app: &mut AppStub, sigchat: &SigChat) {
-    if app.overview_uuids.is_empty() {
-        return;
-    }
-    let idx = app.overview_sel.unwrap_or(app.overview_uuids.len() - 1);
-    if let Some(uuid) = overview_resolve(&app.overview_uuids, idx) {
+    if let Some(uuid) = selected(app) {
         open_thread(app, sigchat, uuid);
     }
 }
@@ -1613,9 +1629,10 @@ fn handle_compose(
     let uuid = match app.screen {
         Screen::Thread { uuid } => uuid,
         Screen::Home => {
-            open_selected(app, sigchat);
-            if matches!(app.screen, Screen::Thread { .. }) && !body.is_empty() {
-                show_not_sent(sigchat, &body);
+            match selected(app) {
+                Some(uuid) if !body.is_empty() => refuse_line(app, sigchat, uuid, OTHER_CHAT, &body),
+                Some(uuid) => open_thread(app, sigchat, uuid),
+                None => {}
             }
             return;
         }
@@ -1632,27 +1649,23 @@ fn handle_compose(
         return;
     }
     if !draft::typed_in(&keys, &line, uuid) {
-        open_thread(app, sigchat, uuid);
-        show_not_sent(sigchat, &body);
+        refuse_line(app, sigchat, uuid, OTHER_CHAT, &body);
         return;
     }
     if app.reqs.is_pending(uuid) {
         if app.reqs.pending(uuid).is_some_and(|p| p.is_group()) {
-            log::info!("compose into pending group request refused");
-            app.set_transient_hint("Group reply not supported yet");
-            app.render(sigchat);
+            refuse_line(app, sigchat, uuid, GROUP_CHAT, &body);
             return;
         }
         msgreq_accept_into_store(app, uuid, "compose");
         open_thread(app, sigchat, uuid);
     }
     if app.store.is_group_thread(uuid) {
-        log::info!("compose into group thread refused");
-        app.set_transient_hint("Group reply not supported yet");
-        app.render(sigchat);
+        refuse_line(app, sigchat, uuid, GROUP_CHAT, &body);
         return;
     }
     flush_holds(app, sigchat, FlushCause::Compose);
+    app.refused = None;
     let timestamp = unix_now_ms();
     if let Some(t) = entered_at {
         mark_at("send-enter", timestamp, t);
@@ -1686,10 +1699,13 @@ fn handle_compose(
     }
 }
 
-fn show_not_sent(sigchat: &SigChat, body: &str) {
-    log::info!("composed line may not be for this thread; not sent ({} bytes)", body.len());
-    sigchat.post_add(SYSTEM_AUTHOR, unix_now_ms(), &format!("Not sent, may not be for this chat:\n{body}"));
-    sigchat.redraw();
+const OTHER_CHAT: &str = "Not sent, may not be for this chat:";
+const GROUP_CHAT: &str = "Not sent, sigchat cannot write to groups yet:";
+
+fn refuse_line(app: &mut AppStub, sigchat: &SigChat, thread: Uuid, reason: &str, body: &str) {
+    log::info!("composed line refused, not sent ({} bytes)", body.len());
+    app.refused = Some(Refused { thread, at: unix_now_ms(), text: format!("{reason}\n{body}") });
+    open_thread(app, sigchat, thread);
 }
 
 fn unix_now_ms() -> u64 {
@@ -2678,6 +2694,19 @@ mod tests {
         let arrived = vec![draw_row("Bob", AUG13, "first"), draw_row("You", AUG13, "second")];
         let drawn: Vec<String> = rows_in_draw_order(arrived).into_iter().map(|r| r.3).collect();
         assert_eq!(drawn, ["first", "second"]);
+    }
+
+    #[test]
+    fn a_refused_line_is_drawn_again_in_its_own_chat_only() {
+        let (alice, bob) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let refused = Refused { thread: alice, at: 200, text: "Not sent".into() };
+        let rows = || vec![draw_row("Bob", 100, "before"), draw_row("Bob", 300, "after")];
+        let texts = |thread| {
+            let rows = with_refused_line(rows(), Some(&refused), thread);
+            rows.into_iter().map(|row| row.3).collect::<Vec<_>>()
+        };
+        assert_eq!(texts(alice), ["before", "Not sent", "after"]);
+        assert_eq!(texts(bob), ["before", "after"]);
     }
 
     #[test]
