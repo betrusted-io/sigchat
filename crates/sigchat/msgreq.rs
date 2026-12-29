@@ -663,6 +663,18 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_request_takes_the_profile_under_an_older_key_along() {
+        let backend = Arc::new(MockBackend::new());
+        let mut s = store_over(&backend);
+        s.buffer_pending(uuid_a(), msg("spam", 1), None);
+        save_sender(&backend, uuid_a());
+        let mut store = PddbStore::new(backend.clone());
+        block_on(store.upsert_profile_key(&uuid_a(), ProfileKey::create([2; 32]))).unwrap();
+        s.reject(uuid_a());
+        assert_eq!(contents(&backend), contents(&MockBackend::new()));
+    }
+
+    #[test]
     fn a_deleted_group_request_leaves_nothing_in_the_store() {
         let backend = Arc::new(MockBackend::new());
         let mut s = store_over(&backend);

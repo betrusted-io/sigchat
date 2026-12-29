@@ -158,6 +158,11 @@ impl PddbStore {
         self.backend.delete(DICT_PROFILES, &profile_dict_key(uuid, key))
     }
 
+    fn forget_profile_and_avatar(&self, uuid: Uuid, key: ProfileKey) -> Result<(), Error> {
+        self.forget_profile(uuid, key)?;
+        self.backend.delete(DICT_PROFILE_AVATARS, &profile_dict_key(uuid, key))
+    }
+
     pub fn forget_contacts(&self, uuids: &HashSet<Uuid>) -> Result<(), Error> {
         let stored = |dict: &str| -> Result<Vec<(Uuid, String)>, Error> {
             let keys = self.backend.list_keys(dict)?.into_iter();
@@ -169,8 +174,7 @@ impl PddbStore {
         for (uuid, dict_key) in stored(DICT_PROFILE_KEYS)? {
             let key = get_or_absent(&*self.backend, DICT_PROFILE_KEYS, &dict_key, deserialize_profile_key)?;
             if let Some(key) = key {
-                self.forget_profile(uuid, key)?;
-                self.backend.delete(DICT_PROFILE_AVATARS, &profile_dict_key(uuid, key))?;
+                self.forget_profile_and_avatar(uuid, key)?;
             }
             self.backend.delete(DICT_PROFILE_KEYS, &dict_key)?;
         }
@@ -246,6 +250,9 @@ impl ContentsStore for PddbStore {
         let prior = get_or_absent(&*self.backend, DICT_PROFILE_KEYS, &dict_key, deserialize_profile_key)?;
         let new_bytes = serialize_profile_key(&key)?;
         self.backend.put(DICT_PROFILE_KEYS, &dict_key, &new_bytes)?;
+        if let Some(old) = prior.filter(|old| *old != key) {
+            self.forget_profile_and_avatar(*uuid, old)?;
+        }
         Ok(prior.is_none())
     }
 
