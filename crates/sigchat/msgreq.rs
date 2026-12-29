@@ -213,16 +213,7 @@ impl RequestStore {
             }
         }
         self.states.insert(uuid, RequestState::Pending);
-        let mut dropped = None;
         if !self.pending.contains_key(&uuid) {
-            if self.arrivals.len() >= PENDING_REQUESTS_MAX {
-                dropped = self.arrivals.pop_front();
-            }
-            if let Some(oldest) = dropped {
-                self.pending.remove(&oldest);
-                self.states.remove(&oldest);
-                log::warn!("sigchat/msgreq: request list full; dropped the oldest request");
-            }
             self.arrivals.push_back(uuid);
         }
         let entry = self.pending.entry(uuid).or_insert_with(|| PendingRequest {
@@ -241,6 +232,12 @@ impl RequestStore {
             entry.msgs.remove(0);
         }
         entry.msgs.push(msg);
+        let full = self.arrivals.len() > PENDING_REQUESTS_MAX;
+        let dropped = self.arrivals.front().copied().filter(|_| full);
+        if let Some(oldest) = dropped {
+            self.reject(oldest);
+            log::warn!("sigchat/msgreq: request list full; dropped the oldest request");
+        }
         dropped
     }
 
@@ -659,6 +656,26 @@ mod tests {
         s.buffer_pending(uuid_a(), msg("spam", 1), None);
         save_sender(&backend, uuid_a());
         s.reject(uuid_a());
+        assert_eq!(contents(&backend), contents(&MockBackend::new()));
+    }
+
+    #[test]
+    fn a_request_pushed_off_the_list_takes_its_records_along() {
+        let backend = Arc::new(MockBackend::new());
+        let mut s = store_over(&backend);
+        save_sender(&backend, uuid_a());
+        let mut push = |request: Uuid, sender: Uuid| {
+            s.buffer_pending(request, PendingMsg { sender, ..msg("spam", 1) }, None);
+        };
+        push(uuid_a(), uuid_a());
+        for request in (1..PENDING_REQUESTS_MAX as u128).map(Uuid::from_u128) {
+            push(request, request);
+        }
+        push(group_thread(&GROUP), uuid_a());
+        assert_eq!(backend.list_keys("signal.contacts").unwrap().len(), 1, "wrote in the newest request");
+        for request in (100..100 + PENDING_REQUESTS_MAX as u128).map(Uuid::from_u128) {
+            push(request, request);
+        }
         assert_eq!(contents(&backend), contents(&MockBackend::new()));
     }
 
