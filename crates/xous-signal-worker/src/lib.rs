@@ -512,6 +512,21 @@ fn slow_retry_delay(failures: u32, refusals: &RefusalWatch) -> Option<Duration> 
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Told {
+    Nothing,
+    Connected,
+    Trouble,
+}
+
+fn tells_failure(told: Told, offline: bool, failures: u32) -> bool {
+    match told {
+        Told::Nothing if offline => failures >= FAILURES_UNTIL_NO_NETWORK,
+        Told::Nothing | Told::Connected => true,
+        Told::Trouble => false,
+    }
+}
+
 async fn network_came_up_within(delay: Duration, offline: bool, network_up: fn() -> bool) -> bool {
     let end = std::time::Instant::now() + delay;
     loop {
@@ -544,7 +559,7 @@ async fn manager_task(
         DrainProfiles,
     }
 
-    let mut announced = false;
+    let mut told = Told::Nothing;
 
     let mut consecutive_failures: u32 = 0;
 
@@ -692,26 +707,25 @@ async fn manager_task(
                          emitting Event::SignalAuthExpired",
                         refusals.count(),
                     );
-                    announced = false;
+                    told = Told::Trouble;
                     let _ = event_tx.send(Event::SignalAuthExpired(err_str)).await;
                     continue 'outer;
                 }
 
-                let report_at = if offline { FAILURES_UNTIL_NO_NETWORK } else { 1 };
-                if announced || consecutive_failures == report_at {
-                    announced = false;
+                if tells_failure(told, offline, consecutive_failures) {
+                    told = Told::Trouble;
                     let _ = event_tx.send(Event::ReceiveError(NOT_CONNECTED.to_string())).await;
                 }
                 continue 'outer;
             }
         };
 
-        if !announced {
+        if told != Told::Connected {
             log::info!("worker: manager_task — sending ReceiveStarted");
             if event_tx.send(Event::ReceiveStarted).await.is_err() {
                 return;
             }
-            announced = true;
+            told = Told::Connected;
         }
 
         let exit: PumpExit = loop {
@@ -877,7 +891,7 @@ async fn manager_task(
                     consecutive_failures,
                     reason,
                 );
-                announced = false;
+                told = Told::Trouble;
                 let text = match manager.last_identified_close_code().await {
                     Some(4409) => "this device's link was used elsewhere, still trying".to_string(),
                     _ => CONNECTION_ENDED.to_string(),

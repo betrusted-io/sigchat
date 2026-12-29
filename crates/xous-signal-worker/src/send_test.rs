@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -765,6 +765,28 @@ async fn network_up_server_unreachable(executor: &'static LocalExecutor<'static>
     assert!(events.is_empty(), "nothing is said while the network is not up yet");
     UP.store(true, Ordering::Relaxed);
     assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == NOT_CONNECTED));
+}
+
+#[test]
+fn a_network_that_comes_up_unseen_does_not_hide_the_failure() { on_big_stack(network_up_unseen); }
+
+async fn network_up_unseen(executor: &'static LocalExecutor<'static>) {
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let up = || ASKED.fetch_add(1, Ordering::Relaxed) >= 3;
+    let (log, http) = unreachable(|| false);
+    let (_ops, events) = start_on(executor, linked_store().await, http, up).await;
+    assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == NOT_CONNECTED));
+    assert_eq!(count(&log, "no connection"), 2, "a try without the network and one with it");
+}
+
+#[test]
+fn without_a_network_the_ninth_failure_is_told() {
+    let told_at = |told, offline| (1..=20).find(|n| tells_failure(told, offline, *n));
+    assert_eq!(told_at(Told::Nothing, true), Some(9));
+    assert_eq!(told_at(Told::Nothing, false), Some(1));
+    assert_eq!(told_at(Told::Connected, true), Some(1), "a lost connection is told at once");
+    assert_eq!(told_at(Told::Trouble, true), None, "it is told once");
+    assert_eq!(told_at(Told::Trouble, false), None);
 }
 
 const PNI_KYBER: &str = "signal.protocol.pni.kyber_prekey";
