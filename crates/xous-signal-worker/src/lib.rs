@@ -26,6 +26,7 @@ const OFFLINE_RETRY_DELAY: Duration = Duration::from_secs(120);
 const REFUSED_RETRY_DELAY: Duration = Duration::from_secs(600);
 const MAX_RESTART_DELAY: Duration = Duration::from_secs(300);
 const SESSION_WRITE_RETRY: Duration = Duration::from_secs(60);
+const SEND_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 240 });
 
 const RECEIPT_TIMESTAMPS_MAX: usize = 100;
 
@@ -1215,7 +1216,17 @@ async fn handle_send(
             content_body.clone(),
             timestamp,
         ));
-        let outcome = send_fut.catch_unwind().await;
+        let limit = async {
+            futures_timer::Delay::new(SEND_LIMIT).await;
+            None
+        };
+        let outcome = futures_lite::future::or(async { Some(send_fut.catch_unwind().await) }, limit).await;
+        let Some(outcome) = outcome else {
+            log::warn!("worker/send: ts={} no answer within {:?}", timestamp, SEND_LIMIT);
+            let deadline = std::time::Instant::now() + pending_grace;
+            pending_unconfirmed_sends.insert(timestamp, (recipient, deadline));
+            return;
+        };
         let pipeline_ms = pipeline_start.elapsed().as_millis() as u64;
         if matches!(outcome, Ok(Ok(()))) {
             mark("send-returned", timestamp);
