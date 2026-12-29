@@ -13,6 +13,8 @@ mod backend_pddb;
 mod buffering_backend;
 mod content;
 mod error;
+#[cfg(test)]
+mod new_session_test;
 mod protocol;
 #[cfg(feature = "pddb-backend")]
 mod put_truncate_smoke;
@@ -64,6 +66,8 @@ pub struct PddbStore {
 
     pub(crate) kyber_last_resort: Arc<Mutex<HashMap<(IdentityType, u32), bool>>>,
 
+    pub(crate) used_keys: Arc<Mutex<protocol::used_keys::UsedKeys>>,
+
     pub(crate) trust_new_identities: OnNewIdentity,
 }
 
@@ -75,6 +79,7 @@ impl PddbStore {
             session_cache: Arc::new(Mutex::new(HashMap::new())),
             session_dirty: Arc::new(Mutex::new(HashSet::new())),
             kyber_last_resort: Arc::new(Mutex::new(HashMap::new())),
+            used_keys: Default::default(),
             trust_new_identities: OnNewIdentity::Trust,
         }
     }
@@ -88,6 +93,7 @@ impl PddbStore {
             session_cache: Arc::new(Mutex::new(HashMap::new())),
             session_dirty: Arc::new(Mutex::new(HashSet::new())),
             kyber_last_resort: Arc::new(Mutex::new(HashMap::new())),
+            used_keys: Default::default(),
             trust_new_identities: OnNewIdentity::Trust,
         }
     }
@@ -131,6 +137,13 @@ impl PddbStore {
     pub fn session_dirty_len(&self) -> usize { self.session_dirty.lock().map(|d| d.len()).unwrap_or(0) }
 
     pub fn flush_sessions(&self) -> Result<usize, Error> {
+        let written = self.write_sessions()?;
+        let mut used = self.used_keys.lock().map_err(|_| Error::backend("used keys mutex poisoned"))?;
+        used.write(self)?;
+        Ok(written)
+    }
+
+    fn write_sessions(&self) -> Result<usize, Error> {
         use protocol::session_store::{backend_get_session_bundle, backend_put_session_bundle};
 
         let mut dirty =

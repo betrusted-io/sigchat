@@ -6,13 +6,16 @@ use super::{
     dict_prekey_bundle,
 };
 
-fn load_bundle(store: &PddbProtocolStore) -> Result<Vec<(u32, Vec<u8>)>, SignalProtocolError> {
+pub(super) fn load_bundle(store: &PddbProtocolStore) -> Result<Vec<(u32, Vec<u8>)>, SignalProtocolError> {
     let dict = dict_prekey_bundle(store.identity);
     Ok(backend_get_json_protocol::<Vec<(u32, Vec<u8>)>>(&*store.store.backend, &dict, PREKEY_BUNDLE_KEY)?
         .unwrap_or_default())
 }
 
-fn save_bundle(store: &PddbProtocolStore, bundle: &[(u32, Vec<u8>)]) -> Result<(), SignalProtocolError> {
+pub(super) fn save_bundle(
+    store: &PddbProtocolStore,
+    bundle: &[(u32, Vec<u8>)],
+) -> Result<(), SignalProtocolError> {
     let dict = dict_prekey_bundle(store.identity);
     backend_put_json_protocol(&*store.store.backend, &dict, PREKEY_BUNDLE_KEY, bundle, "encode prekey bundle")
 }
@@ -20,8 +23,11 @@ fn save_bundle(store: &PddbProtocolStore, bundle: &[(u32, Vec<u8>)]) -> Result<(
 #[async_trait(?Send)]
 impl PreKeyStore for PddbProtocolStore {
     async fn get_pre_key(&self, prekey_id: PreKeyId) -> Result<PreKeyRecord, SignalProtocolError> {
-        let bundle = load_bundle(self)?;
         let id: u32 = prekey_id.into();
+        if self.used_keys()?.one_time.contains(&(self.identity, id)) {
+            return Err(SignalProtocolError::InvalidPreKeyId);
+        }
+        let bundle = load_bundle(self)?;
         bundle
             .into_iter()
             .find(|(rid, _)| *rid == id)
@@ -42,14 +48,14 @@ impl PreKeyStore for PddbProtocolStore {
         } else {
             bundle.push((id, bytes));
         }
-        save_bundle(self, &bundle)
+        save_bundle(self, &bundle)?;
+        self.used_keys()?.one_time.remove(&(self.identity, id));
+        Ok(())
     }
 
     async fn remove_pre_key(&mut self, prekey_id: PreKeyId) -> Result<(), SignalProtocolError> {
-        let id: u32 = prekey_id.into();
-        let mut bundle = load_bundle(self)?;
-        bundle.retain(|(rid, _)| *rid != id);
-        save_bundle(self, &bundle)
+        self.used_keys()?.one_time.insert((self.identity, prekey_id.into()));
+        Ok(())
     }
 }
 

@@ -30,6 +30,7 @@ pub(super) fn store_envelope(
         known.remove(&(proto.identity, id.into()));
     }
     backend_put_json_protocol(&*proto.store.backend, &dict, &key, &envelope, "encode kyber envelope")?;
+    proto.used_keys()?.kyber.remove(&(proto.identity, id.into()));
     remember_last_resort(proto, id.into(), is_last_resort);
     Ok(())
 }
@@ -65,6 +66,9 @@ pub(super) fn load_envelope(
     proto: &PddbProtocolStore,
     id: KyberPreKeyId,
 ) -> Result<Option<KyberStored>, SignalProtocolError> {
+    if proto.used_keys()?.kyber.contains(&(proto.identity, id.into())) {
+        return Ok(None);
+    }
     let dict = dict_kyber_prekey(proto.identity);
     let key = u32::from(id).to_string();
     backend_get_json_protocol(&*proto.store.backend, &dict, &key)
@@ -98,24 +102,23 @@ impl KyberPreKeyStore for PddbProtocolStore {
         let envelope =
             load_envelope(self, kyber_prekey_id)?.ok_or(SignalProtocolError::InvalidKyberPreKeyId)?;
 
+        let mut used = self.used_keys()?;
         if envelope.is_last_resort {
             let dict = dict_kyber_meta(self.identity);
             let key = format!("{}.{}", u32::from(kyber_prekey_id), u32::from(ec_prekey_id));
             let new_base_bytes = base_key.serialize();
 
-            if let Some(prior) = self.store.backend.get(&dict, &key).map_err(protocol_backend_err)? {
-                if prior == new_base_bytes.as_ref() {
-                    return Err(SignalProtocolError::InvalidMessage(
-                        CiphertextMessageType::PreKey,
-                        "reused base key",
-                    ));
-                }
+            let stored = self.store.backend.get(&dict, &key).map_err(protocol_backend_err)?;
+            let held = used.base_keys.get(&(self.identity, key.clone())).map(|base_key| base_key.as_ref());
+            if held.or(stored.as_deref()) == Some(new_base_bytes.as_ref()) {
+                return Err(SignalProtocolError::InvalidMessage(
+                    CiphertextMessageType::PreKey,
+                    "reused base key",
+                ));
             }
-            self.store.backend.put(&dict, &key, &new_base_bytes).map_err(protocol_backend_err)?;
+            used.base_keys.insert((self.identity, key), new_base_bytes);
         } else {
-            let dict = dict_kyber_prekey(self.identity);
-            let key = u32::from(kyber_prekey_id).to_string();
-            self.store.backend.delete(&dict, &key).map_err(protocol_backend_err)?;
+            used.kyber.insert((self.identity, kyber_prekey_id.into()));
         }
 
         Ok(())
@@ -347,6 +350,7 @@ mod tests {
 
         let base_key = KeyPair::generate(&mut rand::rng()).public_key;
         block_on(keys.mark_kyber_pre_key_used(2.into(), 1.into(), &base_key)).unwrap();
+        store.flush_sessions().unwrap();
         assert_eq!(assert_same_twice(&keys).all, 3, "a used key");
 
         block_on(keys.remove_kyber_pre_key(4.into())).unwrap();

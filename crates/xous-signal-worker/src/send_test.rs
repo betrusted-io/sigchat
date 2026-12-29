@@ -1016,7 +1016,7 @@ async fn stop_after_ack(
 }
 
 #[test]
-fn a_stop_before_a_new_session_is_written_loses_its_messages() { on_big_stack(stop_in_new_session); }
+fn a_stop_before_a_new_session_is_written_loses_no_message() { on_big_stack(stop_in_new_session); }
 
 async fn stop_in_new_session(executor: &'static LocalExecutor<'static>) {
     let records = Arc::new(MockBackend::new());
@@ -1026,13 +1026,14 @@ async fn stop_in_new_session(executor: &'static LocalExecutor<'static>) {
     let last = message_from(&store, OTHER, 2, text_message("from another")).await;
     stop_after_ack(executor, &records, first.clone(), "first").await;
     assert!(records.list_keys(SESSIONS).unwrap().is_empty(), "the session is lost");
-    assert!(records.get("signal.protocol.aci.kyber_prekey", "1").unwrap().is_none(), "so is its prekey");
+    assert!(records.get("signal.protocol.aci.kyber_prekey", "1").unwrap().is_some(), "its prekey is not");
 
-    let restarted = PddbStore::new_buffering(records);
-    let (log, _ops, events) = start(executor, restarted, vec![vec![first, second, last]]).await;
-    assert_eq!(next_text(&events).await, "from another", "neither message can be read");
-    wait_for(&log, "ack 8", 3).await;
-    assert_eq!(count(&log, "ack 8"), 3, "the server is told that all three arrived");
+    let restarted = PddbStore::new_buffering(records.clone());
+    let envelopes = vec![first.clone(), second, first, last];
+    let (_log, _ops, events) = start(executor, restarted, vec![envelopes]).await;
+    assert_eq!(next_text(&events).await, "first", "sent again, it can be read");
+    assert_eq!(next_text(&events).await, "second");
+    assert_eq!(next_text(&events).await, "from another", "a message that was read is not shown twice");
 }
 
 #[test]

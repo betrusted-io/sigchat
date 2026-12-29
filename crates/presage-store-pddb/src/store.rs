@@ -29,6 +29,9 @@ impl Store for PddbStore {
         if let Ok(mut last_resort) = self.kyber_last_resort.lock() {
             last_resort.clear();
         }
+        if let Ok(mut used) = self.used_keys.lock() {
+            *used = Default::default();
+        }
 
         Ok(())
     }
