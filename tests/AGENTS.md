@@ -57,6 +57,12 @@ ends at once with 5 and runs no further tier.
 value under another name, or inside a struct printed with `{:?}`, is not
 seen.
 
+For the chat library in `../xous-core/libs/chat` it works the other way
+round: every value in a log call must be on the list `HARMLESS`, or the
+line must begin with one of the texts in `CHAT_TEXT`, which
+`log_filter.rs` withholds on the device. When a newer xous-core makes it
+fail, look at what the new value holds before you add its name.
+
 ## `hosted/`
 
 `drive_link.py` presses these keys:
