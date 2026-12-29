@@ -121,6 +121,12 @@ class DeviceScripts(unittest.TestCase):
                 self.assertNotIn("still running", out)
                 self.assertNotIn("continues", out)
 
+    def test_silent_at_the_time_limit_is_not_a_running_flash(self):
+        code, out = self.run_script("flash-via-pi.sh", FLASH_TIMEOUT="1", POLL_INTERVAL="0.4", LOSE="; echo '---'")
+        self.assertEqual(code, 1, out)
+        self.assertIn("whether it still runs is not known", out)
+        self.assertNotIn("still running", out)
+
     def test_missing_session_is_a_failed_start(self):
         code, out = self.run_script("flash-via-pi.sh", NO_START="1")
         self.assertEqual(code, 1, out)

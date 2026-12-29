@@ -124,6 +124,7 @@ while (( ELAPSED < FLASH_TIMEOUT )); do
 done
 
 if (( ELAPSED >= FLASH_TIMEOUT )); then
+    (( MISS == 0 )) || lost "while waiting for the flash; whether it still runs is not known"
     echo "ERROR: flash still running after ${FLASH_TIMEOUT}s. NOT killing it —" >&2
     echo "interrupting a mid-write flash is brick-adjacent. Inspect with:" >&2
     echo "  ssh $PI_HOST 'screen -ls; tail -30 $FLASH_LOG'" >&2
