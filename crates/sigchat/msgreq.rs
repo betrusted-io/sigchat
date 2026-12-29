@@ -387,6 +387,18 @@ mod tests {
     }
 
     #[test]
+    fn a_group_members_name_reaches_that_members_rows_in_a_request() {
+        let mut r = fresh();
+        for (sender, ts) in [(uuid_a(), 100), (uuid_b(), 200)] {
+            let m = PendingMsg { author_label: sender.to_string(), ..group_msg(sender, ts) };
+            r.buffer_pending(group_thread(&GROUP), m, None);
+        }
+        assert!(r.resolve_author_labels(uuid_a(), "Alice"));
+        let msgs = &r.pending(group_thread(&GROUP)).unwrap().msgs;
+        assert_eq!((&msgs[0].author_label, &msgs[1].author_label), (&"Alice".into(), &uuid_b().to_string()));
+    }
+
+    #[test]
     fn resolve_author_labels_reports_no_change_when_nothing_matches() {
         let mut r = fresh();
         r.buffer_pending(uuid_a(), msg("hi", 100), None);

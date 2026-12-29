@@ -692,6 +692,17 @@ mod tests {
     }
 
     #[test]
+    fn a_group_members_name_reaches_that_members_rows_only() {
+        let mut s = store();
+        let group = Uuid::from_u128(7);
+        s.push_incoming(group, uuid_a().to_string(), "from Alice".into(), 100, true);
+        s.push_incoming(group, uuid_b().to_string(), "from Bob".into(), 200, true);
+        assert!(s.resolve_author_labels(uuid_a(), "Alice"));
+        let labels: Vec<_> = s.thread_messages(group).map(|m| m.author_label.clone()).collect();
+        assert_eq!(labels, ["Alice".to_string(), uuid_b().to_string()]);
+    }
+
+    #[test]
     fn clear_wipes_messages_and_dialogues() {
         let mut s = store();
         s.push_incoming(uuid_a(), "Alice".into(), "hi".into(), 100, false);
