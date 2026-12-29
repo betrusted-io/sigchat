@@ -29,6 +29,7 @@ use crate::msgreq::{GateOutcome, PendingMsg, RequestStore, gate_decision};
 
 const OWN: &str = "00000000-0000-4000-8000-000000000001";
 const PEER: &str = "00000000-0000-4000-8000-000000000003";
+const SILENT: &str = "00000000-0000-4000-8000-00000000000d";
 const GROUP_CREDENTIALS: &str = "/v1/certificate/auth/group";
 const PREKEY_COUNT: &str = "/v2/keys?identity=ACI";
 const PROFILE_KEYS: &str = "signal.profile_keys";
@@ -118,6 +119,9 @@ fn serve(
         let req = msg.request.unwrap();
         let (verb, path) = (req.verb.unwrap(), req.path.unwrap());
         log.lock().unwrap().push(format!("{name} {verb} {path}"));
+        if path == format!("/v1/messages/{SILENT}") {
+            continue;
+        }
         let body = match path.as_str() {
             p if p.starts_with("/v1/messages/") => br#"{"needsSync":false}"#.to_vec(),
             p if p.starts_with("/v2/keys/0") => keys(),
@@ -1154,4 +1158,18 @@ async fn damaged_sender_key(executor: &'static LocalExecutor<'static>) {
     let sealed = group_encrypt(&mut keys, &peer, group, b"to the group", &mut rng).await.unwrap();
     let opened = group_decrypt(sealed.serialized(), &mut store.aci_protocol_store(), &peer).await;
     assert_eq!(opened.unwrap(), b"to the group");
+}
+
+#[test]
+fn a_send_without_an_answer_ends_and_the_next_one_goes_out() { on_big_stack(send_without_answer); }
+
+async fn send_without_answer(executor: &'static LocalExecutor<'static>) {
+    let (log, ops, events) = start(executor, linked_store().await, vec![]).await;
+    let send = |recipient: &str, timestamp| {
+        WorkerOp::Send(InnerSend { recipient: recipient.into(), body: "hi".into(), timestamp })
+    };
+    ops.send(send(SILENT, 1)).await.unwrap();
+    ops.send(send(PEER, 2)).await.unwrap();
+    assert!(matches!(next_event(&events).await, Event::SendComplete { timestamp: 2 }));
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{SILENT}")), 1, "sent once");
 }
