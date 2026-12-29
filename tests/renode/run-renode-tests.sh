@@ -99,6 +99,7 @@ if [ ! -d "$xous_core_dir" ]; then
 fi
 
 elf="$repo_root/target/riscv32imac-unknown-xous-elf/release/sigchat"
+built_features=""
 
 ensure_image() {
     local features="$1" image_features="${2:-}"
@@ -106,9 +107,12 @@ ensure_image() {
         echo "==> SKIP_BUNDLE=1: booting the existing xous.img as-is (expected features: $features — NOT verified)"
         return 0
     fi
-    echo "==> building sigchat (rv32, --features $features)"
-    ( cd "$repo_root" && cargo build --target riscv32imac-unknown-xous-elf --release \
-        -p sigchat --features "$features" )
+    if [ "$features" != "$built_features" ]; then
+        echo "==> building sigchat (rv32, --features $features)"
+        ( cd "$repo_root" && cargo build --target riscv32imac-unknown-xous-elf --release \
+            -p sigchat --features "$features" )
+        built_features="$features"
+    fi
     local apps_rs="$xous_core_dir/services/gam/src/apps.rs"
     if [ ! -f "$apps_rs" ] || ! grep -q '\bAPP_NAME_SIGCHAT\b' "$apps_rs"; then
         echo "error: $apps_rs missing or lacks APP_NAME_SIGCHAT." >&2

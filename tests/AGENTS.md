@@ -112,6 +112,9 @@ so `sigchat-smoke` needs no key.
 
 `run-renode-tests.sh`:
 
+- It builds sigchat once and uses that program in every image. Bundling
+  writes generated sources of xous-core again, so cargo would otherwise build
+  it anew for each robot.
 - It bundles in every run, unless `SKIP_BUNDLE=1`. An image kept from an
   earlier run could hold an old kernel. `SKIP_BUNDLE=1` does not check that
   the image fits the robot.
