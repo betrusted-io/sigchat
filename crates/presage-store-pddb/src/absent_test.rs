@@ -52,6 +52,7 @@ impl Kind {
 struct Storage {
     records: MockBackend,
     unreadable: AtomicBool,
+    damaged_page: Mutex<Option<(String, String)>>,
     refuse_next_put: AtomicBool,
     changes: AtomicUsize,
 }
@@ -61,6 +62,15 @@ impl Storage {
         self.changes.fetch_add(1, Ordering::Relaxed);
         &self.records
     }
+
+    fn damage(&self, dict: &str, key: &str) {
+        *self.damaged_page.lock().unwrap() = Some((dict.into(), key.into()));
+    }
+
+    fn is_damaged(&self, dict: &str, key: &str) -> bool {
+        let damaged = self.damaged_page.lock().unwrap();
+        damaged.as_ref().is_some_and(|(d, k)| (d.as_str(), k.as_str()) == (dict, key))
+    }
 }
 
 impl KvBackend for Storage {
@@ -68,12 +78,18 @@ impl KvBackend for Storage {
         if self.unreadable.load(Ordering::Relaxed) {
             return Err(Error::backend("unreadable"));
         }
+        if self.is_damaged(dict, key) {
+            return Err(Error::Unreadable("damaged page".into()));
+        }
         self.records.get(dict, key)
     }
 
     fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> {
         if self.refuse_next_put.swap(false, Ordering::Relaxed) {
             return Err(Error::backend("refused"));
+        }
+        if self.is_damaged(dict, key) {
+            *self.damaged_page.lock().unwrap() = None;
         }
         self.change().put(dict, key, value)
     }
@@ -256,6 +272,23 @@ fn a_damaged_record_reads_as_absent_until_the_next_write() {
             assert_eq!(warnings_of(|| read(&storage, kind)), (Ok(true), vec![]), "{what}: written again");
         }
         storage.put(&dict, key, &whole).unwrap();
+    }
+}
+
+#[test]
+fn a_record_on_a_damaged_page_reads_as_absent_until_the_next_write() {
+    let _alone = DAMAGED_READS.lock().unwrap();
+    let storage = filled();
+    for kind in KINDS {
+        let (dict, key) = kind.place();
+        storage.damage(&dict, key);
+        let (found, warnings) = warnings_of(|| read(&storage, kind));
+        assert_eq!(found, Ok(false), "{kind:?}");
+        assert_eq!(warnings.len(), 1, "{kind:?}: {warnings:?}");
+        assert!(warnings[0].contains(&dict) && !warnings[0].contains(PEER), "{kind:?}: {warnings:?}");
+
+        write(&PddbStore::new(storage.clone()), kind);
+        assert_eq!(warnings_of(|| read(&storage, kind)), (Ok(true), vec![]), "{kind:?}: written again");
     }
 }
 
@@ -472,6 +505,8 @@ fn a_damaged_registration_or_identity_is_an_error() {
             expected[i] = true;
             assert_eq!(is_error(), expected, "{dict} {key}, {} of {n} bytes", bytes.len());
         }
+        storage.damage(dict, key);
+        assert!(is_error()[i], "{dict} {key} on a damaged page");
         storage.put(dict, key, &whole).unwrap();
     }
 }

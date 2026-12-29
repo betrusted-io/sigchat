@@ -292,6 +292,9 @@ impl<'a> Read for KeyHandle<'a> {
             PddbRetcode::AccessDenied => {
                 Err(io::Error::new(io::ErrorKind::PermissionDenied, "access denied"))
             }
+            PddbRetcode::InternalError => {
+                Err(io::Error::new(io::ErrorKind::InvalidData, "the stored data is damaged"))
+            }
             other => Err(io::Error::other(format!("ReadKey retcode {:?}", other))),
         }
     }

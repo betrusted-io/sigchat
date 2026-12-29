@@ -5,6 +5,9 @@ pub enum Error {
     #[error("kv backend: {0}")]
     Backend(String),
 
+    #[error("unreadable record: {0}")]
+    Unreadable(String),
+
     #[error("encode: {0}")]
     Encode(String),
 

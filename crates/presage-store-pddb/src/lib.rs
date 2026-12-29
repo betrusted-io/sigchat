@@ -205,8 +205,14 @@ pub(crate) fn get_or_absent<T, E>(
     key: &str,
     decode: impl FnOnce(&[u8]) -> Result<T, E>,
 ) -> Result<Option<T>, Error> {
-    let Some(bytes) = backend.get(dict, key)? else {
-        return Ok(None);
+    let bytes = match backend.get(dict, key) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(None),
+        Err(Error::Unreadable(e)) => {
+            tracing::warn!("{dict}/{}: {e}, read as absent", log_id(key));
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
     };
     let record = decode(&bytes).ok();
     if record.is_none() {
