@@ -150,6 +150,10 @@ impl PddbStore {
         get_or_absent(&*self.backend, DICT_CONTACTS, dict_key, |bytes| serde_json::from_slice(bytes))
     }
 
+    fn stored_group(&self, dict_key: &str) -> Result<Option<Group>, Error> {
+        get_or_absent(&*self.backend, DICT_GROUPS, dict_key, |bytes| serde_json::from_slice(bytes))
+    }
+
     pub fn forget_profile(&self, uuid: Uuid, key: ProfileKey) -> Result<(), Error> {
         self.backend.delete(DICT_PROFILES, &profile_dict_key(uuid, key))
     }
@@ -181,9 +185,7 @@ impl PddbStore {
     pub fn group_members(&self) -> Result<Vec<(GroupMasterKeyBytes, Vec<Uuid>)>, Error> {
         let mut groups = Vec::new();
         for dict_key in self.backend.list_keys(DICT_GROUPS)? {
-            let group = get_or_absent(&*self.backend, DICT_GROUPS, &dict_key, |bytes| {
-                serde_json::from_slice::<Group>(bytes)
-            })?;
+            let group = self.stored_group(&dict_key)?;
             let members = group.map(|g| g.members.into_iter().map(|m| m.aci.into()).collect());
             groups.push((parse_hex_master_key(&dict_key)?, members.unwrap_or_default()));
         }
@@ -241,7 +243,7 @@ impl ContentsStore for PddbStore {
 
     async fn upsert_profile_key(&mut self, uuid: &Uuid, key: ProfileKey) -> Result<bool, Error> {
         let dict_key = uuid.to_string();
-        let prior = self.backend.get(DICT_PROFILE_KEYS, &dict_key)?;
+        let prior = get_or_absent(&*self.backend, DICT_PROFILE_KEYS, &dict_key, deserialize_profile_key)?;
         let new_bytes = serialize_profile_key(&key)?;
         self.backend.put(DICT_PROFILE_KEYS, &dict_key, &new_bytes)?;
         Ok(prior.is_none())
@@ -249,10 +251,7 @@ impl ContentsStore for PddbStore {
 
     async fn profile_key(&self, service_id: &ServiceId) -> Result<Option<ProfileKey>, Error> {
         let dict_key = service_id.raw_uuid().to_string();
-        match self.backend.get(DICT_PROFILE_KEYS, &dict_key)? {
-            Some(bytes) => deserialize_profile_key(&bytes).map(Some),
-            None => Ok(None),
-        }
+        get_or_absent(&*self.backend, DICT_PROFILE_KEYS, &dict_key, deserialize_profile_key)
     }
 
     async fn clear_profiles(&mut self) -> Result<(), Error> {
@@ -287,8 +286,7 @@ impl ContentsStore for PddbStore {
     }
 
     async fn contact_by_id(&self, id: &ServiceId) -> Result<Option<Contact>, Error> {
-        let dict_key = id.raw_uuid().to_string();
-        backend_get_json(&*self.backend, DICT_CONTACTS, &dict_key)
+        self.stored_contact(&id.raw_uuid().to_string())
     }
 
     async fn clear_contacts(&mut self) -> Result<(), Error> {
@@ -323,8 +321,7 @@ impl ContentsStore for PddbStore {
     }
 
     async fn group(&self, master_key: GroupMasterKeyBytes) -> Result<Option<Group>, Error> {
-        let dict_key = group_key(&master_key);
-        backend_get_json(&*self.backend, DICT_GROUPS, &dict_key)
+        self.stored_group(&group_key(&master_key))
     }
 
     async fn save_group_avatar(

@@ -4,9 +4,10 @@ use std::sync::{Arc, Mutex};
 
 use futures_lite::future::block_on;
 use presage::libsignal_service::pre_keys::{KyberPreKeyStoreExt, PreKeysStore};
-use presage::libsignal_service::prelude::{MasterKey, SessionStoreExt};
+use presage::libsignal_service::prelude::{MasterKey, ProfileKey, SessionStoreExt};
 use presage::libsignal_service::protocol::*;
-use presage::store::{StateStore, Store};
+use presage::model::{contacts::Contact, groups::Group};
+use presage::store::{ContentsStore, StateStore, Store};
 use rand::{RngCore, SeedableRng, rngs::StdRng};
 use tracing::field::{Field, Visit};
 use tracing::span;
@@ -22,8 +23,18 @@ use crate::{Error, KvBackend, MockBackend, PddbStore, state};
 pub(crate) static DAMAGED_READS: Mutex<()> = Mutex::new(());
 
 const PEER: &str = "00000000-0000-4000-8000-000000000003";
-const KINDS: [Kind; 6] =
-    [Kind::Session, Kind::Certificate, Kind::OneTime, Kind::Signed, Kind::LastResort, Kind::Kyber];
+const GROUP: [u8; 32] = [7; 32];
+const KINDS: [Kind; 9] = [
+    Kind::Session,
+    Kind::Certificate,
+    Kind::OneTime,
+    Kind::Signed,
+    Kind::LastResort,
+    Kind::Kyber,
+    Kind::ProfileKey,
+    Kind::Contact,
+    Kind::Group,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
@@ -33,6 +44,9 @@ enum Kind {
     Signed,
     LastResort,
     Kyber,
+    ProfileKey,
+    Contact,
+    Group,
 }
 
 impl Kind {
@@ -44,6 +58,11 @@ impl Kind {
             Kind::Signed => (dict_signed_prekey(Aci), "5"),
             Kind::LastResort => (dict_kyber_prekey(Aci), "6"),
             Kind::Kyber => (dict_kyber_prekey(Aci), "7"),
+            Kind::ProfileKey => ("signal.profile_keys".into(), PEER),
+            Kind::Contact => ("signal.contacts".into(), PEER),
+            Kind::Group => {
+                ("signal.groups".into(), "0707070707070707070707070707070707070707070707070707070707070707")
+            }
         }
     }
 }
@@ -145,6 +164,35 @@ fn peer() -> ProtocolAddress { ProtocolAddress::new(PEER.into(), DeviceId::new(1
 
 fn peer_id() -> ServiceId { ServiceId::parse_from_service_id_string(PEER).unwrap() }
 
+fn contact() -> Contact {
+    Contact {
+        uuid: PEER.parse().unwrap(),
+        phone_number: None,
+        name: "Bill".into(),
+        verified: Default::default(),
+        profile_key: vec![1; 32],
+        expire_timer: 0,
+        expire_timer_version: 1,
+        inbox_position: 0,
+        avatar: None,
+    }
+}
+
+fn group() -> Group {
+    Group {
+        title: "party".into(),
+        avatar: String::new(),
+        disappearing_messages_timer: None,
+        access_control: None,
+        revision: 1,
+        members: vec![],
+        pending_members: vec![],
+        requesting_members: vec![],
+        invite_link_password: vec![],
+        description: None,
+    }
+}
+
 fn write(store: &PddbStore, kind: Kind) {
     let mut rng = rand::rng();
     let mut keys = store.aci_protocol_store();
@@ -191,6 +239,12 @@ fn write(store: &PddbStore, kind: Kind) {
                 keys.store_last_resort_kyber_pre_key(6.into(), &kyber(6)).await.unwrap();
             }
             Kind::Kyber => keys.save_kyber_pre_key(7.into(), &kyber(7)).await.unwrap(),
+            Kind::ProfileKey => {
+                let key = ProfileKey::create([1; 32]);
+                store.clone().upsert_profile_key(&PEER.parse().unwrap(), key).await.unwrap();
+            }
+            Kind::Contact => store.clone().save_contact(&contact()).await.unwrap(),
+            Kind::Group => store.save_group(GROUP, group()).await.unwrap(),
         }
     })
 }
@@ -217,6 +271,13 @@ fn read(storage: &Arc<Storage>, kind: Kind) -> Result<bool, String> {
             Kind::Signed => found(keys.get_signed_pre_key(5.into()).await.map(|_| ())),
             Kind::LastResort => found(keys.get_kyber_pre_key(6.into()).await.map(|_| ())),
             Kind::Kyber => found(keys.get_kyber_pre_key(7.into()).await.map(|_| ())),
+            Kind::ProfileKey => {
+                store.profile_key(&peer_id()).await.map(|k| k.is_some()).map_err(|e| e.to_string())
+            }
+            Kind::Contact => {
+                store.contact_by_id(&peer_id()).await.map(|c| c.is_some()).map_err(|e| e.to_string())
+            }
+            Kind::Group => store.group(GROUP).await.map(|g| g.is_some()).map_err(|e| e.to_string()),
         }
     })
 }

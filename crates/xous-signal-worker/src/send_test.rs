@@ -31,6 +31,7 @@ const OWN: &str = "00000000-0000-4000-8000-000000000001";
 const PEER: &str = "00000000-0000-4000-8000-000000000003";
 const GROUP_CREDENTIALS: &str = "/v1/certificate/auth/group";
 const PREKEY_COUNT: &str = "/v2/keys?identity=ACI";
+const PROFILE_KEYS: &str = "signal.profile_keys";
 
 type Log = Arc<Mutex<Vec<String>>>;
 type Envelopes = Arc<Mutex<VecDeque<Vec<Vec<u8>>>>>;
@@ -190,6 +191,20 @@ fn profile() -> Vec<u8> {
     let name = ProfileCipher::new(ProfileKey::create([1; 32])).encrypt_name(name, &mut rand::rng()).unwrap();
     serde_json::to_vec(&serde_json::json!({"name": BASE64_STANDARD.encode(name), "capabilities": {}}))
         .unwrap()
+}
+
+fn bill() -> presage::model::contacts::Contact {
+    presage::model::contacts::Contact {
+        uuid: PEER.parse().unwrap(),
+        phone_number: Some("+390555550100".parse().unwrap()),
+        name: "Bill".into(),
+        verified: Default::default(),
+        profile_key: vec![1; 32],
+        expire_timer: 0,
+        expire_timer_version: 2,
+        inbox_position: 0,
+        avatar: None,
+    }
 }
 
 async fn message_from_peer(store: &PddbStore) -> Vec<u8> {
@@ -572,18 +587,7 @@ fn the_numbers_of_the_account_and_of_a_sender_are_plain() { on_big_stack(plain_n
 
 async fn plain_numbers(_: &'static LocalExecutor<'static>) {
     let mut store = linked_store().await;
-    let contact = presage::model::contacts::Contact {
-        uuid: PEER.parse().unwrap(),
-        phone_number: Some("+390555550100".parse().unwrap()),
-        name: "Bill".into(),
-        verified: Default::default(),
-        profile_key: vec![1; 32],
-        expire_timer: 0,
-        expire_timer_version: 2,
-        inbox_position: 0,
-        avatar: None,
-    };
-    store.save_contact(&contact).await.unwrap();
+    store.save_contact(&bill()).await.unwrap();
     let messages = vec![vec![message_from_peer(&store).await]];
     let envelopes = Arc::new(Mutex::new(messages.into()));
     let http = Arc::new(FakeServer { log: Log::default(), envelopes });
@@ -903,7 +907,7 @@ fn a_deleted_request_leaves_only_the_keys_of_the_encryption() { on_big_stack(del
 async fn deleted_request(executor: &'static LocalExecutor<'static>) {
     let backend = Arc::new(MockBackend::new());
     let store = linked_store_on(backend.clone()).await;
-    backend.delete_dict("signal.profile_keys").unwrap();
+    backend.delete_dict(PROFILE_KEYS).unwrap();
     let text = |body: &str| DataMessage {
         body: Some(body.into()),
         timestamp: Some(1),
@@ -1078,4 +1082,41 @@ async fn stop_in_known_session(executor: &'static LocalExecutor<'static>) {
     let (_log, _ops, events) = start(executor, restarted, vec![vec![second, third]]).await;
     assert_eq!(next_text(&events).await, "second", "sent again, it can be read");
     assert_eq!(next_text(&events).await, "third");
+}
+
+#[test]
+fn a_damaged_profile_key_does_not_stop_a_send() { on_big_stack(damaged_profile_key_send); }
+
+async fn damaged_profile_key_send(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(MockBackend::new());
+    let store = linked_store_on(backend.clone()).await;
+    backend.put(PROFILE_KEYS, PEER, &[]).unwrap();
+    let (log, ops, events) = start(executor, store, vec![]).await;
+    send_completes(&ops, &events).await;
+    assert_eq!(count(&log, &format!("signed-in PUT /v1/messages/{PEER}")), 1, "sent without a seal");
+}
+
+#[test]
+fn the_next_message_replaces_a_damaged_profile_key() {
+    on_big_stack(|e| damaged_record_of_a_contact(e, PROFILE_KEYS));
+}
+
+#[test]
+fn the_next_message_replaces_a_damaged_contact() {
+    on_big_stack(|e| damaged_record_of_a_contact(e, "signal.contacts"));
+}
+
+async fn damaged_record_of_a_contact(executor: &'static LocalExecutor<'static>, dict: &str) {
+    let backend = Arc::new(MockBackend::new());
+    let mut store = linked_store_on(backend.clone()).await;
+    store.save_contact(&bill()).await.unwrap();
+    let envelope = message_from_peer(&store).await;
+    backend.put(dict, PEER, &[]).unwrap();
+    let (_log, _ops, events) = start(executor, store, vec![vec![envelope]]).await;
+    assert!(matches!(next_event(&events).await, Event::Message { body, .. } if body == "hi"));
+    let end = Instant::now() + Duration::from_secs(10);
+    while backend.get(dict, PEER).unwrap().unwrap().is_empty() && Instant::now() < end {
+        futures_timer::Delay::new(Duration::from_millis(10)).await;
+    }
+    assert!(!backend.get(dict, PEER).unwrap().unwrap().is_empty(), "{dict} is still damaged");
 }
