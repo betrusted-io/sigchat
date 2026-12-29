@@ -21,6 +21,7 @@ cd "$HOME" && exec bash -c "$*"
 """,
     "scp": """#!/bin/bash
 cp "$1" "$HOME/${2#*:~/}"
+[ -z "${DAMAGE_COPY:-}" ] || echo more >> "$HOME/${2#*:~/}"
 """,
     "lsusb": """#!/bin/bash
 echo 'ID 1209:5bf0'
@@ -28,8 +29,13 @@ echo 'ID 1209:5bf0'
     "screen": """#!/bin/bash
 echo "$*" >> "$HOME/screen-calls"
 case "$*" in
-    -ls) printf 'There is a screen on:\\n\\t12.uart\\t(Detached)\\n' ;;
-    -dmS*) [ -n "${NO_START:-}" ] || "${@:3}" ;;
+    -ls)
+        printf 'There is a screen on:\\n\\t12.uart\\t(Detached)\\n'
+        [ -z "${HOLD_AFTER_COPY:-}" ] || ! ls "$HOME"/xous-flash/xous.img.* > /dev/null 2>&1 ||
+            printf '\\t13.sigchat_flash_hold\\t(Detached)\\n' ;;
+    -dmS*)
+        [ -z "${DAMAGE_AT_LAUNCH:-}" ] || echo more >> "$(ls "$HOME"/xous-flash/xous.img.*)"
+        [ -n "${NO_START:-}" ] || "${@:3}" ;;
     *paste*) echo 'injecting key' >> "$HOME/uart-logs/precursor-uart.log" ;;
 esac
 """,
@@ -107,6 +113,17 @@ class DeviceScripts(unittest.TestCase):
                     self.assertEqual(code, 1, out)
                     self.assertIn(message, out)
                     self.assertEqual(self.calls("update-calls"), "")
+
+    def test_no_flash_if_something_changed_after_the_copy(self):
+        for name, message in (("DAMAGE_COPY", "hash mismatch: the Pi's copy is"),
+                              ("HOLD_AFTER_COPY", "a flash session or a hold is alive"),
+                              ("DAMAGE_AT_LAUNCH", "flash session failed to start")):
+            with self.subTest(name):
+                code, out = self.run_script("flash-via-pi.sh", **{name: "1"})
+                self.assertEqual(code, 1, out)
+                self.assertIn(message, out)
+                self.assertEqual(self.calls("update-calls"), "")
+                self.assertEqual(list(self.home.glob("xous-flash/xous.img.*")), [])
 
     def test_lost_connection_is_not_a_failed_start(self):
         for lose, message in (("screen -dmS", "at the launch; the flash may be running"),
