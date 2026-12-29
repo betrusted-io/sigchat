@@ -156,6 +156,27 @@ fn after_a_stop_at_any_change_a_new_conversation_can_be_read() {
 }
 
 #[test]
+fn a_used_prekey_of_either_identity_leaves_the_storage() {
+    block_on(async {
+        for identity in [IdentityType::Aci, IdentityType::Pni] {
+            let records = Arc::new(MockBackend::new());
+            let store = PddbStore::new_buffering(records.clone());
+            let mut keys = PddbProtocolStore::new(store.clone(), identity);
+            let pair = KeyPair::generate(&mut rand::rng());
+            for id in [1, 2] {
+                keys.save_pre_key(id.into(), &PreKeyRecord::new(id.into(), &pair)).await.unwrap();
+            }
+            keys.remove_pre_key(1.into()).await.unwrap();
+            store.flush_sessions().unwrap();
+
+            let keys = PddbProtocolStore::new(PddbStore::new(records), identity);
+            assert!(keys.get_pre_key(1.into()).await.is_err(), "{identity}");
+            assert!(keys.get_pre_key(2.into()).await.is_ok(), "{identity}");
+        }
+    });
+}
+
+#[test]
 fn a_new_key_with_the_number_of_a_used_one_stays() {
     block_on(async {
         let store = PddbStore::with_mock_backend();
