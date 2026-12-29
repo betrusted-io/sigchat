@@ -83,7 +83,8 @@ def is_affected(version, data):
 
 def git_packages(lock):
     packages = tomllib.loads(Path(lock).read_text(encoding="utf-8")).get("package", [])
-    found = [f"{p['name']} {p['version']}" for p in packages if p.get("source", "").startswith("git+")]
+    found = [(f"{p['name']} {p['version']}", p["source"].rpartition("#")[2])
+             for p in packages if p.get("source", "").startswith("git+")]
     if not found:
         raise CheckError(f"no git packages in {lock}; the check itself is broken")
     return found
@@ -97,14 +98,16 @@ def check(lock):
     found = databases()
 
     bad = 0
-    for package in sorted(originals.keys() - set(packages)):
-        bad += 1
-        print(f"FAIL {package} is a fork in {LIST.name} but not a git package in {lock}; "
-              "correct the entry and the original it names")
+    for fork in listed["fork"]:
+        commits = {commit for package, commit in packages if package == fork["package"]}
+        if commits != {fork["commit"]}:
+            bad += 1
+            print(f"FAIL {fork['package']} is a fork at {fork['commit']} in {LIST.name}, but {lock} has it at "
+                  f"{' and '.join(sorted(commits)) or 'no commit'}; look up its original again and correct the entry")
 
     known = 0
     used = set()
-    for package in packages:
+    for package, _ in packages:
         original = originals.get(package, package)
         name, version = original.split(" ")
         version = parse_version(version)

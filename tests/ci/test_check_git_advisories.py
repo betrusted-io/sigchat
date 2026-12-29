@@ -10,6 +10,7 @@ import check_git_advisories as advisories
 
 GIT = "git+https://example.org/repo?rev=1#1"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+RING_FORK = 'exception = []\n[[fork]]\npackage = "ring 0.17.7"\ncommit = "1"\noriginal = "ring 0.17.7"\n'
 
 
 class GitAdvisories(unittest.TestCase):
@@ -54,7 +55,7 @@ class GitAdvisories(unittest.TestCase):
 
     def test_a_fork_is_compared_by_its_original(self):
         self.advisory("RUSTSEC-1", "original", '[">= 4.1.3"]')
-        self.entries = 'exception = []\n[[fork]]\npackage = "renamed 4.1.3"\noriginal = "original 4.1.2"\n'
+        self.entries = 'exception = []\n[[fork]]\npackage = "renamed 4.1.3"\ncommit = "1"\noriginal = "original 4.1.2"\n'
         code, out = self.run_check(("renamed", "4.1.3", GIT))
         self.assertEqual(code, 1)
         self.assertIn("renamed 4.1.3 (based on original 4.1.2)", out)
@@ -68,10 +69,21 @@ class GitAdvisories(unittest.TestCase):
 
     def test_a_fork_entry_left_behind_by_an_update_fails(self):
         self.advisory("RUSTSEC-1", "ring", '[">= 0.17.7"]')
-        self.entries = 'exception = []\n[[fork]]\npackage = "ring 0.17.7"\noriginal = "ring 0.17.7"\n'
+        self.entries = RING_FORK
         code, out = self.run_check(("ring", "0.17.8", GIT))
         self.assertEqual(code, 1)
-        self.assertIn("FAIL ring 0.17.7 is a fork", out)
+        self.assertIn("FAIL ring 0.17.7 is a fork at 1 in git_advisories.toml", out)
+        self.assertIn("has it at no commit", out)
+
+    def test_a_fork_at_another_commit_fails(self):
+        self.advisory("RUSTSEC-1", "ring", '[">= 0.17.7"]')
+        self.entries = RING_FORK
+        other = GIT.replace("#1", "#2")
+        self.assertEqual(self.run_check(("ring", "0.17.7", GIT))[0], 0)
+        for sources, commits in [([other], "2"), ([GIT, other], "1 and 2")]:
+            code, out = self.run_check(*(("ring", "0.17.7", source) for source in sources))
+            self.assertEqual(code, 1)
+            self.assertIn(f"has it at {commits};", out)
 
     def test_no_database_fails_with_a_message(self):
         code, out = self.run_check(("ring", "0.17.7", GIT))

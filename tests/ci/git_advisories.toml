@@ -1,25 +1,31 @@
 [[fork]]
 package = "curve25519-dalek 4.1.3"
+commit = "1d8cf48a484db9628cf56eff0a6cd0f8d48f3b79"
 original = "curve25519-dalek 4.1.2"
 
 [[fork]]
 package = "getrandom 0.2.12"
+commit = "2005a801c917753175d3826446ce1352c119e020"
 original = "getrandom 0.2.12"
 
 [[fork]]
 package = "ring 0.17.7"
+commit = "5f86cb10bebd521a45fb3abb06995200aeda2948"
 original = "ring 0.17.7"
 
 [[fork]]
 package = "sha2 0.10.8"
+commit = "161da48eb94ba61108634b240a1f30f185779a37"
 original = "sha2 0.10.8"
 
 [[fork]]
 package = "usb-device 0.2.8"
+commit = "7ab6ba8120f3d7b6e0904a7ef33e27e192617fe9"
 original = "usb-device 0.2.8"
 
 [[fork]]
 package = "xous-usb-hid 0.4.3"
+commit = "793ec00243c525f2d17dc1d3a185abdeec57aaf6"
 original = "usbd-human-interface-device 0.4.3"
 
 [[exception]]
