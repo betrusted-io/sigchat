@@ -1210,6 +1210,31 @@ async fn message_without_a_sender(executor: &'static LocalExecutor<'static>) {
 }
 
 #[test]
+fn only_a_copy_from_an_own_device_is_shown() {
+    on_big_stack(|e| copies_from_two_senders(e, OWN));
+    on_big_stack(|e| copies_from_two_senders(e, OWN_NUMBER));
+}
+
+async fn copies_from_two_senders(executor: &'static LocalExecutor<'static>, address: &str) {
+    let store = linked_store().await;
+    let copy = |body: &str| {
+        let sent = sync_message::Sent {
+            destination_service_id_binary: Some(service_id(PEER)),
+            timestamp: Some(1),
+            message: Some(text(body)),
+            ..Default::default()
+        };
+        let sync = SyncMessage { sent: Some(sent), ..Default::default() };
+        Content { sync_message: Some(sync), ..Default::default() }
+    };
+    let mut envelopes = messages_to(&store, address, PEER, 2, [copy("from another account")]).await;
+    envelopes.push(message_from(&store, OWN, 3, copy("from my phone")).await);
+    let (_log, _ops, events) = start(executor, store, vec![envelopes]).await;
+    let first = next_event(&events).await;
+    assert!(matches!(first, Event::Message { body, outgoing: true, .. } if body == "from my phone"));
+}
+
+#[test]
 fn the_numbers_of_the_account_and_of_a_sender_are_plain() { on_big_stack(plain_numbers); }
 
 async fn plain_numbers(_: &'static LocalExecutor<'static>) {
