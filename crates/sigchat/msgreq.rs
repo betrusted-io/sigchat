@@ -235,10 +235,24 @@ impl RequestStore {
         let full = self.arrivals.len() > PENDING_REQUESTS_MAX;
         let dropped = self.arrivals.front().copied().filter(|_| full);
         if let Some(oldest) = dropped {
-            self.reject(oldest);
+            self.push_off(oldest);
             log::warn!("sigchat/msgreq: request list full; dropped the oldest request");
         }
         dropped
+    }
+
+    fn push_off(&mut self, uuid: Uuid) {
+        let stored = self.backend.get(DICT_REQUEST_STATE, &uuid.simple().to_string());
+        let may_be_accepted = stored.map_or(true, |v| {
+            v.as_deref().and_then(RequestState::from_bytes) == Some(RequestState::Accepted)
+        });
+        if !may_be_accepted {
+            return self.reject(uuid);
+        }
+        self.states.remove(&uuid);
+        self.arrivals.retain(|u| *u != uuid);
+        self.pending.remove(&uuid);
+        self.loaded = false;
     }
 
     pub fn accept(&mut self, uuid: Uuid) -> Vec<PendingMsg> {
@@ -309,6 +323,8 @@ impl RequestStore {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use futures_lite::future::block_on;
     use presage::libsignal_service::Profile;
     use presage::libsignal_service::groups_v2::Role;
@@ -677,6 +693,48 @@ mod tests {
             push(request, request);
         }
         assert_eq!(contents(&backend), contents(&MockBackend::new()));
+    }
+
+    #[derive(Debug, Default)]
+    struct FirstListFails {
+        records: Arc<MockBackend>,
+        listed: AtomicBool,
+    }
+
+    impl KvBackend for FirstListFails {
+        fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, Error> { self.records.get(dict, key) }
+
+        fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> {
+            self.records.put(dict, key, value)
+        }
+
+        fn delete(&self, dict: &str, key: &str) -> Result<(), Error> { self.records.delete(dict, key) }
+
+        fn delete_dict(&self, dict: &str) -> Result<(), Error> { self.records.delete_dict(dict) }
+
+        fn list_keys(&self, dict: &str) -> Result<Vec<String>, Error> {
+            if dict == DICT_REQUEST_STATE && !self.listed.swap(true, Ordering::Relaxed) {
+                return Err(Error::Backend("refused".into()));
+            }
+            self.records.list_keys(dict)
+        }
+    }
+
+    #[test]
+    fn an_accepted_person_pushed_off_the_list_stays_accepted() {
+        let backend = Arc::new(MockBackend::new());
+        save_sender(&backend, uuid_a());
+        store_over(&backend).note_exempt(uuid_a(), "test");
+        let before = contents(&backend);
+        let listed = AtomicBool::new(false);
+        let mut s = RequestStore::new(Arc::new(FirstListFails { records: backend.clone(), listed }));
+        s.buffer_pending(uuid_a(), msg("hi", 1), None);
+        assert!(s.is_pending(uuid_a()), "the answers could not be read");
+        for request in (1..=PENDING_REQUESTS_MAX as u128).map(Uuid::from_u128) {
+            s.buffer_pending(request, PendingMsg { sender: request, ..msg("spam", 2) }, None);
+        }
+        assert_eq!(contents(&backend), before, "nothing is deleted");
+        assert_eq!(s.state(uuid_a()), Some(RequestState::Accepted));
     }
 
     #[test]
