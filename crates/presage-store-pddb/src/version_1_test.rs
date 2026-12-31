@@ -134,6 +134,8 @@ fn the_sessions_of_a_version_1_store_go_on() {
 
             let mut keys = store.aci_protocol_store();
             assert_eq!(keys.load_session(&them).await.unwrap().is_none(), name == STRANGER);
+            let known = (name != STRANGER).then_some(*identity.identity_key());
+            assert_eq!(keys.get_identity(&them).await.unwrap(), known, "{name}");
             assert_eq!(decrypt(&mut keys, &them, &own(), &unb64(&peer.unread)).await, "unread", "{name}");
             for turn in 0..3 {
                 store.flush_sessions().unwrap();
