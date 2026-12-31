@@ -1648,21 +1648,15 @@ fn handle_compose(
     if body.trim().is_empty() {
         return;
     }
-    if !draft::typed_in(&keys, &line, uuid) {
-        refuse_line(app, sigchat, uuid, OTHER_CHAT, &body);
+    let typed_here = draft::typed_in(&keys, &line, uuid);
+    let group = app.store.is_group_thread(uuid) || app.reqs.pending(uuid).is_some_and(|p| p.is_group());
+    if let Some(reason) = refusal(typed_here, group) {
+        refuse_line(app, sigchat, uuid, reason, &body);
         return;
     }
     if app.reqs.is_pending(uuid) {
-        if app.reqs.pending(uuid).is_some_and(|p| p.is_group()) {
-            refuse_line(app, sigchat, uuid, GROUP_CHAT, &body);
-            return;
-        }
         msgreq_accept_into_store(app, uuid, "compose");
         open_thread(app, sigchat, uuid);
-    }
-    if app.store.is_group_thread(uuid) {
-        refuse_line(app, sigchat, uuid, GROUP_CHAT, &body);
-        return;
     }
     flush_holds(app, sigchat, FlushCause::Compose);
     app.refused = None;
@@ -1701,6 +1695,16 @@ fn handle_compose(
 
 const OTHER_CHAT: &str = "Not sent, may not be for this chat:";
 const GROUP_CHAT: &str = "Not sent, sigchat cannot write to groups yet:";
+
+fn refusal(typed_here: bool, group: bool) -> Option<&'static str> {
+    if !typed_here {
+        Some(OTHER_CHAT)
+    } else if group {
+        Some(GROUP_CHAT)
+    } else {
+        None
+    }
+}
 
 fn refuse_line(app: &mut AppStub, sigchat: &SigChat, thread: Uuid, reason: &str, body: &str) {
     log::info!("composed line refused, not sent ({} bytes)", body.len());
@@ -2707,6 +2711,14 @@ mod tests {
         };
         assert_eq!(texts(alice), ["before", "Not sent", "after"]);
         assert_eq!(texts(bob), ["before", "after"]);
+    }
+
+    #[test]
+    fn a_line_typed_in_a_group_or_for_another_chat_is_refused() {
+        assert_eq!(refusal(true, false), None);
+        assert_eq!(refusal(true, true), Some(GROUP_CHAT));
+        assert_eq!(refusal(false, false), Some(OTHER_CHAT));
+        assert_eq!(refusal(false, true), Some(OTHER_CHAT));
     }
 
     #[test]
