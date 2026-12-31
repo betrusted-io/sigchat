@@ -16,6 +16,7 @@ pub type ApiToken = [u32; 3];
 #[repr(u32)]
 pub enum Opcode {
     TryMount = 1,
+    ListBasis = 2,
     DeleteKey = 8,
     DeleteDict = 9,
     KeyAttributes = 10,
@@ -94,6 +95,13 @@ pub struct PddbKeyAttrIpc {
     pub index: u32,
     pub token: ApiToken,
     pub code: PddbRequestCode,
+}
+
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[repr(C)]
+pub struct PddbBasisList {
+    pub list: [String; 63],
+    pub num: u32,
 }
 
 pub const MAX_PDDBKLISTLEN: usize = 4064;
