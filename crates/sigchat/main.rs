@@ -655,6 +655,7 @@ fn msgreq_delete_confirm(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
         return;
     }
     app.reqs.reject(uuid);
+    app.refused = app.refused.take().filter(|r| r.thread != uuid);
     log::info!(
         "sigchat/msgreq: uuid={} state=rejected cause=dpad-down",
         presage_store_pddb::log_id(&uuid.to_string()),
