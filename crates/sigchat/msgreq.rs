@@ -669,7 +669,11 @@ mod tests {
         s.buffer_pending(uuid_a(), msg("spam", 1), None);
         save_sender(&backend, uuid_a());
         let mut store = PddbStore::new(backend.clone());
+        let profiles = || backend.list_keys("signal.profiles").unwrap().len();
+        block_on(store.upsert_profile_key(&uuid_a(), ProfileKey::create([1; 32]))).unwrap();
+        assert_eq!(profiles(), 1, "the same key again");
         block_on(store.upsert_profile_key(&uuid_a(), ProfileKey::create([2; 32]))).unwrap();
+        assert_eq!(profiles(), 0);
         s.reject(uuid_a());
         assert_eq!(contents(&backend), contents(&MockBackend::new()));
     }
