@@ -29,6 +29,13 @@ impl PddbStore {
         Ok(())
     }
 
+    pub(crate) fn keep_sessions(&self, of: &SessionKey) -> Result<(), Error> {
+        if let Some(before) = lock(&self.before_message)?.as_mut() {
+            before.sessions.retain(|(identity, name, _), _| (identity, name) != (&of.0, &of.1));
+        }
+        Ok(())
+    }
+
     pub fn take_back_message(&self) -> Result<(), Error> {
         let Some(before) = lock(&self.before_message)?.take() else {
             return Ok(());

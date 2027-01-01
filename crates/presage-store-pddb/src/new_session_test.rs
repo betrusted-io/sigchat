@@ -48,8 +48,8 @@ impl KvBackend for StopsAfter {
 
 fn address(name: &str) -> ProtocolAddress { ProtocolAddress::new(name.into(), DeviceId::new(1).unwrap()) }
 
-async fn first_messages(records: &Arc<MockBackend>, last_resort: bool) -> [PreKeySignalMessage; 2] {
-    let (mut rng, now) = (rand::rng(), SystemTime::now());
+async fn linked(records: &Arc<MockBackend>, last_resort: bool) -> PreKeyBundle {
+    let mut rng = rand::rng();
     let mut store = PddbStore::new(records.clone());
     store.save_registration_data(&fixture_registration()).await.unwrap();
     let identity = IdentityKeyPair::generate(&mut rng);
@@ -68,7 +68,7 @@ async fn first_messages(records: &Arc<MockBackend>, last_resort: bool) -> [PreKe
         keys.save_pre_key(1.into(), &PreKeyRecord::new(1.into(), &one_time)).await.unwrap();
         keys.save_kyber_pre_key(3.into(), &kyber).await.unwrap();
     }
-    let bundle = PreKeyBundle::new(
+    PreKeyBundle::new(
         1,
         DeviceId::new(1).unwrap(),
         (!last_resort).then_some((1.into(), one_time.public_key)),
@@ -80,8 +80,12 @@ async fn first_messages(records: &Arc<MockBackend>, last_resort: bool) -> [PreKe
         kyber.signature().unwrap(),
         *identity.identity_key(),
     )
-    .unwrap();
+    .unwrap()
+}
 
+async fn first_messages(records: &Arc<MockBackend>, last_resort: bool) -> [PreKeySignalMessage; 2] {
+    let (mut rng, now) = (rand::rng(), SystemTime::now());
+    let bundle = linked(records, last_resort).await;
     let (own, peer) = (address("own"), address(PEER));
     let mut sender = InMemSignalProtocolStore::new(IdentityKeyPair::generate(&mut rng), 1).unwrap();
     let (sessions, identities) = (&mut sender.session_store, &mut sender.identity_store);
@@ -152,6 +156,73 @@ fn after_a_stop_at_any_change_a_new_conversation_can_be_read() {
                 assert!(block_on(keys.get_pre_key(1.into())).is_err());
                 break;
             }
+        }
+    }
+}
+
+async fn send(
+    backend: Arc<dyn KvBackend>,
+    bundle: &PreKeyBundle,
+    text: &str,
+) -> Result<PreKeySignalMessage, SignalProtocolError> {
+    send_from(&PddbStore::new(backend), bundle, text).await
+}
+
+async fn send_from(
+    store: &PddbStore,
+    bundle: &PreKeyBundle,
+    text: &str,
+) -> Result<PreKeySignalMessage, SignalProtocolError> {
+    let (own, peer) = (address("own"), address(PEER));
+    let (mut rng, now) = (rand::rng(), SystemTime::now());
+    let _sending = store.sending();
+    let (mut sessions, mut identities) = (store.aci_protocol_store(), store.aci_protocol_store());
+    if sessions.load_session(&own).await?.is_none() {
+        process_prekey_bundle(&own, &mut sessions, &mut identities, bundle, now, &mut rng).await?;
+    }
+    let text = text.as_bytes();
+    let sealed = message_encrypt(text, &own, &peer, &mut sessions, &mut identities, now, &mut rng).await?;
+    PreKeySignalMessage::try_from(sealed.serialize())
+}
+
+#[test]
+fn after_a_stop_at_any_change_of_a_send_the_next_message_can_be_read() {
+    for known in [false, true] {
+        for arrives in [false, true] {
+            block_on(stops_in_a_send(known, arrives));
+        }
+    }
+}
+
+async fn stops_in_a_send(known: bool, arrives: bool) {
+    for changes in 0.. {
+        let (at_peer, records) = (Arc::new(MockBackend::new()), Arc::new(MockBackend::new()));
+        let bundle = linked(&at_peer, true).await;
+        linked(&records, true).await;
+        let reader = PddbStore::new(at_peer).aci_protocol_store();
+        if known {
+            let before = send(records.clone(), &bundle, "before").await.unwrap();
+            assert_eq!(open(&reader, &before).await.unwrap(), "before");
+        }
+        let backend = Arc::new(StopsAfter {
+            records: records.clone(),
+            changes_left: Mutex::new(changes),
+            stopped: Mutex::new(false),
+        });
+        let sent = send(backend.clone(), &bundle, "first").await;
+        let stopped = *backend.stopped.lock().unwrap();
+        let case = format!("known {known}, arrives {arrives}, stopped after {changes}");
+        assert_eq!(sent.is_ok(), !stopped, "{case}");
+        if let Ok(first) = sent
+            && arrives
+        {
+            assert_eq!(open(&reader, &first).await.expect(&case), "first");
+        }
+        let next = send(records, &bundle, "second").await.unwrap();
+        assert_eq!(open(&reader, &next).await.expect(&case), "second");
+        if !stopped {
+            assert_eq!(changes, if known { 1 } else { 2 }, "the session, and a new contact's key");
+            break;
         }
     }
 }
@@ -262,6 +333,47 @@ async fn stops_in_a_group() {
             break;
         }
     }
+}
+
+#[test]
+fn a_send_leaves_the_group_message_of_another_for_the_save() { block_on(group_message_beside_a_send()); }
+
+async fn group_message_beside_a_send() {
+    let (peer, group, mut rng) = (address(PEER), Uuid::from_u128(7), rand::rng());
+    let (at_own, records) = (Arc::new(MockBackend::new()), Arc::new(MockBackend::new()));
+    let bundle = linked(&at_own, true).await;
+    linked(&records, true).await;
+    let mut sender = InMemSignalProtocolStore::new(IdentityKeyPair::generate(&mut rng), 1).unwrap();
+    let group_key =
+        create_sender_key_distribution_message(&peer, group, &mut sender, &mut rng).await.unwrap();
+    let store = PddbStore::new(records.clone());
+    let mut keys = store.aci_protocol_store();
+    process_sender_key_distribution_message(&peer, &group_key, &mut keys).await.unwrap();
+    store.flush_sessions().unwrap();
+    let hi = group_encrypt(&mut sender, &peer, group, b"hi", &mut rng).await.unwrap();
+    assert_eq!(group_decrypt(hi.serialized(), &mut keys, &peer).await.unwrap(), b"hi");
+
+    send_from(&store, &bundle, "to another").await.unwrap();
+    let mut restarted = PddbStore::new(records).aci_protocol_store();
+    assert_eq!(group_decrypt(hi.serialized(), &mut restarted, &peer).await.unwrap(), b"hi");
+}
+
+#[test]
+fn what_a_send_has_written_is_not_taken_back() { block_on(send_before_taking_back()); }
+
+async fn send_before_taking_back() {
+    let (at_own, records) = (Arc::new(MockBackend::new()), Arc::new(MockBackend::new()));
+    let bundle = linked(&at_own, true).await;
+    linked(&records, true).await;
+    let reader = PddbStore::new(at_own).aci_protocol_store();
+    let store = PddbStore::new(records);
+    send_from(&store, &bundle, "before").await.unwrap();
+    store.message_arrives().unwrap();
+    let first = send_from(&store, &bundle, "first").await.unwrap();
+    store.take_back_message().unwrap();
+    let second = send_from(&store, &bundle, "second").await.unwrap();
+    assert_eq!(open(&reader, &first).await.unwrap(), "first");
+    assert_eq!(open(&reader, &second).await.unwrap(), "second");
 }
 
 #[test]

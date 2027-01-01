@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use presage::libsignal_service::protocol::SessionRecord;
@@ -19,6 +20,7 @@ mod protocol;
 #[cfg(feature = "pddb-backend")]
 mod put_truncate_smoke;
 mod redact;
+mod sending;
 mod skip_unchanged;
 mod state;
 mod store;
@@ -38,6 +40,7 @@ pub use protocol::{IdentityType, PddbProtocolStore, is_backend_error};
 #[cfg(feature = "pddb-backend")]
 pub use put_truncate_smoke::{SmokeResult, smoke_put_truncates};
 pub use redact::{log_id, log_private, log_text, redact_id, redact_text};
+pub use sending::Sending;
 pub use skip_unchanged::SkipUnchanged;
 pub use xous_pddb_ipc::SYSTEM_BASIS;
 
@@ -79,6 +82,8 @@ pub struct PddbStore {
 
     pub(crate) before_message: Arc<Mutex<Option<before_message::BeforeMessage>>>,
 
+    pub(crate) sending: Arc<AtomicBool>,
+
     pub(crate) trust_new_identities: OnNewIdentity,
 }
 
@@ -92,6 +97,7 @@ impl PddbStore {
             used_keys: Default::default(),
             new_sender_keys: Default::default(),
             before_message: Default::default(),
+            sending: Default::default(),
             trust_new_identities: OnNewIdentity::Trust,
         }
     }
@@ -123,19 +129,23 @@ impl PddbStore {
     pub fn session_dirty_len(&self) -> usize { self.session_dirty.lock().map(|d| d.len()).unwrap_or(0) }
 
     pub fn flush_sessions(&self) -> Result<usize, Error> {
-        let sender_keys = self.write_sender_keys();
-        let written = self.write_sessions()?;
+        let sender_keys = self.write_sender_keys(|_, _| true);
+        let written = self.write_sessions(|_| true);
         sender_keys?;
+        let written = written?;
         let mut used = self.used_keys.lock().map_err(|_| Error::backend("used keys mutex poisoned"))?;
         used.write(self)?;
         Ok(written)
     }
 
-    fn write_sender_keys(&self) -> Result<(), Error> {
+    fn write_sender_keys(&self, wanted: impl Fn(IdentityType, &str) -> bool) -> Result<(), Error> {
         let mut new =
             self.new_sender_keys.lock().map_err(|_| Error::backend("sender keys mutex poisoned"))?;
         let mut first_err = None;
         new.retain(|(identity, key), record| {
+            if !wanted(*identity, key) {
+                return true;
+            }
             match self.backend.put(&protocol::dict_sender_key(*identity), key, record) {
                 Ok(()) => false,
                 Err(e) => {
@@ -147,7 +157,11 @@ impl PddbStore {
         first_err.map_or(Ok(()), Err)
     }
 
-    fn write_sessions(&self) -> Result<usize, Error> {
+    fn write_sessions(
+        &self,
+        wanted: impl Fn(&protocol::session_store::SessionKey) -> bool,
+    ) -> Result<usize, Error> {
+        use protocol::sender_key_store::is_key_of;
         use protocol::session_store::{backend_get_session_bundle, backend_put_session_bundle};
 
         let mut dirty =
@@ -158,7 +172,7 @@ impl PddbStore {
         let cache = self.session_cache.lock().map_err(|_| Error::backend("session cache mutex poisoned"))?;
 
         let mut groups: HashMap<(protocol::IdentityType, String), DeviceRecords> = HashMap::new();
-        for key in dirty.iter() {
+        for key in dirty.iter().filter(|key| wanted(key)) {
             let Some(record) = cache.get(key) else {
                 continue;
             };
@@ -177,10 +191,8 @@ impl PddbStore {
 
         let unwritten =
             self.new_sender_keys.lock().map_err(|_| Error::backend("sender keys mutex poisoned"))?;
-        let waits_for_group_key = |identity, name: &str| {
-            let of_sender = |key: &str| key.strip_prefix(name).is_some_and(|rest| rest.starts_with('.'));
-            unwritten.keys().any(|(i, key)| *i == identity && of_sender(key))
-        };
+        let waits_for_group_key =
+            |identity, name: &str| unwritten.keys().any(|(i, key)| *i == identity && is_key_of(name, key));
 
         let mut written = 0_usize;
         let mut failed = HashSet::new();
@@ -188,6 +200,7 @@ impl PddbStore {
         for ((identity, name), entries) in groups {
             if waits_for_group_key(identity, &name) {
                 failed.insert((identity, name));
+                first_err.get_or_insert(Error::backend("a group key of the sender is not stored"));
                 continue;
             }
             match write(identity, &name, entries) {
@@ -198,7 +211,7 @@ impl PddbStore {
                 }
             }
         }
-        dirty.retain(|key| failed.contains(&(key.0, key.1.clone())));
+        dirty.retain(|key| !wanted(key) || failed.contains(&(key.0, key.1.clone())));
         first_err.map_or(Ok(written), Err)
     }
 }

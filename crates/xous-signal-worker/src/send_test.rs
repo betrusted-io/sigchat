@@ -36,6 +36,10 @@ const PEER: &str = "00000000-0000-4000-8000-000000000003";
 const HANGS_UP: &str = "00000000-0000-4000-8000-000000000004";
 const NO_PROFILE_KEY: &str = "00000000-0000-4000-8000-00000000000a";
 const SILENT: &str = "00000000-0000-4000-8000-00000000000d";
+const TWO_DEVICES: &str = "00000000-0000-4000-8000-00000000000c";
+const ONE_IS_GONE: &str = "the second device is gone";
+const REFUSES_SEALED: &str = "00000000-0000-4000-8000-000000000011";
+const AFTER_IT: &str = "00000000-0000-4000-8000-000000000013";
 const GROUP_CREDENTIALS: &str = "/v1/certificate/auth/group";
 const DELIVERY_CERTIFICATE: &str = "/v1/certificate/delivery";
 const PREKEY_COUNT: &str = "/v2/keys?identity=ACI";
@@ -96,7 +100,7 @@ impl HttpClient for FakeServer {
     }
 }
 
-async fn keys(phone: &mut InMemSignalProtocolStore) -> Vec<u8> {
+async fn keys(phone: &mut InMemSignalProtocolStore, devices: &[u32]) -> Vec<u8> {
     let identity = phone.get_identity_key_pair().await.unwrap();
     let signed = KeyPair::generate(&mut rand::rng());
     let sign = |b: &[u8]| identity.private_key().calculate_signature(b, &mut rand::rng()).unwrap();
@@ -107,13 +111,16 @@ async fn keys(phone: &mut InMemSignalProtocolStore) -> Vec<u8> {
     let record = SignedPreKeyRecord::new(1.into(), Timestamp::from_epoch_millis(0), &signed, &sign(&s));
     phone.save_signed_pre_key(1.into(), &record).await.unwrap();
     phone.save_kyber_pre_key(1.into(), &kyber).await.unwrap();
-    serde_json::to_vec(&serde_json::json!({
-        "identityKey": b64(&identity.identity_key().serialize()),
-        "devices": [{
-            "deviceId": 1, "registrationId": 1,
+    let device = |id| {
+        serde_json::json!({
+            "deviceId": id, "registrationId": 1,
             "signedPreKey": {"keyId": 1, "publicKey": b64(&s), "signature": b64(&sign(&s))},
             "pqPreKey": {"keyId": 1, "publicKey": b64(&k), "signature": b64(&sign(&k))},
-        }],
+        })
+    };
+    serde_json::to_vec(&serde_json::json!({
+        "identityKey": b64(&identity.identity_key().serialize()),
+        "devices": devices.iter().map(device).collect::<Vec<_>>(),
     }))
     .unwrap()
 }
@@ -176,14 +183,16 @@ fn serve(
         }
         let req = msg.request.unwrap();
         let (verb, path) = (req.verb.unwrap(), req.path.unwrap());
+        let sent = req.body.unwrap_or_default();
+        let json: serde_json::Value = serde_json::from_slice(&sent).unwrap_or_default();
         log.lock().unwrap().push(format!("{name} {verb} {path}"));
         let hangs_up = format!("PUT /v1/messages/{HANGS_UP}");
         if path.ends_with(HANGS_UP) && count(&log, &hangs_up) == 1 {
             return;
         }
-        if let Some(to) = path.strip_prefix("/v1/messages/") {
+        if let Some(to) = path.strip_prefix("/v1/messages/").filter(|to| *to != TWO_DEVICES) {
             let to = to.split('?').next().unwrap();
-            if let Some(m) = block_on(first_message(&mut phone, to, &req.body.unwrap())) {
+            if let Some(m) = block_on(first_message(&mut phone, to, &sent)) {
                 let (timer, version) = (m.expire_timer, m.expire_timer_version);
                 log.lock().unwrap().push(format!("to {to} timer {timer:?} version {version:?}"));
             }
@@ -191,9 +200,18 @@ fn serve(
         if path == format!("/v1/messages/{SILENT}") {
             continue;
         }
+        let one_is_gone = count(&log, ONE_IS_GONE) > 0;
+        let is_for =
+            |n| path.ends_with(TWO_DEVICES) && json["messages"].as_array().is_some_and(|m| m.len() == n);
+        let misses_a_device = !one_is_gone && is_for(1);
+        let names_a_gone_device = one_is_gone && is_for(2);
         let body = match path.as_str() {
+            _ if misses_a_device => br#"{"missingDevices":[2],"extraDevices":[]}"#.to_vec(),
+            _ if names_a_gone_device => br#"{"missingDevices":[],"extraDevices":[2]}"#.to_vec(),
+            p if p == format!("/v2/keys/{TWO_DEVICES}/*") => block_on(keys(&mut phone, &[1, 2])),
+            p if p == format!("/v2/keys/{TWO_DEVICES}/2") => block_on(keys(&mut phone, &[2])),
             p if p.starts_with("/v1/messages/") => br#"{"needsSync":false}"#.to_vec(),
-            p if p.starts_with("/v2/keys/0") => block_on(keys(&mut phone)),
+            p if p.starts_with("/v2/keys/0") => block_on(keys(&mut phone, &[1])),
             p if p.starts_with("/v2/keys?") => br#"{"count":100,"pqCount":100}"#.to_vec(),
             p if p.starts_with(&peer_profile) => profile(),
             p if p.starts_with(DELIVERY_CERTIFICATE) => {
@@ -221,9 +239,14 @@ fn serve(
                 return;
             }
         }
+        let status = match path.strip_prefix("/v1/messages/") {
+            Some(REFUSES_SEALED) if name == "anonymous" => 401,
+            Some(TWO_DEVICES) if misses_a_device || names_a_gone_device => 409,
+            _ => 200,
+        };
         let response = WebSocketResponseMessage {
             id: req.id,
-            status: Some(200),
+            status: Some(status),
             body: Some(body),
             ..Default::default()
         };
@@ -1001,7 +1024,11 @@ async fn stored_session(backend: &Arc<impl KvBackend + 'static>) -> bool {
 }
 
 async fn send_completes(ops: &Sender<WorkerOp>, events: &Receiver<Event>) {
-    let send = InnerSend { recipient: PEER.into(), body: "hi".into(), timestamp: 2 };
+    send_to_completes(PEER, ops, events).await;
+}
+
+async fn send_to_completes(recipient: &str, ops: &Sender<WorkerOp>, events: &Receiver<Event>) {
+    let send = InnerSend { recipient: recipient.into(), body: "hi".into(), timestamp: 2 };
     ops.send(WorkerOp::Send(send)).await.unwrap();
     loop {
         match next_event(events).await {
@@ -1012,55 +1039,39 @@ async fn send_completes(ops: &Sender<WorkerOp>, events: &Receiver<Event>) {
     }
 }
 
-#[derive(Debug, Default)]
-struct RefusesFirstSession {
-    records: MockBackend,
-    session_puts: Mutex<usize>,
-}
+#[test]
+fn a_message_whose_session_cannot_be_saved_is_not_sent() { on_big_stack(session_not_saved); }
 
-impl KvBackend for RefusesFirstSession {
-    fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, presage_store_pddb::Error> {
-        self.records.get(dict, key)
-    }
+async fn session_not_saved(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(RefusesOnce { record: SESSIONS, write: true.into(), ..Default::default() });
+    let (log, ops, events) = start(executor, linked_store_on(backend.clone()).await, vec![]).await;
+    let send = InnerSend { recipient: PEER.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendError { timestamp: Some(1), .. }), "unexpected event: {event:?}");
+    assert_eq!(count(&log, "PUT /v1/messages/"), 0, "neither the contact nor the phone has anything");
 
-    fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), presage_store_pddb::Error> {
-        if dict == SESSIONS {
-            let mut puts = self.session_puts.lock().unwrap();
-            *puts += 1;
-            if *puts == 1 {
-                return Err(presage_store_pddb::Error::Backend("refused".into()));
-            }
-        }
-        self.records.put(dict, key, value)
-    }
-
-    fn delete(&self, dict: &str, key: &str) -> Result<(), presage_store_pddb::Error> {
-        self.records.delete(dict, key)
-    }
-
-    fn delete_dict(&self, dict: &str) -> Result<(), presage_store_pddb::Error> {
-        self.records.delete_dict(dict)
-    }
-
-    fn list_keys(&self, dict: &str) -> Result<Vec<String>, presage_store_pddb::Error> {
-        self.records.list_keys(dict)
-    }
+    send_completes(&ops, &events).await;
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 1);
+    assert!(stored_session(&backend).await);
 }
 
 #[test]
-fn a_failed_save_after_a_send_is_tried_again() { on_big_stack(save_tried_again); }
+fn a_failed_save_of_a_send_is_tried_again() { on_big_stack(save_tried_again); }
 
 async fn save_tried_again(executor: &'static LocalExecutor<'static>) {
-    let backend = Arc::new(RefusesFirstSession::default());
+    static TRIES: AtomicUsize = AtomicUsize::new(0);
+    let refused =
+        |dict: &str, key: &str| dict == SESSIONS && key == OWN && TRIES.fetch_add(1, Ordering::Relaxed) < 2;
+    let backend = Arc::new(Refuses { records: Default::default(), refused });
     let store = linked_store_on(backend.clone()).await;
     let (log, ops, events) = start(executor, store.clone(), vec![]).await;
     send_completes(&ops, &events).await;
-
-    let end = Instant::now() + Duration::from_secs(10);
-    while backend.list_keys(SESSIONS).unwrap().len() < 2 && Instant::now() < end {
-        futures_timer::Delay::new(Duration::from_millis(10)).await;
-    }
-    assert_eq!(*backend.session_puts.lock().unwrap(), 3, "one refused, then both sessions");
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{OWN}")), 0, "the copy has failed");
+    futures_timer::Delay::new(Duration::from_millis(2500)).await;
+    assert_eq!(TRIES.load(Ordering::Relaxed), 2, "a failed save is not repeated for a minute");
+    send_completes(&ops, &events).await;
+    assert_eq!(TRIES.load(Ordering::Relaxed), 3, "before the copy, after the send, and with the next send");
     let restarted = PddbStore::new(backend.clone());
     for name in [OWN, PEER] {
         let address = ProtocolAddress::new(name.into(), DeviceId::new(1).unwrap());
@@ -1069,56 +1080,74 @@ async fn save_tried_again(executor: &'static LocalExecutor<'static>) {
         let stored = stored.expect("the session is in storage");
         assert_eq!(stored.serialize().unwrap(), sent.serialize().unwrap(), "{name}");
     }
-    assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 1, "the message is not sent again");
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 2, "no message is sent again");
 }
 
-#[derive(Debug, Default)]
-struct RefusesSessions {
-    records: MockBackend,
-    events: Mutex<Option<Receiver<Event>>>,
-    events_at_put: Mutex<Vec<usize>>,
+const WRITTEN: &str = "session written";
+const TO_CONTACT: &str = "to the contact";
+const TO_PHONE: &str = "to the phone";
+
+#[test]
+fn a_session_is_written_once_before_each_message_leaves() {
+    on_big_stack(|e| {
+        let each = &[WRITTEN, TO_CONTACT, WRITTEN, TO_PHONE];
+        saved_before_sent(e, PEER, [each, each])
+    });
 }
 
-impl KvBackend for RefusesSessions {
-    fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, presage_store_pddb::Error> {
-        self.records.get(dict, key)
-    }
+#[test]
+fn a_session_is_written_for_each_device_before_the_message_leaves() {
+    on_big_stack(|e| {
+        let first = &[WRITTEN, TO_CONTACT, WRITTEN, WRITTEN, TO_CONTACT, WRITTEN, TO_PHONE];
+        let next = &[WRITTEN, WRITTEN, TO_CONTACT, WRITTEN, TO_PHONE];
+        saved_before_sent(e, TWO_DEVICES, [first, next])
+    });
+}
 
-    fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), presage_store_pddb::Error> {
-        if dict != SESSIONS {
-            return self.records.put(dict, key, value);
-        }
-        let waiting = self.events.lock().unwrap().as_ref().unwrap().len();
-        self.events_at_put.lock().unwrap().push(waiting);
-        Err(presage_store_pddb::Error::Backend("refused".into()))
-    }
+#[test]
+fn a_session_is_written_again_when_the_sealed_message_is_refused() {
+    on_big_stack(|e| {
+        let each = &[WRITTEN, TO_CONTACT, WRITTEN, TO_CONTACT, WRITTEN, TO_PHONE];
+        saved_before_sent(e, REFUSES_SEALED, [each, each])
+    });
+}
 
-    fn delete(&self, dict: &str, key: &str) -> Result<(), presage_store_pddb::Error> {
-        self.records.delete(dict, key)
-    }
-
-    fn delete_dict(&self, dict: &str) -> Result<(), presage_store_pddb::Error> {
-        self.records.delete_dict(dict)
-    }
-
-    fn list_keys(&self, dict: &str) -> Result<Vec<String>, presage_store_pddb::Error> {
-        self.records.list_keys(dict)
+async fn saved_before_sent(
+    executor: &'static LocalExecutor<'static>,
+    recipient: &str,
+    expected: [&[&str]; 2],
+) {
+    let backend = Arc::new(LogsSessions::default());
+    let mut store = linked_store_on(backend.clone()).await;
+    store.upsert_profile_key(&REFUSES_SEALED.parse().unwrap(), ProfileKey::create([1; 32])).await.unwrap();
+    let server = FakeServer { log: backend.log.clone(), ..Default::default() };
+    let (log, ops, events) = start_with(server, executor, store).await;
+    for expected in expected {
+        send_to_completes(recipient, &ops, &events).await;
+        let log = std::mem::take(&mut *log.lock().unwrap());
+        let of_send = log.iter().filter_map(|line| match line.as_str() {
+            WRITTEN => Some(WRITTEN),
+            line if line.contains(&format!("PUT /v1/messages/{recipient}")) => Some(TO_CONTACT),
+            line if line.contains(&format!("PUT /v1/messages/{OWN}")) => Some(TO_PHONE),
+            _ => None,
+        });
+        assert_eq!(of_send.collect::<Vec<_>>(), expected);
     }
 }
 
 #[test]
-fn a_message_is_sent_before_its_session_is_saved() { on_big_stack(sent_before_saved); }
+fn a_message_refused_for_a_device_that_is_gone_goes_to_the_other() { on_big_stack(gone_device); }
 
-async fn sent_before_saved(executor: &'static LocalExecutor<'static>) {
-    let backend = Arc::new(RefusesSessions::default());
-    let store = linked_store_on(backend.clone()).await;
-    let (log, ops, events) = start(executor, store, vec![]).await;
-    *backend.events.lock().unwrap() = Some(events.clone());
-    send_completes(&ops, &events).await;
-    assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 1, "the server has the message");
-    let at_put = backend.events_at_put.lock().unwrap().clone();
-    assert!(at_put.starts_with(&[1, 1]), "both saves find the event waiting: {at_put:?}");
-    assert!(events.is_empty(), "neither a failed save nor its retry reports anything");
+async fn gone_device(executor: &'static LocalExecutor<'static>) {
+    let (log, ops, events) = start(executor, linked_store().await, vec![]).await;
+    let put = format!("PUT /v1/messages/{TWO_DEVICES}");
+    send_to_completes(TWO_DEVICES, &ops, &events).await;
+    log.lock().unwrap().push(ONE_IS_GONE.into());
+    for tries in [2, 1] {
+        let before = count(&log, &put);
+        send_to_completes(TWO_DEVICES, &ops, &events).await;
+        assert_eq!(count(&log, &put) - before, tries);
+    }
 }
 
 #[test]
@@ -1685,6 +1714,28 @@ async fn refused_group_key(executor: &'static LocalExecutor<'static>) {
 }
 
 #[test]
+fn nobody_gets_a_message_while_their_group_key_cannot_be_saved() { on_big_stack(group_key_waits); }
+
+async fn group_key_waits(executor: &'static LocalExecutor<'static>) {
+    let backend =
+        Arc::new(RefusesOnce { record: GROUP_KEYS, always: true, write: true.into(), ..Default::default() });
+    let store = linked_store_on(backend.clone()).await;
+    let [message, _] = messages_with_group_key(&store).await;
+    let (log, ops, events) = start(executor, store, vec![vec![message]]).await;
+    assert_eq!(next_text(&events).await, "with a group key");
+    let send = InnerSend { recipient: PEER.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendError { timestamp: Some(1), .. }), "unexpected event: {event:?}");
+    assert_eq!(count(&log, "PUT /v1/messages/"), 0);
+
+    backend.write.store(false, Ordering::Relaxed);
+    send_completes(&ops, &events).await;
+    assert!(stored_session(&backend).await);
+    assert_eq!(backend.list_keys(GROUP_KEYS).unwrap().len(), 1);
+}
+
+#[test]
 fn a_contact_whose_key_cannot_be_saved_gets_no_message() { on_big_stack(key_not_saved); }
 
 async fn key_not_saved(executor: &'static LocalExecutor<'static>) {
@@ -1916,6 +1967,120 @@ async fn stop_in_group_fetch(executor: &'static LocalExecutor<'static>) {
     assert_eq!(next_text(&events).await, "group");
     wait_for(&log, "ack 8 200", 2).await;
     assert_eq!(count(&log, "ack 8 200"), 2);
+}
+
+type Records = std::collections::HashMap<(String, String), Vec<u8>>;
+
+#[derive(Debug, Default)]
+struct KeepsStates {
+    now: Mutex<Records>,
+    after_each_change: Mutex<Vec<Records>>,
+}
+
+impl KeepsStates {
+    fn change(&self, change: impl FnOnce(&mut Records)) -> Result<(), presage_store_pddb::Error> {
+        let mut now = self.now.lock().unwrap();
+        change(&mut now);
+        self.after_each_change.lock().unwrap().push(now.clone());
+        Ok(())
+    }
+}
+
+impl KvBackend for KeepsStates {
+    fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, presage_store_pddb::Error> {
+        Ok(self.now.lock().unwrap().get(&(dict.into(), key.into())).cloned())
+    }
+
+    fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), presage_store_pddb::Error> {
+        self.change(|records| drop(records.insert((dict.into(), key.into()), value.into())))
+    }
+
+    fn delete(&self, dict: &str, key: &str) -> Result<(), presage_store_pddb::Error> {
+        self.change(|records| drop(records.remove(&(dict.into(), key.into()))))
+    }
+
+    fn delete_dict(&self, dict: &str) -> Result<(), presage_store_pddb::Error> {
+        self.change(|records| records.retain(|(d, _), _| d != dict))
+    }
+
+    fn list_keys(&self, dict: &str) -> Result<Vec<String>, presage_store_pddb::Error> {
+        let now = self.now.lock().unwrap();
+        Ok(now.keys().filter(|(d, _)| d == dict).map(|(_, key)| key.clone()).collect())
+    }
+}
+
+#[test]
+fn a_stop_in_a_send_to_another_loses_no_message_in_hand() { on_big_stack(stops_beside_a_send); }
+
+async fn stops_beside_a_send(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(KeepsStates::default());
+    let store = linked_store_on(backend.clone()).await;
+    let group = group_message(&store, 2, vec![7; 32]).await;
+    let last = message_from(&store, AFTER_IT, 3, text_message("last")).await;
+    let server = FakeServer { group_fetch: GroupFetch::Hangs, ..FakeServer::with(vec![vec![group.clone()]]) };
+    let (log, ops, events) = start_with(server, executor, store).await;
+    wait_for(&log, GROUP_CREDENTIALS, 1).await;
+    wait_for(&log, "PUT /v2/keys?identity=PNI", 1).await;
+    futures_timer::Delay::new(Duration::from_millis(300)).await;
+    backend.after_each_change.lock().unwrap().clear();
+    send_to_completes(OTHER, &ops, &events).await;
+    futures_timer::Delay::new(Duration::from_millis(1500)).await;
+    assert_eq!(count(&log, "ack 8"), 0);
+
+    let states = std::mem::take(&mut *backend.after_each_change.lock().unwrap());
+    assert_eq!(states.len(), 4, "the key and the session of the contact, then those for the copy");
+    for (stop, records) in states.into_iter().enumerate() {
+        let restarted = PddbStore::new(Arc::new(KeepsStates { now: records.into(), ..Default::default() }));
+        let envelopes = vec![vec![group.clone(), last.clone()]];
+        let server = FakeServer { group_fetch: GroupFetch::Fails, ..FakeServer::with(envelopes) };
+        let (_log, _ops, events) = start_with(server, executor, restarted).await;
+        assert_eq!(next_text(&events).await, "group", "after change {stop}");
+        assert_eq!(next_text(&events).await, "last");
+    }
+}
+
+#[test]
+fn a_stop_in_a_send_neither_repeats_nor_loses_a_message() { on_big_stack(stops_after_a_shown_message); }
+
+async fn stops_after_a_shown_message(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(KeepsStates::default());
+    let store = linked_store_on(backend.clone()).await;
+    let [hi, next] =
+        messages_from(&store, PEER, 1, ["hi", "next"].map(text_message)).await.try_into().unwrap();
+    {
+        let (log, _ops, _events) = start(executor, PddbStore::new(backend.clone()), vec![]).await;
+        wait_for(&log, "PUT /v2/keys?identity=PNI", 1).await;
+    }
+    let (_log, ops, events) = start(executor, store, vec![vec![hi.clone()]]).await;
+    assert_eq!(next_text(&events).await, "hi");
+    backend.after_each_change.lock().unwrap().clear();
+    send_to_completes(OTHER, &ops, &events).await;
+
+    let states = std::mem::take(&mut *backend.after_each_change.lock().unwrap());
+    assert_eq!(states.len(), 6, "the session and the used key of the message, then the four of the send");
+    for (stop, records) in states.into_iter().enumerate() {
+        let restarted = PddbStore::new(Arc::new(KeepsStates { now: records.into(), ..Default::default() }));
+        let envelopes = vec![vec![hi.clone(), next.clone()]];
+        let (_log, _ops, events) = start(executor, restarted, envelopes).await;
+        assert_eq!(next_text(&events).await, "next", "after change {stop}");
+    }
+}
+
+#[test]
+fn a_message_is_saved_and_answered_before_the_next_send() { on_big_stack(answered_before_a_send); }
+
+async fn answered_before_a_send(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(LogsSessions::default());
+    let store = linked_store_on(backend.clone()).await;
+    let hi = message_from(&store, PEER, 1, text_message("hi")).await;
+    let server = FakeServer { log: backend.log.clone(), ..FakeServer::with(vec![vec![hi]]) };
+    let (log, ops, events) = start_with(server, executor, store).await;
+    assert_eq!(next_text(&events).await, "hi");
+    send_to_completes(OTHER, &ops, &events).await;
+    let log = log.lock().unwrap();
+    let place = |text: &str| log.iter().position(|line| line.contains(text)).unwrap();
+    let message = place(&format!("PUT /v1/messages/{OTHER}"));
+    assert!(place(WRITTEN) < place("ack 8 200") && place("ack 8 200") < message, "{log:?}");
 }
 
 #[test]
