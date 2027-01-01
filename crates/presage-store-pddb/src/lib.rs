@@ -78,6 +78,8 @@ pub struct PddbStore {
 
     pub(crate) used_keys: Arc<Mutex<protocol::used_keys::UsedKeys>>,
 
+    pub(crate) new_sender_keys: Arc<Mutex<protocol::sender_key_store::NewSenderKeys>>,
+
     pub(crate) trust_new_identities: OnNewIdentity,
 }
 
@@ -90,6 +92,7 @@ impl PddbStore {
             session_dirty: Arc::new(Mutex::new(HashSet::new())),
             kyber_last_resort: Arc::new(Mutex::new(HashMap::new())),
             used_keys: Default::default(),
+            new_sender_keys: Default::default(),
             trust_new_identities: OnNewIdentity::Trust,
         }
     }
@@ -104,6 +107,7 @@ impl PddbStore {
             session_dirty: Arc::new(Mutex::new(HashSet::new())),
             kyber_last_resort: Arc::new(Mutex::new(HashMap::new())),
             used_keys: Default::default(),
+            new_sender_keys: Default::default(),
             trust_new_identities: OnNewIdentity::Trust,
         }
     }
@@ -146,10 +150,28 @@ impl PddbStore {
     pub fn session_dirty_len(&self) -> usize { self.session_dirty.lock().map(|d| d.len()).unwrap_or(0) }
 
     pub fn flush_sessions(&self) -> Result<usize, Error> {
+        let sender_keys = self.write_sender_keys();
         let written = self.write_sessions()?;
+        sender_keys?;
         let mut used = self.used_keys.lock().map_err(|_| Error::backend("used keys mutex poisoned"))?;
         used.write(self)?;
         Ok(written)
+    }
+
+    fn write_sender_keys(&self) -> Result<(), Error> {
+        let mut new =
+            self.new_sender_keys.lock().map_err(|_| Error::backend("sender keys mutex poisoned"))?;
+        let mut first_err = None;
+        new.retain(|(identity, key), record| {
+            match self.backend.put(&protocol::dict_sender_key(*identity), key, record) {
+                Ok(()) => false,
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                    true
+                }
+            }
+        });
+        first_err.map_or(Ok(()), Err)
     }
 
     fn write_sessions(&self) -> Result<usize, Error> {
@@ -180,10 +202,21 @@ impl PddbStore {
             Ok(written)
         };
 
+        let unwritten =
+            self.new_sender_keys.lock().map_err(|_| Error::backend("sender keys mutex poisoned"))?;
+        let waits_for_group_key = |identity, name: &str| {
+            let of_sender = |key: &str| key.strip_prefix(name).is_some_and(|rest| rest.starts_with('.'));
+            unwritten.keys().any(|(i, key)| *i == identity && of_sender(key))
+        };
+
         let mut written = 0_usize;
         let mut failed = HashSet::new();
         let mut first_err = None;
         for ((identity, name), entries) in groups {
+            if waits_for_group_key(identity, &name) {
+                failed.insert((identity, name));
+                continue;
+            }
             match write(identity, &name, entries) {
                 Ok(n) => written += n,
                 Err(e) => {
@@ -944,6 +977,7 @@ mod tests {
 
     #[test]
     fn store_clear_resets_everything() {
+        use presage::libsignal_service::protocol::create_sender_key_distribution_message;
         let mut store = PddbStore::with_mock_backend();
         let uuid = Uuid::from_str("00000000-0000-4000-8000-000000000070").unwrap();
         let pk = ProfileKey::generate([3u8; 32]);
@@ -954,14 +988,17 @@ mod tests {
             let addr = fixture_address("00000000-0000-4000-8000-000000000071", 1);
             aci.store_session(&addr, &SessionRecord::new_fresh()).await.unwrap();
             store.flush_sessions().unwrap();
+            let group = Uuid::from_u128(7);
+            create_sender_key_distribution_message(&addr, group, &mut aci, &mut rand::rng()).await.unwrap();
 
             assert!(store.is_registered().await);
             assert_eq!(store.session_cache_len(), 1);
 
             store.clear().await.unwrap();
             assert!(!store.is_registered().await);
-            let aci2 = store.aci_protocol_store();
+            let mut aci2 = store.aci_protocol_store();
             assert!(aci2.load_session(&addr).await.unwrap().is_none());
+            assert!(aci2.load_sender_key(&addr, group).await.unwrap().is_none());
             assert!(
                 store
                     .profile_key(&ServiceId::Aci(presage::libsignal_service::protocol::Aci::from_uuid_bytes(

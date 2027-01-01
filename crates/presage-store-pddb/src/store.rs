@@ -32,6 +32,9 @@ impl Store for PddbStore {
         if let Ok(mut used) = self.used_keys.lock() {
             *used = Default::default();
         }
+        if let Ok(mut sender_keys) = self.new_sender_keys.lock() {
+            sender_keys.clear();
+        }
 
         Ok(())
     }

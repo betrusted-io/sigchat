@@ -3,10 +3,11 @@ use std::time::SystemTime;
 
 use futures_lite::future::block_on;
 use presage::libsignal_service::pre_keys::KyberPreKeyStoreExt;
+use presage::libsignal_service::prelude::Uuid;
 use presage::libsignal_service::protocol::*;
 use presage::store::{StateStore, Store};
 
-use crate::protocol::{dict_kyber_meta, dict_kyber_prekey, dict_session};
+use crate::protocol::{dict_kyber_meta, dict_kyber_prekey, dict_sender_key, dict_session};
 use crate::tests::fixture_registration;
 use crate::{Error, IdentityType, KvBackend, MockBackend, PddbProtocolStore, PddbStore};
 
@@ -151,6 +152,62 @@ fn after_a_stop_at_any_change_a_new_conversation_can_be_read() {
                 assert!(block_on(keys.get_pre_key(1.into())).is_err());
                 break;
             }
+        }
+    }
+}
+
+async fn open_group(
+    store: &PddbStore,
+    first: &PreKeySignalMessage,
+    group_key: &SenderKeyDistributionMessage,
+    sealed: &SenderKeyMessage,
+) -> Result<Vec<u8>, SignalProtocolError> {
+    let (peer, mut keys) = (address(PEER), store.aci_protocol_store());
+    if open(&keys, first).await.is_ok() {
+        process_sender_key_distribution_message(&peer, group_key, &mut keys).await?;
+    }
+    group_decrypt(sealed.serialized(), &mut keys, &peer).await
+}
+
+#[test]
+fn after_a_stop_at_any_change_a_new_group_can_be_read() { block_on(stops_in_a_group()); }
+
+async fn stops_in_a_group() {
+    let (peer, group, mut rng) = (address(PEER), Uuid::from_u128(7), rand::rng());
+    for changes in 0.. {
+        let records = Arc::new(MockBackend::new());
+        let [first, _] = first_messages(&records, false).await;
+        let mut sender = InMemSignalProtocolStore::new(IdentityKeyPair::generate(&mut rng), 1).unwrap();
+        let group_key =
+            create_sender_key_distribution_message(&peer, group, &mut sender, &mut rng).await.unwrap();
+        let hi = group_encrypt(&mut sender, &peer, group, b"hi", &mut rng).await.unwrap();
+        let next = group_encrypt(&mut sender, &peer, group, b"next", &mut rng).await.unwrap();
+
+        let backend = Arc::new(StopsAfter {
+            records: records.clone(),
+            changes_left: Mutex::new(changes),
+            stopped: Mutex::new(false),
+        });
+        let store = PddbStore::new_buffering(backend.clone());
+        let shown = open_group(&store, &first, &group_key, &hi).await.is_ok();
+        let count = |dict: String| records.list_keys(&dict).unwrap().len();
+        assert_eq!(count(dict_sender_key(IdentityType::Aci)), 0, "nothing is written before the save");
+        let saved = store.flush_sessions().is_ok();
+
+        let restarted = PddbStore::new_buffering(records.clone());
+        let written = count(dict_sender_key(IdentityType::Aci)) == 1;
+        match open_group(&restarted, &first, &group_key, &hi).await {
+            Ok(text) => assert!(text == b"hi" && !written, "stopped after {changes}"),
+            Err(SignalProtocolError::DuplicatedMessage(..)) => {
+                assert!(shown && written, "stopped after {changes}")
+            }
+            Err(e) => panic!("stopped after {changes}: {e}"),
+        }
+        let mut keys = restarted.aci_protocol_store();
+        assert_eq!(group_decrypt(next.serialized(), &mut keys, &peer).await.unwrap(), b"next");
+        if !*backend.stopped.lock().unwrap() {
+            assert!(shown && saved && written);
+            break;
         }
     }
 }

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use futures_lite::future::block_on;
 use presage::libsignal_service::pre_keys::{KyberPreKeyStoreExt, PreKeysStore};
-use presage::libsignal_service::prelude::{MasterKey, ProfileKey, SessionStoreExt};
+use presage::libsignal_service::prelude::{MasterKey, ProfileKey, SessionStoreExt, Uuid};
 use presage::libsignal_service::protocol::*;
 use presage::model::{contacts::Contact, groups::Group};
 use presage::store::{ContentsStore, StateStore, Store};
@@ -506,6 +506,33 @@ fn a_refused_session_does_not_hold_back_another() {
 }
 
 #[test]
+fn a_refused_group_key_holds_back_only_the_session_of_its_sender() {
+    let storage = Arc::new(Storage::default());
+    let store = PddbStore::new(storage.clone());
+    let mut keys = store.aci_protocol_store();
+    let pair = KeyPair::generate(&mut rand::rng());
+    block_on(async {
+        let (group, mut rng) = (Uuid::from_u128(7), rand::rng());
+        create_sender_key_distribution_message(&peer(), group, &mut keys, &mut rng).await.unwrap();
+        let other = ProtocolAddress::new("other".into(), DeviceId::new(1).unwrap());
+        for address in [peer(), other] {
+            keys.store_session(&address, &SessionRecord::new_fresh()).await.unwrap();
+        }
+        keys.save_pre_key(3.into(), &PreKeyRecord::new(3.into(), &pair)).await.unwrap();
+        keys.remove_pre_key(3.into()).await.unwrap();
+    });
+    let stored = || [dict_sender_key(Aci), dict_session(Aci)].map(|d| storage.list_keys(&d).unwrap());
+
+    storage.refuse_next_put.store(true, Ordering::Relaxed);
+    assert!(store.flush_sessions().is_err());
+    assert_eq!(stored(), [vec![], vec!["other".to_string()]]);
+    assert_eq!(read(&storage, Kind::OneTime), Ok(true), "the prekey is kept with the session");
+    assert_eq!(store.flush_sessions().unwrap(), 1, "only the session that waited is written again");
+    assert_eq!(stored().map(|names| names.len()), [1, 2]);
+    assert_eq!(read(&storage, Kind::OneTime), Ok(false));
+}
+
+#[test]
 fn a_damaged_registration_or_identity_is_an_error() {
     let storage = Arc::new(Storage::default());
     let store = PddbStore::new(storage.clone());
@@ -580,11 +607,13 @@ fn a_new_sender_key_replaces_a_damaged_one() {
     let identity = IdentityKeyPair::generate(&mut rng);
     let mut sender = InMemSignalProtocolStore::new(identity, 1).unwrap().sender_key_store;
     let storage = Arc::new(Storage::default());
-    let mut keys = PddbStore::new(storage.clone()).aci_protocol_store();
+    let store = PddbStore::new(storage.clone());
+    let mut keys = store.aci_protocol_store();
     block_on(async {
         let new_key =
             create_sender_key_distribution_message(&peer(), group, &mut sender, &mut rng).await.unwrap();
         process_sender_key_distribution_message(&peer(), &new_key, &mut keys).await.unwrap();
+        store.flush_sessions().unwrap();
         let dict = dict_sender_key(Aci);
         let key = storage.list_keys(&dict).unwrap().remove(0);
         let whole = storage.get(&dict, &key).unwrap().unwrap();
@@ -602,6 +631,7 @@ fn a_new_sender_key_replaces_a_damaged_one() {
             let sealed = group_encrypt(&mut sender, &peer(), group, b"hi", &mut rng).await.unwrap();
             let opened = group_decrypt(sealed.serialized(), &mut keys, &peer()).await;
             assert_eq!(opened.unwrap(), b"hi", "{what}");
+            store.flush_sessions().unwrap();
         }
     });
 }

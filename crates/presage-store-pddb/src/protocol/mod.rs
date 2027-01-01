@@ -78,7 +78,7 @@ mod kyber_pre_key_store;
 mod kyber_pre_key_store_ext;
 mod pre_key_store;
 mod pre_keys_store;
-mod sender_key_store;
+pub(crate) mod sender_key_store;
 pub(crate) mod session_store;
 mod session_store_ext;
 mod signed_pre_key_store;
