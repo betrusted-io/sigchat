@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use libsignal_service::prelude::ProtobufMessage;
-use libsignal_service::proto::envelope::Type;
 use libsignal_service::proto::{Envelope, WebSocketMessage};
 use libsignal_service::transport::{BasicAuth, HeaderMap, HttpError, WebSocketChannels, WsFrame};
 use rustls::ClientConfig;
@@ -153,11 +152,7 @@ fn envelope_time(frame: &[u8]) -> Option<u64> {
     if !request.is_signal_service_envelope() {
         return None;
     }
-    let envelope = Envelope::decode(request.body?.as_slice()).ok()?;
-    match envelope.r#type() {
-        Type::PrekeyBundle | Type::PlaintextContent => envelope.server_timestamp,
-        _ => envelope.timestamp,
-    }
+    Envelope::decode(request.body?.as_slice()).ok()?.timestamp
 }
 
 fn reader_loop(
@@ -336,6 +331,7 @@ mod tests {
     use std::thread;
     use std::time::Instant;
 
+    use libsignal_service::proto::envelope::Type;
     use libsignal_service::proto::{WebSocketRequestMessage, WebSocketResponseMessage};
     use rustls::pki_types::PrivatePkcs8KeyDer;
     use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
@@ -527,14 +523,10 @@ mod tests {
     }
 
     #[test]
-    fn the_time_of_an_envelope_is_the_one_the_library_gives_its_message() {
-        for (kind, time) in [
-            (Type::Ciphertext, 1000),
-            (Type::UnidentifiedSender, 1000),
-            (Type::PrekeyBundle, 2000),
-            (Type::PlaintextContent, 2000),
-        ] {
-            assert_eq!(envelope_time(&frame(ENVELOPE_PATH, envelope(kind))), Some(time), "{kind:?}");
+    fn the_time_of_an_envelope_is_its_senders() {
+        for kind in [Type::Ciphertext, Type::UnidentifiedSender, Type::PrekeyBundle, Type::PlaintextContent] {
+            let sent = envelope(kind);
+            assert_eq!(envelope_time(&frame(ENVELOPE_PATH, sent.clone())), sent.timestamp, "{kind:?}");
         }
     }
 
