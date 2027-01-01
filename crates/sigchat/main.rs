@@ -647,8 +647,8 @@ fn open_pending_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     app.render(sigchat);
 }
 
-fn msgreq_accept_into_store(app: &mut AppStub, uuid: Uuid, cause: &str) {
-    let drained = app.reqs.accept(uuid);
+fn msgreq_accept_into_store(store: &mut MessageStore, reqs: &mut RequestStore, uuid: Uuid, cause: &str) {
+    let drained = reqs.accept(uuid);
     log::info!(
         "sigchat/msgreq: uuid={} state=accepted cause={} drained={}",
         presage_store_pddb::log_id(&uuid.to_string()),
@@ -656,7 +656,7 @@ fn msgreq_accept_into_store(app: &mut AppStub, uuid: Uuid, cause: &str) {
         drained.len(),
     );
     for pm in drained {
-        app.store.push_incoming(uuid, pm.author_label, pm.body, pm.timestamp, pm.group);
+        store.push_incoming(uuid, pm.author_label, pm.body, pm.timestamp, pm.group);
     }
 }
 
@@ -1530,32 +1530,34 @@ fn should_mark_read_on_deliver(screen: &Screen, uuid: Uuid, is_pending: bool) ->
     matches!(screen, Screen::Thread { uuid: current } if *current == uuid) && !is_pending
 }
 
+fn add_copy(store: &mut MessageStore, reqs: &mut RequestStore, m: &InboundMessage) {
+    if reqs.is_pending(m.thread) {
+        msgreq_accept_into_store(store, reqs, m.thread, "sync-sent");
+    }
+    reqs.note_exempt(m.thread, "sync-sent");
+    store.push_synced_outgoing(m.thread, sanitize_inbound_body(&m.body), m.timestamp, m.group);
+    if !m.group && (m.sender_name.is_some() || m.sender_phone.is_some()) {
+        store.set_thread_title(m.thread, &m.author_label);
+    }
+}
+
 fn deliver_message(app: &mut AppStub, sigchat: &SigChat, m: InboundMessage) {
+    if m.outgoing {
+        add_copy(&mut app.store, &mut app.reqs, &m);
+    }
     let InboundMessage {
         aci,
         thread: uuid,
         group,
         author_label,
-        sender_name,
         sender_phone,
         group_title,
         body,
         timestamp,
         outgoing,
+        ..
     } = m;
-    if outgoing {
-        match app.reqs.state(uuid) {
-            Some(msgreq::RequestState::Pending) => msgreq_accept_into_store(app, uuid, "sync-sent"),
-            Some(msgreq::RequestState::Accepted) => {}
-            _ => {
-                app.reqs.note_exempt(uuid, "sync-sent");
-            }
-        }
-        app.store.push_synced_outgoing(uuid, body, timestamp, group);
-        if !group && (sender_name.is_some() || sender_phone.is_some()) {
-            app.store.set_thread_title(uuid, &author_label);
-        }
-    } else {
+    if !outgoing {
         if !group {
             if let Some(phone) = sender_phone.as_deref() {
                 app.store.set_peer_phone(uuid, phone);
@@ -1667,7 +1669,7 @@ fn handle_compose(
         return;
     }
     if app.reqs.is_pending(uuid) {
-        msgreq_accept_into_store(app, uuid, "compose");
+        msgreq_accept_into_store(&mut app.store, &mut app.reqs, uuid, "compose");
         open_thread(app, sigchat, uuid);
     }
     flush_holds(app, sigchat, FlushCause::Compose);
@@ -1929,7 +1931,7 @@ fn wrapped_main() -> ! {
                         }
                         Some(ChatEvent::Right) if matches!(app.screen, Screen::Thread { uuid } if app.reqs.is_pending(uuid)) => {
                             if let Screen::Thread { uuid } = app.screen {
-                                msgreq_accept_into_store(&mut app, uuid, "dpad-right");
+                                msgreq_accept_into_store(&mut app.store, &mut app.reqs, uuid, "dpad-right");
                                 open_thread(&mut app, &sigchat, uuid);
                             }
                         }
@@ -2898,6 +2900,58 @@ mod tests {
         let out = sanitize_inbound_body(&long);
         assert!(out.len() <= INBOUND_BODY_MAX + '\u{2026}'.len_utf8());
         assert!(out.ends_with('\u{2026}'));
+    }
+
+    fn copy_from_the_phone(thread: Uuid, body: String, timestamp: u64) -> InboundMessage {
+        InboundMessage {
+            aci: thread,
+            thread,
+            group: false,
+            author_label: RAW_UUID.into(),
+            sender_name: None,
+            sender_phone: None,
+            group_title: None,
+            body,
+            timestamp,
+            outgoing: true,
+        }
+    }
+
+    #[test]
+    fn a_copy_from_the_phone_accepts_the_person_it_went_to() {
+        let (asked, unknown) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let backend = Arc::new(presage_store_pddb::MockBackend::new());
+        let (mut store, mut reqs) = (test_store(), RequestStore::new(backend.clone()));
+        let request = PendingMsg {
+            sender: asked,
+            author_label: RAW_UUID.into(),
+            body: "hi".into(),
+            timestamp: 1,
+            group: false,
+        };
+        reqs.buffer_pending(asked, request, None);
+        for thread in [asked, unknown] {
+            add_copy(&mut store, &mut reqs, &copy_from_the_phone(thread, "yes".into(), 2));
+            assert!(!reqs.is_pending(thread));
+            let accepted = backend.list_keys(msgreq::DICT_REQUEST_STATE).unwrap();
+            assert!(accepted.contains(&thread.simple().to_string()), "the answer is stored");
+        }
+        let bodies = |thread| store.thread_messages(thread).map(|m| m.body.as_str()).collect::<Vec<_>>();
+        assert_eq!(bodies(asked), ["hi", "yes"], "the request is in the conversation");
+        assert_eq!(bodies(unknown), ["yes"]);
+    }
+
+    #[test]
+    fn a_long_copy_from_the_phone_is_cut_between_two_letters() {
+        let (mut store, mut reqs) =
+            (test_store(), RequestStore::new(Arc::new(presage_store_pddb::MockBackend::new())));
+        for (timestamp, letter) in [(1, "x"), (2, "\u{436}"), (3, "\u{915}"), (4, "\u{1f600}")] {
+            let copy = copy_from_the_phone(Uuid::from_u128(1), letter.repeat(chat::POST_TEXT_MAX), timestamp);
+            add_copy(&mut store, &mut reqs, &copy);
+            let shown = &store.thread_messages(copy.thread).last().unwrap().body;
+            assert!(shown.len() < chat::POST_TEXT_MAX, "{letter}: {} bytes", shown.len());
+            assert!(shown.starts_with(letter) && shown.ends_with('\u{2026}'), "{letter}");
+        }
     }
 
     const RAW_UUID: &str = "caa0817c-396f-4f56-bb38-837eb29446a4";

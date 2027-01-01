@@ -1,4 +1,5 @@
 mod cmd;
+mod describe;
 mod refusal;
 
 use std::cell::{Cell, RefCell};
@@ -1112,7 +1113,7 @@ async fn process_received(
             };
             let (body, group_master_key, outgoing, peer) = match &content.body {
                 ContentBody::DataMessage(dm) => (
-                    dm.body.clone().unwrap_or_default(),
+                    describe::shown_text(dm),
                     group_of(dm),
                     false,
                     content.metadata.sender.service_id_string(),
@@ -1127,14 +1128,12 @@ async fn process_received(
                                 .map(|id| id.service_id_string());
                             match (group.is_some(), dest) {
                                 (true, _) => (
-                                    dm.body.clone().unwrap_or_default(),
+                                    describe::shown_text(dm),
                                     group,
                                     true,
                                     content.metadata.sender.service_id_string(),
                                 ),
-                                (false, Some(dest)) => {
-                                    (dm.body.clone().unwrap_or_default(), None, true, dest)
-                                }
+                                (false, Some(dest)) => (describe::shown_text(dm), None, true, dest),
                                 (false, None) => {
                                     log::warn!("worker: a sent transcript without a recipient is dropped");
                                     return true;
@@ -1794,6 +1793,45 @@ mod tests {
                 assert_eq!(sender, DEST);
             }
             other => panic!("unexpected events: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_picture_without_text_is_passed_on_as_a_line() {
+        use presage::libsignal_service::proto::AttachmentPointer;
+
+        const DEST: &str = "99999999-8888-7777-6666-555544443333";
+        let picture = |group: bool| DataMessage {
+            body: None,
+            attachments: vec![AttachmentPointer {
+                content_type: Some("image/jpeg".into()),
+                size: Some(81_000),
+                ..Default::default()
+            }],
+            ..data_message("", group)
+        };
+        let copy = |group: bool| {
+            ContentBody::SynchronizeMessage(SyncMessage {
+                sent: Some(sync_message::Sent {
+                    message: Some(picture(group)),
+                    destination_service_id: (!group).then(|| DEST.to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+        for (what, content, from_phone) in [
+            ("received", ContentBody::DataMessage(picture(false)), false),
+            ("copy to a person", copy(false), true),
+            ("copy to a group", copy(true), true),
+        ] {
+            match process_one(content).as_slice() {
+                [Event::Message { body, outgoing, .. }] => {
+                    assert_eq!(body, "[photo, 81 kB]", "{what}");
+                    assert_eq!(*outgoing, from_phone, "{what}");
+                }
+                other => panic!("{what}: unexpected events: {other:?}"),
+            }
         }
     }
 
