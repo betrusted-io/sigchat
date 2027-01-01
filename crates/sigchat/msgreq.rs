@@ -103,6 +103,7 @@ impl PendingRequest {
 pub struct RequestStore {
     backend: Arc<dyn KvBackend>,
     states: HashMap<Uuid, RequestState>,
+    unreadable: HashSet<Uuid>,
     pending: HashMap<Uuid, PendingRequest>,
     arrivals: VecDeque<Uuid>,
     loaded: bool,
@@ -113,6 +114,7 @@ impl RequestStore {
         Self {
             backend,
             states: HashMap::new(),
+            unreadable: HashSet::new(),
             pending: HashMap::new(),
             arrivals: VecDeque::new(),
             loaded: false,
@@ -147,10 +149,13 @@ impl RequestStore {
                     Some(s) => {
                         self.states.entry(uuid).or_insert(s);
                     }
-                    None => log::warn!(
-                        "sigchat/msgreq: request_state value for {} unrecognized; treated as absent",
-                        presage_store_pddb::log_id(&k)
-                    ),
+                    None => {
+                        self.unreadable.insert(uuid);
+                        log::warn!(
+                            "sigchat/msgreq: request_state value for {} unrecognized; treated as absent",
+                            presage_store_pddb::log_id(&k)
+                        );
+                    }
                 },
                 Ok(None) => {}
                 Err(e) => {
@@ -244,7 +249,7 @@ impl RequestStore {
     fn push_off(&mut self, uuid: Uuid) {
         let stored = self.backend.get(DICT_REQUEST_STATE, &uuid.simple().to_string());
         let may_be_accepted = stored.map_or(true, |v| {
-            v.as_deref().and_then(RequestState::from_bytes) == Some(RequestState::Accepted)
+            v.is_some_and(|v| matches!(RequestState::from_bytes(&v), None | Some(RequestState::Accepted)))
         });
         if !may_be_accepted {
             return self.reject(uuid);
@@ -265,6 +270,7 @@ impl RequestStore {
     pub fn reject(&mut self, uuid: Uuid) {
         self.ensure_loaded();
         self.states.remove(&uuid);
+        self.unreadable.remove(&uuid);
         self.arrivals.retain(|u| *u != uuid);
         let senders = self.pending.remove(&uuid).map(|p| p.senders).unwrap_or_default();
         if let Err(e) = self.forget(uuid, senders) {
@@ -281,19 +287,26 @@ impl RequestStore {
         if !self.loaded {
             return Err(Error::Backend("earlier answers unknown, contacts left".into()));
         }
-        let in_use = |u: &Uuid| self.states.get(u).is_some_and(|s| *s != RequestState::Rejected);
+        let in_use = |u: &Uuid| {
+            self.unreadable.contains(u) || self.states.get(u).is_some_and(|s| *s != RequestState::Rejected)
+        };
         let store = PddbStore::new(self.backend.clone());
         let mut contacts = senders;
         contacts.insert(uuid);
         let mut needed: HashSet<Uuid> = self.pending.values().flat_map(|p| &p.senders).copied().collect();
+        let mut own_group = None;
         for (master_key, members) in store.group_members()? {
             let thread = group_thread(&master_key);
             if thread == uuid {
-                store.forget_group(&master_key)?;
-                contacts.extend(members);
+                own_group = Some(master_key);
+                contacts.extend(members.unwrap_or_default());
             } else if in_use(&thread) {
-                needed.extend(members);
+                let unknown = || Error::Backend("members of a group unknown, contacts left".into());
+                needed.extend(members.ok_or_else(unknown)?);
             }
+        }
+        if let Some(master_key) = own_group {
+            store.forget_group(&master_key)?;
         }
         contacts.retain(|u| !in_use(u) && !needed.contains(u));
         store.forget_contacts(&contacts)
@@ -315,6 +328,7 @@ impl RequestStore {
 
     pub fn clear(&mut self) {
         self.states.clear();
+        self.unreadable.clear();
         self.pending.clear();
         self.arrivals.clear();
         self.loaded = true;
@@ -696,13 +710,19 @@ mod tests {
     }
 
     #[derive(Debug, Default)]
-    struct FirstListFails {
+    struct Faulty {
         records: Arc<MockBackend>,
         listed: AtomicBool,
+        damaged: &'static str,
     }
 
-    impl KvBackend for FirstListFails {
-        fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, Error> { self.records.get(dict, key) }
+    impl KvBackend for Faulty {
+        fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, Error> {
+            if dict == self.damaged {
+                return Err(Error::Unreadable("damaged page".into()));
+            }
+            self.records.get(dict, key)
+        }
 
         fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> {
             self.records.put(dict, key, value)
@@ -716,7 +736,9 @@ mod tests {
             if dict == DICT_REQUEST_STATE && !self.listed.swap(true, Ordering::Relaxed) {
                 return Err(Error::Backend("refused".into()));
             }
-            self.records.list_keys(dict)
+            let mut keys = self.records.list_keys(dict)?;
+            keys.sort();
+            Ok(keys)
         }
     }
 
@@ -726,8 +748,8 @@ mod tests {
         save_sender(&backend, uuid_a());
         store_over(&backend).note_exempt(uuid_a(), "test");
         let before = contents(&backend);
-        let listed = AtomicBool::new(false);
-        let mut s = RequestStore::new(Arc::new(FirstListFails { records: backend.clone(), listed }));
+        let faulty = Faulty { records: backend.clone(), ..Default::default() };
+        let mut s = RequestStore::new(Arc::new(faulty));
         s.buffer_pending(uuid_a(), msg("hi", 1), None);
         assert!(s.is_pending(uuid_a()), "the answers could not be read");
         for request in (1..=PENDING_REQUESTS_MAX as u128).map(Uuid::from_u128) {
@@ -735,6 +757,117 @@ mod tests {
         }
         assert_eq!(contents(&backend), before, "nothing is deleted");
         assert_eq!(s.state(uuid_a()), Some(RequestState::Accepted));
+    }
+
+    fn with_damaged(backend: &Arc<MockBackend>, damaged: &'static str) -> RequestStore {
+        let listed = AtomicBool::new(true);
+        RequestStore::new(Arc::new(Faulty { records: backend.clone(), listed, damaged }))
+    }
+
+    fn zero(backend: &MockBackend, dict: &str) {
+        let key = backend.list_keys(dict).unwrap().remove(0);
+        let len = backend.get(dict, &key).unwrap().unwrap().len();
+        backend.put(dict, &key, &vec![0; len]).unwrap();
+    }
+
+    fn write_and_be_pushed_off(s: &mut RequestStore, thread: Uuid, sender: Uuid) {
+        s.buffer_pending(thread, PendingMsg { sender, ..msg("hi", 1) }, None);
+        for request in (1..=PENDING_REQUESTS_MAX as u128).map(Uuid::from_u128) {
+            s.buffer_pending(request, PendingMsg { sender: request, ..msg("spam", 2) }, None);
+        }
+        assert!(!s.is_pending(thread), "pushed off the list");
+    }
+
+    fn counts(backend: &MockBackend) -> [usize; 5] {
+        ["contacts", "profile_keys", "profiles", "groups", "request_state"]
+            .map(|dict| backend.list_keys(&format!("signal.{dict}")).unwrap().len())
+    }
+
+    #[test]
+    fn a_damaged_group_in_use_puts_off_the_delete_of_a_request() {
+        let backend = Arc::new(MockBackend::new());
+        save_sender(&backend, uuid_a());
+        save_sender(&backend, uuid_b());
+        save_group(&backend, &[uuid_a()]);
+        store_over(&backend).note_exempt(group_thread(&GROUP), "test");
+
+        write_and_be_pushed_off(&mut with_damaged(&backend, "signal.groups"), uuid_a(), uuid_a());
+        assert_eq!(counts(&backend), [2, 2, 2, 1, 1], "a damaged page");
+
+        zero(&backend, "signal.groups");
+        let mut s = store_over(&backend);
+        write_and_be_pushed_off(&mut s, uuid_a(), uuid_a());
+        write_and_be_pushed_off(&mut s, uuid_b(), uuid_b());
+        write_and_be_pushed_off(&mut s, group_thread(&[8; 32]), uuid_a());
+        assert_eq!(counts(&backend), [2, 2, 2, 1, 1], "zeros");
+
+        save_group(&backend, &[uuid_a()]);
+        write_and_be_pushed_off(&mut s, uuid_a(), uuid_a());
+        write_and_be_pushed_off(&mut s, uuid_b(), uuid_b());
+        assert_eq!(counts(&backend), [1, 1, 1, 1, 1], "the group can be read again");
+        assert_eq!(backend.list_keys("signal.contacts").unwrap(), [uuid_a().to_string()]);
+    }
+
+    #[test]
+    fn a_damaged_group_that_is_not_in_use_puts_off_no_delete() {
+        let backend = Arc::new(MockBackend::new());
+        save_sender(&backend, uuid_a());
+        save_group(&backend, &[uuid_a()]);
+        zero(&backend, "signal.groups");
+        let mut s = store_over(&backend);
+        write_and_be_pushed_off(&mut s, uuid_a(), uuid_a());
+        assert_eq!(counts(&backend), [0, 0, 0, 1, 0]);
+
+        save_sender(&backend, uuid_a());
+        write_and_be_pushed_off(&mut s, group_thread(&GROUP), uuid_a());
+        assert_eq!(counts(&backend), [0; 5], "its own request");
+    }
+
+    #[test]
+    fn a_delete_that_is_put_off_keeps_the_record_of_its_own_group() {
+        let backend = Arc::new(MockBackend::new());
+        save_sender(&backend, uuid_a());
+        save_group(&backend, &[uuid_a()]);
+        backend.put("signal.groups", &"08".repeat(32), &[0; 9]).unwrap();
+        store_over(&backend).note_exempt(group_thread(&[8; 32]), "test");
+        write_and_be_pushed_off(&mut with_damaged(&backend, ""), group_thread(&GROUP), uuid_a());
+        assert_eq!(counts(&backend), [1, 1, 1, 2, 1]);
+    }
+
+    #[test]
+    fn a_damaged_answer_puts_off_the_delete_of_that_person_only() {
+        let backend = Arc::new(MockBackend::new());
+        save_sender(&backend, uuid_a());
+        store_over(&backend).note_exempt(uuid_a(), "test");
+
+        write_and_be_pushed_off(&mut with_damaged(&backend, DICT_REQUEST_STATE), uuid_a(), uuid_a());
+        assert_eq!(counts(&backend), [1, 1, 1, 0, 1], "a damaged page");
+
+        zero(&backend, DICT_REQUEST_STATE);
+        let mut s = store_over(&backend);
+        write_and_be_pushed_off(&mut s, uuid_a(), uuid_a());
+        assert_eq!(counts(&backend), [1, 1, 1, 0, 1], "zeros");
+        write_and_be_pushed_off(&mut s, group_thread(&GROUP), uuid_a());
+        assert_eq!(counts(&backend), [1, 1, 1, 0, 1], "wrote in a group");
+
+        save_sender(&backend, uuid_b());
+        write_and_be_pushed_off(&mut s, uuid_b(), uuid_b());
+        assert_eq!(backend.list_keys("signal.contacts").unwrap(), [uuid_a().to_string()]);
+
+        s.buffer_pending(uuid_a(), msg("hi", 3), None);
+        s.reject(uuid_a());
+        assert_eq!(counts(&backend), [0; 5], "deleted by hand");
+    }
+
+    #[test]
+    fn a_damaged_answer_of_a_group_puts_off_the_delete_of_its_members() {
+        let backend = Arc::new(MockBackend::new());
+        save_sender(&backend, uuid_a());
+        save_group(&backend, &[uuid_a()]);
+        store_over(&backend).note_exempt(group_thread(&GROUP), "test");
+        zero(&backend, DICT_REQUEST_STATE);
+        write_and_be_pushed_off(&mut store_over(&backend), uuid_a(), uuid_a());
+        assert_eq!(counts(&backend), [1, 1, 1, 1, 1]);
     }
 
     #[test]
@@ -885,5 +1018,19 @@ mod tests {
         assert!(a.pending(uuid_a()).is_none());
         assert_eq!(a.state(uuid_b()), None);
         assert_eq!(store_over(&backend).state(uuid_b()), Some(RequestState::Accepted));
+    }
+
+    #[test]
+    fn clear_forgets_whose_answer_was_damaged() {
+        let backend = Arc::new(MockBackend::new());
+        store_over(&backend).note_exempt(uuid_a(), "test");
+        zero(&backend, DICT_REQUEST_STATE);
+        let mut s = store_over(&backend);
+        assert_eq!(s.state(uuid_a()), None);
+        s.clear();
+        backend.delete_dict(DICT_REQUEST_STATE).unwrap();
+        save_sender(&backend, uuid_a());
+        write_and_be_pushed_off(&mut s, group_thread(&GROUP), uuid_a());
+        assert_eq!(counts(&backend), [0; 5]);
     }
 }

@@ -28,6 +28,8 @@ const DICT_PROFILE_AVATARS: &str = "signal.profile_avatars";
 const DICT_STICKER_PACKS: &str = "signal.sticker_packs";
 const THREAD_DICT_PREFIX: &str = "signal.threads.";
 
+type GroupMembers = (GroupMasterKeyBytes, Option<Vec<Uuid>>);
+
 fn profile_dict_key(uuid: Uuid, key: ProfileKey) -> String {
     let mut hasher = Sha256::new();
     hasher.update(uuid.as_bytes());
@@ -186,12 +188,12 @@ impl PddbStore {
         Ok(())
     }
 
-    pub fn group_members(&self) -> Result<Vec<(GroupMasterKeyBytes, Vec<Uuid>)>, Error> {
+    pub fn group_members(&self) -> Result<Vec<GroupMembers>, Error> {
         let mut groups = Vec::new();
         for dict_key in self.backend.list_keys(DICT_GROUPS)? {
             let group = self.stored_group(&dict_key)?;
             let members = group.map(|g| g.members.into_iter().map(|m| m.aci.into()).collect());
-            groups.push((parse_hex_master_key(&dict_key)?, members.unwrap_or_default()));
+            groups.push((parse_hex_master_key(&dict_key)?, members));
         }
         Ok(groups)
     }
