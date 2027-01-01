@@ -995,7 +995,7 @@ const IDENTITIES: &str = "signal.protocol.aci.identity";
 const OWN_DEVICE: &str = "00000000-0000-4000-8000-000000000001.1";
 const PEER_DEVICE: &str = "00000000-0000-4000-8000-000000000003.1";
 
-async fn stored_session(backend: &Arc<MockBackend>) -> bool {
+async fn stored_session(backend: &Arc<impl KvBackend + 'static>) -> bool {
     let peer = ProtocolAddress::new(PEER.into(), DeviceId::new(1).unwrap());
     PddbStore::new(backend.clone()).aci_protocol_store().load_session(&peer).await.unwrap().is_some()
 }
@@ -1695,6 +1695,7 @@ async fn key_not_saved(executor: &'static LocalExecutor<'static>) {
     let event = next_event(&events).await;
     assert!(matches!(event, Event::SendError { timestamp: Some(1), .. }), "unexpected event: {event:?}");
     assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 0, "the contact has nothing");
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{OWN}")), 0, "and the phone is not told otherwise");
 
     send_completes(&ops, &events).await;
     let mut saved = backend.list_keys(IDENTITIES).unwrap();
@@ -1704,6 +1705,23 @@ async fn key_not_saved(executor: &'static LocalExecutor<'static>) {
     backend.write.store(true, Ordering::Relaxed);
     send_completes(&ops, &events).await;
     assert!(backend.write.load(Ordering::Relaxed), "a key that is stored is not written again");
+}
+
+#[test]
+fn a_message_is_sent_though_the_key_of_the_phone_cannot_be_saved() { on_big_stack(own_key_not_saved); }
+
+async fn own_key_not_saved(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(RefusesOnce { record: OWN_DEVICE, write: true.into(), ..Default::default() });
+    let (log, ops, events) = start(executor, linked_store_on(backend.clone()).await, vec![]).await;
+    send_completes(&ops, &events).await;
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 1, "the contact has it once");
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{OWN}")), 0, "the copy has failed");
+    assert_eq!(backend.list_keys(IDENTITIES).unwrap(), [PEER_DEVICE]);
+    assert!(stored_session(&backend).await, "the save after the send is made");
+
+    send_completes(&ops, &events).await;
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{OWN}")), 1, "the next copy arrives");
+    assert_eq!(backend.list_keys(IDENTITIES).unwrap().len(), 2);
 }
 
 #[test]
