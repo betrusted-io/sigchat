@@ -34,6 +34,8 @@ const MAX_RESTART_DELAY: Duration = Duration::from_secs(300);
 const SESSION_WRITE_RETRY: Duration = Duration::from_secs(60);
 const SEND_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 240 });
 const UNANSWERED_MAX: usize = 30;
+const FETCH_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+const MAX_FETCH_AGAIN: Duration = Duration::from_secs(3600);
 
 const RECEIPT_TIMESTAMPS_MAX: usize = 100;
 
@@ -475,6 +477,7 @@ struct KeptState {
     fetched_or_failed: std::collections::HashSet<presage::libsignal_service::prelude::Uuid>,
     pending_unconfirmed_sends: PendingSends,
     next_save: Option<std::time::Instant>,
+    fetched_again: u32,
     answers: Rc<Answers>,
 }
 
@@ -512,6 +515,10 @@ impl KeptState {
             log::warn!("worker: {when}, not saved, {} envelope(s) stay on the server", waiting.len());
         }
     }
+}
+
+fn fetch_again_delay(first: Duration, times: u32) -> Duration {
+    (first * (1 << times.min(6))).min(MAX_FETCH_AGAIN)
 }
 
 fn restart_delay(panics: u32) -> Duration { Duration::from_secs(1 << panics.min(16)).min(MAX_RESTART_DELAY) }
@@ -629,6 +636,7 @@ async fn manager_task(
         Reopen { reason: String },
         Shutdown,
         DrainProfiles,
+        FetchAgain,
     }
 
     let mut told = Told::Nothing;
@@ -642,6 +650,8 @@ async fn manager_task(
     let mut offline = false;
 
     let mut kept_stream = None;
+
+    let mut opened_at = std::time::Instant::now();
 
     let mut pending_profile_fetches: Vec<(presage::libsignal_service::prelude::Uuid, [u8; 32])> = Vec::new();
 
@@ -760,6 +770,7 @@ async fn manager_task(
                     .map(Box::pin);
                 if opened.is_ok() {
                     log::info!("worker: manager_task — receive_messages OK");
+                    opened_at = std::time::Instant::now();
                 }
                 opened
             }
@@ -831,6 +842,9 @@ async fn manager_task(
                             kept.answers.handled(Ok(()), &store);
                             if queue_empty {
                                 kept.save_and_answer(&store, "queue empty");
+                                if !kept.answers.one_stays.get() {
+                                    kept.fetched_again = 0;
+                                }
                             } else if kept.answers.waiting.borrow().len() >= UNANSWERED_MAX {
                                 kept.save_and_answer(&store, "no pause yet");
                             }
@@ -865,6 +879,13 @@ async fn manager_task(
                 }
                 _ = futures_timer::Delay::new(std::time::Duration::from_secs(1)).fuse() => {
                     kept.save_and_answer(&store, "stream idle 1s");
+                    if kept.answers.one_stays.get()
+                        && kept.answers.in_hand.borrow().is_none()
+                        && opened_at.elapsed() >= fetch_again_delay(FETCH_AGAIN, kept.fetched_again)
+                    {
+                        kept.fetched_again += 1;
+                        break PumpExit::FetchAgain;
+                    }
                     if !pending_profile_fetches.is_empty() {
                         log::info!(
                             "worker/profile: drain triggered by arrival ({} pending fetch(es), \
@@ -883,6 +904,9 @@ async fn manager_task(
             log::info!("worker: manager_task — dropping receive stream");
             drop(stream);
             kept.save_and_answer(&store, "receive stream ended");
+            if !kept.answers.one_stays.get() {
+                kept.fetched_again = 0;
+            }
         }
 
         if !pending_profile_fetches.is_empty() {
@@ -988,6 +1012,9 @@ async fn manager_task(
             }
             PumpExit::DrainProfiles => {
                 log::info!("worker: manager_task: arrival drain done");
+            }
+            PumpExit::FetchAgain => {
+                log::info!("worker: manager_task: a new connection for what stays on the server");
             }
             PumpExit::Shutdown => break 'outer,
         }

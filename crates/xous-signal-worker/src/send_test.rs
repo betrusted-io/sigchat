@@ -39,6 +39,7 @@ const SILENT: &str = "00000000-0000-4000-8000-00000000000d";
 const GROUP_CREDENTIALS: &str = "/v1/certificate/auth/group";
 const PREKEY_COUNT: &str = "/v2/keys?identity=ACI";
 const PROFILE_KEYS: &str = "signal.profile_keys";
+const QUEUE_EMPTY: &[u8] = b"the queue is empty";
 
 type Log = Arc<Mutex<Vec<String>>>;
 type Envelopes = Arc<Mutex<VecDeque<Vec<Vec<u8>>>>>;
@@ -205,6 +206,8 @@ fn serve(
             for envelope in batch {
                 if envelope.is_empty() {
                     std::thread::sleep(Duration::from_millis(300));
+                } else if envelope == QUEUE_EMPTY {
+                    request(7, "/api/v1/queue/empty", None);
                 } else {
                     request(8, "/api/v1/message", Some(envelope));
                 }
@@ -979,6 +982,7 @@ async fn prekey_reads(executor: &'static LocalExecutor<'static>) {
 }
 
 const SESSIONS: &str = "signal.protocol.aci.session";
+const IDENTITIES: &str = "signal.protocol.aci.identity";
 
 async fn stored_session(backend: &Arc<MockBackend>) -> bool {
     let peer = ProtocolAddress::new(PEER.into(), DeviceId::new(1).unwrap());
@@ -1465,13 +1469,14 @@ const GROUP_KEYS: &str = "signal.protocol.aci.sender_key";
 struct RefusesOnce {
     records: Arc<MockBackend>,
     record: &'static str,
+    always: bool,
     read: AtomicBool,
     write: AtomicBool,
 }
 
 impl RefusesOnce {
     fn check(&self, dict: &str, key: &str, refuse: &AtomicBool) -> Result<(), presage_store_pddb::Error> {
-        if [dict, key].contains(&self.record) && refuse.swap(false, Ordering::Relaxed) {
+        if [dict, key].contains(&self.record) && refuse.fetch_and(self.always, Ordering::Relaxed) {
             return Err(presage_store_pddb::Error::Backend("refused".into()));
         }
         Ok(())
@@ -1566,6 +1571,90 @@ async fn unread_behind(executor: &'static LocalExecutor<'static>) {
     assert_eq!(["ack 8 500", "ack 8 200"].map(|answer| count(&log, answer)), [2, 0]);
 
     group_key_arrives(executor, store, &backend.records, envelopes).await;
+}
+
+#[test]
+fn a_message_that_stays_on_the_server_comes_with_a_new_connection() { on_big_stack(fetched_again); }
+
+async fn fetched_again(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(RefusesOnce { record: IDENTITIES, read: true.into(), ..Default::default() });
+    let store = linked_store_on(backend.clone()).await;
+    let hi = message_from(&store, PEER, 1, text_message("hi")).await;
+    let other = message_from(&store, OTHER, 2, text_message("other")).await;
+    let connections = vec![vec![hi.clone(), other.clone()], vec![hi, Vec::new()], vec![other]];
+    let (log, _ops, events) = start(executor, store, connections).await;
+    assert_eq!(next_text(&events).await, "other");
+    assert_eq!(next_text(&events).await, "hi", "and nobody is told of a lost connection");
+    assert_eq!(count(&log, "signed-in open"), 2);
+
+    assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == CONNECTION_ENDED));
+    backend.read.store(true, Ordering::Relaxed);
+    assert!(matches!(next_event(&events).await, Event::ReceiveStarted));
+    let opened = Instant::now();
+    wait_for(&log, "signed-in open", 4).await;
+    assert!(opened.elapsed() < 2 * FETCH_AGAIN, "nothing stayed the last time, so the first pause");
+}
+
+#[test]
+fn messages_that_fail_once_each_come_after_the_first_pause() { on_big_stack(failures_far_apart); }
+
+async fn failures_far_apart(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(RefusesOnce { record: IDENTITIES, read: true.into(), ..Default::default() });
+    let store = linked_store_on(backend.clone()).await;
+    let mut messages = Vec::new();
+    for (sender, key_id) in [(PEER, 1), (OTHER, 2), (NO_PROFILE_KEY, 3), (SILENT, 4)] {
+        messages.push(message_from(&store, sender, key_id, text_message(sender)).await);
+    }
+    let read_then_next = |pair: &[Vec<u8>]| {
+        [vec![pair[0].clone()], vec![Vec::new(); 6], vec![QUEUE_EMPTY.to_vec(), pair[1].clone()]].concat()
+    };
+    let mut connections = vec![vec![messages[0].clone()]];
+    connections.extend(messages.windows(2).map(read_then_next));
+    connections.push(vec![messages[3].clone()]);
+    let started = Instant::now();
+    let (log, _ops, events) = start(executor, store, connections).await;
+    for sender in [PEER, OTHER, NO_PROFILE_KEY, SILENT] {
+        assert_eq!(next_text(&events).await, sender);
+        backend.read.store(true, Ordering::Relaxed);
+    }
+    assert_eq!([count(&log, "ack 8 500"), count(&log, "signed-in open")], [4, 5]);
+    let pauses = started.elapsed().as_secs_f32() / FETCH_AGAIN.as_secs_f32();
+    assert!((4.0..10.0).contains(&pauses), "four times the first pause, not 1, 2, 4 and 8: {pauses}");
+}
+
+#[test]
+fn a_storage_that_keeps_failing_makes_new_connections_rare() { on_big_stack(fetched_in_vain); }
+
+async fn fetched_in_vain(executor: &'static LocalExecutor<'static>) {
+    let backend =
+        Arc::new(RefusesOnce { record: IDENTITIES, always: true, read: true.into(), ..Default::default() });
+    let store = linked_store_on(backend).await;
+    let hi = message_from(&store, PEER, 1, text_message("hi")).await;
+    let started = Instant::now();
+    let (log, _ops, events) = start(executor, store, vec![vec![hi, QUEUE_EMPTY.to_vec()]; 3]).await;
+    wait_for(&log, "signed-in open", 3).await;
+    assert_eq!(count(&log, "signed-in open"), 3);
+    assert!(started.elapsed() >= 3 * FETCH_AGAIN, "one pause, then one twice as long");
+    assert!(events.is_empty());
+
+    let minutes = |times| fetch_again_delay(Duration::from_secs(60), times).as_secs() / 60;
+    assert_eq!([0, 1, 5, 6, 100].map(minutes), [1, 2, 32, 60, 60]);
+}
+
+#[test]
+fn a_message_in_hand_keeps_its_connection() { on_big_stack(in_hand_behind_one_that_stays); }
+
+async fn in_hand_behind_one_that_stays(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(RefusesOnce { record: IDENTITIES, read: true.into(), ..Default::default() });
+    let store = linked_store_on(backend).await;
+    let hi = message_from(&store, OTHER, 1, text_message("hi")).await;
+    let envelopes = vec![hi, group_message(&store, 2, vec![7; 32]).await];
+    let server = FakeServer { group_fetch: GroupFetch::Hangs, ..FakeServer::with(vec![envelopes]) };
+    let (log, _ops, _events) = start_with(server, executor, store).await;
+    wait_for(&log, GROUP_CREDENTIALS, 1).await;
+    futures_timer::Delay::new(2 * FETCH_AGAIN).await;
+    assert_eq!(count(&log, "ack 8 500"), 1);
+    assert_eq!(count(&log, "signed-in open"), 1);
 }
 
 #[test]

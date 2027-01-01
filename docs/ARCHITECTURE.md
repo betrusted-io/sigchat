@@ -148,6 +148,20 @@ SENT". Any other error is reported at once.
   after nine failures.
 - Signal refuses the device (it was removed, or was offline too long):
   the worker tries every ten minutes and the app says so.
+- The storage failed while a message was decrypted: the server keeps the
+  message, but sends it again only on a new connection. So the worker
+  opens one as soon as the old one is a minute old, no message is in
+  hand and nothing has arrived for a second. Each time a message stays
+  again, it waits twice as long, up to an hour. The pause is a minute
+  again once the server says that its queue is empty, or the connection
+  ends, and nothing has stayed on it. The app is not told. A message
+  that was read and only could not be saved does not count as one that
+  stayed: it waits for the next connection that comes anyway. If a
+  record can never be read, such as a contact's key on a damaged page,
+  this goes on once an hour for as long as the server keeps the message.
+  libsignal keeps the keys of a contact's last five turns in a
+  conversation. If more have passed meanwhile, the message cannot be
+  read any more; it is acknowledged and lost.
 - A panic in the Signal task: the worker logs the place, reports "Signal
   stopped", and starts the task again after a pause that grows from 2
   seconds to 5 minutes. The message in hand at that moment is
