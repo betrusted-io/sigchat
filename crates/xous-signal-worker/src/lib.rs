@@ -1349,11 +1349,9 @@ async fn handle_send(
     );
 
     const SEND_MAX_ATTEMPTS: u32 = 6;
+    const SEND_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
 
-    fn backoff_for(next_attempt: u32) -> std::time::Duration {
-        let secs = 1_u64 << (next_attempt as u64).min(5);
-        std::time::Duration::from_secs(secs)
-    }
+    fn backoff_for(next_attempt: u32) -> std::time::Duration { SEND_PAUSE * (1 << next_attempt.min(5)) }
 
     let store = manager.store().clone();
     kept.save_and_answer(&store, "before a send");

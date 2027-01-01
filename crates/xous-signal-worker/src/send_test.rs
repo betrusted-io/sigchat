@@ -11,8 +11,9 @@ use presage::libsignal_service::prelude::{ProfileKey, ProtobufMessage};
 use presage::libsignal_service::profile_cipher::ProfileCipher;
 use presage::libsignal_service::profile_name::ProfileName;
 use presage::libsignal_service::proto::{
-    Content, DataMessage, Envelope, GroupContextV2, SyncMessage, WebSocketMessage, WebSocketRequestMessage,
-    WebSocketResponseMessage, envelope, sync_message, web_socket_message::Type,
+    Content, DataMessage, Envelope, GroupContextV2, ReceiptMessage, SyncMessage, WebSocketMessage,
+    WebSocketRequestMessage, WebSocketResponseMessage, envelope, receipt_message, sync_message,
+    web_socket_message::Type,
 };
 use presage::libsignal_service::protocol::{
     DeviceId, GenericSignedPreKey, IdentityKeyPair, IdentityKeyStore, InMemSignalProtocolStore, KeyPair,
@@ -40,6 +41,10 @@ const SILENT: &str = "00000000-0000-4000-8000-00000000000d";
 const REFUSED: &str = "00000000-0000-4000-8000-000000000005";
 const SERVER_FAILS: &str = "00000000-0000-4000-8000-000000000006";
 const HANGS_UP_THEN_PANICS: &str = "00000000-0000-4000-8000-00000000000b";
+const COPY_FAILS: &str = "00000000-0000-4000-8000-000000000007";
+const COPY_IS_CUT: &str = "00000000-0000-4000-8000-000000000008";
+const COPY_HANGS: &str = "00000000-0000-4000-8000-000000000012";
+const LAST_CONNECTION: &str = "00000000-0000-4000-8000-000000000009";
 const TWO_DEVICES: &str = "00000000-0000-4000-8000-00000000000c";
 const ONE_IS_GONE: &str = "the second device is gone";
 const REFUSES_SEALED: &str = "00000000-0000-4000-8000-000000000011";
@@ -67,6 +72,7 @@ struct FakeServer {
     log: Log,
     envelopes: Envelopes,
     group_fetch: GroupFetch,
+    closes_at: Option<&'static str>,
 }
 
 impl FakeServer {
@@ -97,13 +103,16 @@ impl HttpClient for FakeServer {
     ) -> Result<WebSocketChannels, HttpError> {
         let (outgoing, from_client) = async_channel::bounded(16);
         let (to_client, incoming) = async_channel::bounded(16);
-        let (log, envelopes) = (self.log.clone(), self.envelopes.clone());
+        let (log, envelopes, closes_at) = (self.log.clone(), self.envelopes.clone(), self.closes_at);
         let name = if auth.is_some() { "signed-in" } else { "anonymous" };
         log.lock().unwrap().push(format!("{name} open"));
         if count(&log, HANGS_UP_THEN_PANICS) > 0 {
             panic!("a connection is opened again");
         }
-        std::thread::spawn(move || serve(name, log, envelopes, from_client, to_client));
+        if count(&log, LAST_CONNECTION) > 0 {
+            return Err(HttpError::Network("no network any more".into()));
+        }
+        std::thread::spawn(move || serve(name, log, envelopes, closes_at, from_client, to_client));
         Ok(WebSocketChannels { outgoing, incoming })
     }
 }
@@ -162,6 +171,7 @@ fn serve(
     name: &str,
     log: Log,
     envelopes: Envelopes,
+    closes_at: Option<&'static str>,
     from_client: Receiver<WsFrame>,
     to_client: Sender<Result<WsFrame, HttpError>>,
 ) {
@@ -194,7 +204,11 @@ fn serve(
         let (verb, path) = (req.verb.unwrap(), req.path.unwrap());
         let sent = req.body.unwrap_or_default();
         let json: serde_json::Value = serde_json::from_slice(&sent).unwrap_or_default();
-        log.lock().unwrap().push(format!("{name} {verb} {path}"));
+        let at = json["timestamp"].as_u64().map(|t| format!(" at {t}")).unwrap_or_default();
+        log.lock().unwrap().push(format!("{name} {verb} {path}{at}"));
+        if closes_at.is_some_and(|start| path.starts_with(start)) {
+            return;
+        }
         let hangs_up = [HANGS_UP, HANGS_UP_THEN_REFUSES, HANGS_UP_THEN_PANICS];
         let hangs_up = hangs_up.map(|r| format!("/v1/messages/{r}"));
         if hangs_up.contains(&path) && count(&log, &format!("PUT {path}")) == 1 {
@@ -207,7 +221,13 @@ fn serve(
                 log.lock().unwrap().push(format!("to {to} timer {timer:?} version {version:?}"));
             }
         }
-        if path == format!("/v1/messages/{SILENT}") {
+        let copy = format!("PUT /v1/messages/{OWN}");
+        let cut = count(&log, COPY_IS_CUT) + count(&log, LAST_CONNECTION) > 0;
+        if path.ends_with(OWN) && cut && count(&log, &copy) == 1 {
+            return;
+        }
+        let copy_hangs = path.ends_with(OWN) && count(&log, COPY_HANGS) > 0;
+        if path == format!("/v1/messages/{SILENT}") || copy_hangs {
             continue;
         }
         let one_is_gone = count(&log, ONE_IS_GONE) > 0;
@@ -255,6 +275,7 @@ fn serve(
             Some(SERVER_FAILS) => 500,
             Some(REFUSES_SEALED) if name == "anonymous" => 401,
             Some(TWO_DEVICES) if misses_a_device || names_a_gone_device => 409,
+            Some(OWN) if count(&log, COPY_FAILS) > 0 => 500,
             _ => 200,
         };
         let response = WebSocketResponseMessage {
@@ -450,16 +471,24 @@ async fn start_with(
     (log, ops, events)
 }
 
+async fn manager_on(
+    executor: &'static LocalExecutor<'static>,
+    store: PddbStore,
+    http: Arc<dyn HttpClient + Send + Sync>,
+) -> Manager<PddbStore, Registered> {
+    transport::set_http_client(http);
+    transport::set_task_spawner(Box::new(|task| executor.spawn(task).detach()));
+    presage::set_executor(executor);
+    Manager::load_registered(store).await.unwrap()
+}
+
 async fn start_on(
     executor: &'static LocalExecutor<'static>,
     store: PddbStore,
     http: Arc<dyn HttpClient + Send + Sync>,
     network_up: fn() -> bool,
 ) -> (Sender<WorkerOp>, Receiver<Event>) {
-    transport::set_http_client(http);
-    transport::set_task_spawner(Box::new(|task| executor.spawn(task).detach()));
-    presage::set_executor(executor);
-    let manager = Manager::load_registered(store.clone()).await.unwrap();
+    let manager = manager_on(executor, store.clone(), http).await;
     let (event_tx, events) = async_channel::bounded(16);
     let ops = spawn_manager_task(executor, manager, store, network_up, event_tx);
     ops.send(WorkerOp::StartReceive).await.unwrap();
@@ -564,6 +593,125 @@ async fn panicking_copy(executor: &'static LocalExecutor<'static>) {
     ops.send(WorkerOp::Send(send)).await.unwrap();
     let event = next_event(&events).await;
     assert!(matches!(event, Event::SendUnconfirmed { timestamp: 1 }), "unexpected event: {event:?}");
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 1);
+}
+
+#[test]
+fn a_message_that_no_try_got_to_is_not_sent() { on_big_stack(never_left); }
+
+async fn never_left(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(MockBackend::new());
+    let store = linked_store_on(backend.clone()).await;
+    backend.delete("signal.state", "sender_certificate").unwrap();
+    let server = FakeServer { closes_at: Some(DELIVERY_CERTIFICATE), ..Default::default() };
+    let (log, ops, events) = start_with(server, executor, store).await;
+    let send = InnerSend { recipient: PEER.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendError { timestamp: Some(1), .. }), "unexpected event: {event:?}");
+    assert_eq!(count(&log, DELIVERY_CERTIFICATE), 6);
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 0);
+}
+
+#[test]
+fn a_message_that_no_try_got_an_answer_for_waits_for_a_receipt() { on_big_stack(never_answered); }
+
+async fn never_answered(executor: &'static LocalExecutor<'static>) {
+    let server = FakeServer { closes_at: Some("/v1/messages/"), ..Default::default() };
+    let log = server.log.clone();
+    let mut manager = manager_on(executor, linked_store().await, Arc::new(server)).await;
+    let (event_tx, events) = async_channel::bounded(16);
+    let mut kept = KeptState::default();
+    let send = InnerSend { recipient: PEER.into(), body: "hi".into(), timestamp: 1 };
+    let grace = Duration::from_millis(500);
+    handle_send(&mut manager, send, &event_tx, &mut kept, grace).await;
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 6);
+    let pending = &mut kept.pending_unconfirmed_sends;
+    assert!(pending.get(&1).is_some_and(|(to, _)| to.service_id_string() == PEER));
+    sweep_expired_pending_sends(pending, &event_tx).await;
+    assert!(events.is_empty(), "nothing is said while a receipt can still come");
+
+    futures_timer::Delay::new(grace).await;
+    sweep_expired_pending_sends(pending, &event_tx).await;
+    assert!(matches!(events.try_recv(), Ok(Event::SendUnconfirmed { timestamp: 1 })));
+}
+
+#[test]
+fn a_message_is_sent_when_only_the_copy_to_the_own_devices_fails() { on_big_stack(failed_copy); }
+
+async fn failed_copy(executor: &'static LocalExecutor<'static>) {
+    let (log, ops, events) = start(executor, linked_store().await, vec![]).await;
+    let send = InnerSend { recipient: COPY_FAILS.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendComplete { timestamp: 1 }), "unexpected event: {event:?}");
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{OWN}")), 1, "the copy was tried");
+}
+
+#[test]
+fn a_copy_cut_off_by_a_closed_connection_is_sent_again_without_the_message() { on_big_stack(cut_copy); }
+
+async fn cut_copy(executor: &'static LocalExecutor<'static>) {
+    let (log, ops, events) = start(executor, linked_store().await, vec![]).await;
+    let send = InnerSend { recipient: COPY_IS_CUT.into(), body: "hi".into(), timestamp: 11 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendComplete { timestamp: 11 }), "unexpected event: {event:?}");
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{COPY_IS_CUT} at 11")), 1, "the message");
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{OWN} at 11")), 2, "the copy");
+}
+
+fn delivery_receipt(timestamp: u64) -> Content {
+    let delivery = receipt_message::Type::Delivery.into();
+    let receipt = ReceiptMessage { r#type: Some(delivery), timestamp: vec![timestamp] };
+    Content { receipt_message: Some(receipt), ..Default::default() }
+}
+
+#[test]
+fn a_receipt_confirms_a_message_whose_copy_gets_no_answer() { on_big_stack(receipt_without_a_copy); }
+
+async fn receipt_without_a_copy(executor: &'static LocalExecutor<'static>) {
+    let store = linked_store().await;
+    let envelopes = vec![Vec::new(), message_from(&store, COPY_HANGS, 1, delivery_receipt(1)).await];
+    let (_log, ops, events) = start(executor, store, vec![envelopes]).await;
+    let send = InnerSend { recipient: COPY_HANGS.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendComplete { timestamp: 1 }), "unexpected event: {event:?}");
+}
+
+#[test]
+fn a_message_whose_copy_gets_no_answer_is_unconfirmed() { on_big_stack(hanging_copy); }
+
+async fn hanging_copy(executor: &'static LocalExecutor<'static>) {
+    let (log, ops, events) = start(executor, linked_store().await, vec![]).await;
+    let send = InnerSend { recipient: COPY_HANGS.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendUnconfirmed { timestamp: 1 }), "unexpected event: {event:?}");
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{OWN}")), 1, "the copy was tried");
+}
+
+#[test]
+fn a_sent_message_does_not_wait_for_a_second_new_connection() { on_big_stack(last_connection); }
+
+async fn last_connection(executor: &'static LocalExecutor<'static>) {
+    let (log, ops, events) = start(executor, linked_store().await, vec![]).await;
+    let send = InnerSend { recipient: LAST_CONNECTION.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendComplete { timestamp: 1 }), "unexpected event: {event:?}");
+    assert_eq!(count(&log, "signed-in open"), 2, "the first one and one try for the copy");
+}
+
+#[test]
+fn a_message_that_cannot_be_saved_has_still_been_sent() { on_big_stack(failed_save); }
+
+async fn failed_save(executor: &'static LocalExecutor<'static>) {
+    let backend =
+        RefusesOnce { record: "signal.contacts", always: true, read: true.into(), ..Default::default() };
+    let (log, ops, events) = start(executor, linked_store_on(Arc::new(backend)).await, vec![]).await;
+    send_completes(&ops, &events).await;
     assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 1);
 }
 
