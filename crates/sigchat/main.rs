@@ -1722,9 +1722,11 @@ fn refusal(typed_here: bool, group: bool) -> Option<&'static str> {
 
 fn refuse_line(app: &mut AppStub, sigchat: &SigChat, thread: Uuid, reason: &str, body: &str) {
     log::info!("composed line refused, not sent ({} bytes)", body.len());
-    app.refused = Some(Refused { thread, at: unix_now_ms(), text: format!("{reason}\n{body}") });
+    app.refused = Some(Refused { thread, at: unix_now_ms(), text: refused_text(reason, body) });
     open_thread(app, sigchat, thread);
 }
+
+fn refused_text(reason: &str, body: &str) -> String { sanitize_inbound_body(&format!("{reason}\n{body}")) }
 
 fn unix_now_ms() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -2756,6 +2758,16 @@ mod tests {
         assert_eq!(refusal(true, true), Some(GROUP_CHAT));
         assert_eq!(refusal(false, false), Some(OTHER_CHAT));
         assert_eq!(refusal(false, true), Some(OTHER_CHAT));
+    }
+
+    #[test]
+    fn a_long_refused_line_is_cut_between_two_letters() {
+        for reason in [OTHER_CHAT, GROUP_CHAT] {
+            assert_eq!(refused_text(reason, "hi"), format!("{reason}\nhi"));
+            let shown = refused_text(reason, &"\u{436}".repeat(chat::POST_TEXT_MAX / 2));
+            assert!(shown.len() < chat::POST_TEXT_MAX, "{} bytes", shown.len());
+            assert!(shown.starts_with(reason) && shown.ends_with("\u{436}\u{2026}"));
+        }
     }
 
     #[test]
