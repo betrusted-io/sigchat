@@ -9,7 +9,7 @@ use super::{
     PddbProtocolStore, backend_get_json_protocol, backend_put_json_protocol, dict_kyber_meta,
     dict_kyber_prekey, protocol_backend_err,
 };
-use crate::list_keys_as_u32s;
+use crate::{Error, list_keys_as_u32s};
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct KyberStored {
@@ -74,12 +74,11 @@ fn is_one_time_by_its_end(
     dict: &str,
     id: u32,
 ) -> Result<bool, SignalProtocolError> {
-    let end = proto
-        .store
-        .backend
-        .get_tail(dict, &id.to_string(), ONE_TIME_END.len())
-        .map_err(protocol_backend_err)?;
-    Ok(end.as_deref() == Some(ONE_TIME_END))
+    match proto.store.backend.get_tail(dict, &id.to_string(), ONE_TIME_END.len()) {
+        Ok(end) => Ok(end.as_deref() == Some(ONE_TIME_END)),
+        Err(Error::Unreadable(_)) => Ok(false),
+        Err(e) => Err(protocol_backend_err(e)),
+    }
 }
 
 pub(super) fn load_envelope(
@@ -171,8 +170,8 @@ pub(super) fn max_last_resort_kyber_pre_key_id(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use futures_lite::future::block_on;
     use presage::libsignal_service::pre_keys::{KyberPreKeyStoreExt, PreKeysStore};
@@ -180,7 +179,9 @@ mod tests {
     use presage::store::Store;
 
     use super::*;
-    use crate::{Error, IdentityType, KvBackend, MockBackend, PddbStore};
+    use crate::{IdentityType, KvBackend, MockBackend, PddbStore};
+
+    type Fault = (u32, fn() -> Error);
 
     #[derive(Debug, Default)]
     struct Storage {
@@ -189,6 +190,7 @@ mod tests {
         tails: AtomicUsize,
         put_is_lost: AtomicBool,
         put_reports_an_error: AtomicBool,
+        fault: Mutex<Option<Fault>>,
     }
 
     impl KvBackend for Storage {
@@ -196,11 +198,13 @@ mod tests {
             if dict.ends_with(".kyber_prekey") {
                 self.reads.fetch_add(1, Ordering::Relaxed);
             }
+            self.check_fault(key)?;
             self.records.get(dict, key)
         }
 
         fn get_tail(&self, dict: &str, key: &str, len: usize) -> Result<Option<Vec<u8>>, Error> {
             self.tails.fetch_add(1, Ordering::Relaxed);
+            self.check_fault(key)?;
             self.records.get_tail(dict, key, len)
         }
 
@@ -223,6 +227,13 @@ mod tests {
     }
 
     impl Storage {
+        fn check_fault(&self, key: &str) -> Result<(), Error> {
+            match *self.fault.lock().unwrap() {
+                Some((id, error)) if key == id.to_string() => Err(error()),
+                _ => Ok(()),
+            }
+        }
+
         fn reads_and_tails_of(&self, calls: impl FnOnce()) -> (usize, usize) {
             let counts = || (self.reads.load(Ordering::Relaxed), self.tails.load(Ordering::Relaxed));
             let before = counts();
@@ -429,6 +440,32 @@ mod tests {
                 assert_eq!(keys.kyber_pre_keys_count(false).await.unwrap(), 2);
             }
         });
+    }
+
+    #[test]
+    fn a_key_on_a_damaged_page_is_absent_and_one_in_a_locked_basis_is_an_error() {
+        let _alone = crate::absent_test::DAMAGED_READS.lock().unwrap();
+        for damaged in [1, 2] {
+            let (storage, store) = make();
+            storage.put_as_version_1(IdentityType::Aci, 1, true);
+            storage.put_as_version_1(IdentityType::Aci, 2, false);
+            let keys = store.aci_protocol_store();
+            let fault = |error| *storage.fault.lock().unwrap() = error;
+
+            fault(Some((damaged, || Error::backend("the system basis is locked"))));
+            block_on(async {
+                assert!(keys.last_resort_kyber_prekey_id().await.is_err(), "key {damaged}");
+                assert!(keys.kyber_pre_keys_count(true).await.is_err(), "key {damaged}");
+                assert!(keys.load_last_resort_kyber_pre_keys().await.is_err(), "key {damaged}");
+            });
+
+            fault(Some((damaged, || Error::Unreadable("damaged page".into()))));
+            let found = assert_same_twice(&keys);
+            assert_eq!((found.all, found.last_resort, found.next), (2, usize::from(damaged == 2), 3));
+
+            fault(None);
+            assert_eq!(assert_same_twice(&keys).last_resort, 1, "key {damaged} can be read again");
+        }
     }
 
     #[test]

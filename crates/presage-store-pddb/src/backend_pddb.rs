@@ -58,10 +58,7 @@ impl KvBackend for PddbBackend {
             Err(e) => return Err(map_ipc_err(e, "open for read")),
         };
         let mut bytes = Vec::new();
-        read_all(&mut handle, &mut bytes).map_err(|e| match e.kind() {
-            std::io::ErrorKind::InvalidData => Error::Unreadable(e.to_string()),
-            _ => Error::backend(format!("read: {}", e)),
-        })?;
+        read_all(&mut handle, &mut bytes).map_err(Error::read)?;
         tracing::info!(
             "perf/store: PddbBackend::get Ok dict={:?} key={:?} len={} ms={}",
             dict,
@@ -81,7 +78,7 @@ impl KvBackend for PddbBackend {
         };
         handle.skip_to_last(len as u64).map_err(|e| map_ipc_err(e, "stored length"))?;
         let mut bytes = Vec::new();
-        read_all(&mut handle, &mut bytes).map_err(|e| Error::backend(format!("read tail: {}", e)))?;
+        read_all(&mut handle, &mut bytes).map_err(Error::read)?;
         Ok(Some(bytes))
     }
 

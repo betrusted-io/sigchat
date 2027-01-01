@@ -1034,26 +1034,83 @@ async fn damaged_session_send(executor: &'static LocalExecutor<'static>) {
     assert!(stored_session(&backend).await);
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Damage {
+    Cut,
+    Page,
+}
+
+#[derive(Debug, Default)]
+struct DamagedPage {
+    records: MockBackend,
+    damaged: Mutex<Option<(String, String)>>,
+}
+
+impl KvBackend for DamagedPage {
+    fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, presage_store_pddb::Error> {
+        let damaged = self.damaged.lock().unwrap();
+        if damaged.as_ref().is_some_and(|(d, k)| (d.as_str(), k.as_str()) == (dict, key)) {
+            return Err(presage_store_pddb::Error::Unreadable("damaged page".into()));
+        }
+        self.records.get(dict, key)
+    }
+
+    fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), presage_store_pddb::Error> {
+        self.records.put(dict, key, value)
+    }
+
+    fn delete(&self, dict: &str, key: &str) -> Result<(), presage_store_pddb::Error> {
+        self.records.delete(dict, key)
+    }
+
+    fn delete_dict(&self, dict: &str) -> Result<(), presage_store_pddb::Error> {
+        self.records.delete_dict(dict)
+    }
+
+    fn list_keys(&self, dict: &str) -> Result<Vec<String>, presage_store_pddb::Error> {
+        self.records.list_keys(dict)
+    }
+}
+
+const SIGNED_PREKEYS: &str = "signal.protocol.aci.signed_prekey";
+const KYBER_PREKEYS: &str = "signal.protocol.aci.kyber_prekey";
+
 #[test]
 fn a_damaged_signed_prekey_is_replaced() {
-    on_big_stack(|e| damaged_prekey(e, "signal.protocol.aci.signed_prekey", "50", 1));
+    on_big_stack(|e| damaged_prekey(e, SIGNED_PREKEYS, "50", Damage::Cut, 1));
 }
 
 #[test]
 fn a_damaged_last_resort_prekey_is_replaced() {
-    on_big_stack(|e| damaged_prekey(e, "signal.protocol.aci.kyber_prekey", "60", 1));
+    on_big_stack(|e| damaged_prekey(e, KYBER_PREKEYS, "60", Damage::Cut, 1));
 }
 
 #[test]
 fn a_damaged_one_time_kyber_prekey_is_passed_over() {
-    on_big_stack(|e| damaged_prekey(e, "signal.protocol.aci.kyber_prekey", "59", 0));
+    on_big_stack(|e| damaged_prekey(e, KYBER_PREKEYS, "59", Damage::Cut, 0));
 }
 
-async fn damaged_prekey(executor: &'static LocalExecutor<'static>, dict: &str, key: &str, uploads: usize) {
+#[test]
+fn a_last_resort_prekey_on_a_damaged_page_is_replaced() {
+    on_big_stack(|e| damaged_prekey(e, KYBER_PREKEYS, "60", Damage::Page, 1));
+}
+
+#[test]
+fn a_one_time_kyber_prekey_on_a_damaged_page_is_passed_over() {
+    on_big_stack(|e| damaged_prekey(e, KYBER_PREKEYS, "59", Damage::Page, 0));
+}
+
+async fn damaged_prekey(
+    executor: &'static LocalExecutor<'static>,
+    dict: &str,
+    key: &str,
+    damage: Damage,
+    uploads: usize,
+) {
     use presage::libsignal_service::pre_keys::{KyberPreKeyStoreExt, PreKeysStore};
 
     let mut rng = rand::rng();
-    let backend = Arc::new(MockBackend::new());
+    let backend = Arc::new(DamagedPage::default());
     let store = linked_store_on(backend.clone()).await;
     let mut keys = store.aci_protocol_store();
     let identity = keys.get_identity_key_pair().await.unwrap();
@@ -1067,8 +1124,13 @@ async fn damaged_prekey(executor: &'static LocalExecutor<'static>, dict: &str, k
     keys.save_signed_pre_key(50.into(), &signed).await.unwrap();
     keys.save_kyber_pre_key(59.into(), &kyber(59)).await.unwrap();
     keys.store_last_resort_kyber_pre_key(60.into(), &kyber(60)).await.unwrap();
-    let whole = backend.get(dict, key).unwrap().unwrap();
-    backend.put(dict, key, &whole[..whole.len() / 4]).unwrap();
+    match damage {
+        Damage::Cut => {
+            let whole = backend.get(dict, key).unwrap().unwrap();
+            backend.put(dict, key, &whole[..whole.len() / 4]).unwrap();
+        }
+        Damage::Page => *backend.damaged.lock().unwrap() = Some((dict.into(), key.into())),
+    }
 
     let restarted = PddbStore::new_buffering(backend.clone());
     let (log, _ops, _events) = start(executor, restarted.clone(), vec![]).await;
