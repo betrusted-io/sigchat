@@ -13,7 +13,7 @@ anyone.
 
 Write it for a person: yourself in a year, or someone who just unboxed a
 Precursor and wants to know why sending was slow. They have not followed
-your last three weeks, and they do not know what a `BufferingBackend`
+your last three weeks, and they do not know what a `PddbBackend`
 is. Say enough that they need not open the diff to follow you.
 
 Four things, in prose, usually in one to three paragraphs:

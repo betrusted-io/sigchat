@@ -128,11 +128,11 @@ fn after_a_stop_at_any_change_a_new_conversation_can_be_read() {
                 changes_left: Mutex::new(changes),
                 stopped: Mutex::new(false),
             });
-            let store = PddbStore::new_buffering(backend.clone());
+            let store = PddbStore::new(backend.clone());
             let shown = block_on(open(&store.aci_protocol_store(), &first)).is_ok();
             let saved = store.flush_sessions().is_ok();
 
-            let keys = PddbStore::new_buffering(records.clone()).aci_protocol_store();
+            let keys = PddbStore::new(records.clone()).aci_protocol_store();
             let case = format!("last resort {last_resort}, stopped after {changes}");
             if records.list_keys(&dict_session(IdentityType::Aci)).unwrap().is_empty() {
                 assert_eq!(block_on(open(&keys, &first)).expect(&case), "first");
@@ -162,7 +162,7 @@ fn a_message_taken_back_can_be_read_again() { block_on(taken_back()); }
 async fn taken_back() {
     let records = Arc::new(MockBackend::new());
     let [first, second] = first_messages(&records, false).await;
-    let store = PddbStore::new_buffering(records.clone());
+    let store = PddbStore::new(records.clone());
     let keys = store.aci_protocol_store();
     store.message_arrives().unwrap();
     assert_eq!(open(&keys, &first).await.unwrap(), "first");
@@ -178,7 +178,7 @@ async fn taken_back() {
     assert_eq!(open(&keys, &second).await.unwrap(), "second");
     store.take_back_message().unwrap();
     assert_eq!(store.flush_sessions().unwrap(), 1, "the message before it stays read");
-    let restarted = PddbStore::new_buffering(records).aci_protocol_store();
+    let restarted = PddbStore::new(records).aci_protocol_store();
     for keys in [keys, restarted] {
         assert!(matches!(open(&keys, &first).await, Err(SignalProtocolError::DuplicatedMessage(..))));
         assert_eq!(open(&keys, &second).await.unwrap(), "second");
@@ -240,13 +240,13 @@ async fn stops_in_a_group() {
             changes_left: Mutex::new(changes),
             stopped: Mutex::new(false),
         });
-        let store = PddbStore::new_buffering(backend.clone());
+        let store = PddbStore::new(backend.clone());
         let shown = open_group(&store, &first, &group_key, &hi).await.is_ok();
         let count = |dict: String| records.list_keys(&dict).unwrap().len();
         assert_eq!(count(dict_sender_key(IdentityType::Aci)), 0, "nothing is written before the save");
         let saved = store.flush_sessions().is_ok();
 
-        let restarted = PddbStore::new_buffering(records.clone());
+        let restarted = PddbStore::new(records.clone());
         let written = count(dict_sender_key(IdentityType::Aci)) == 1;
         match open_group(&restarted, &first, &group_key, &hi).await {
             Ok(text) => assert!(text == b"hi" && !written, "stopped after {changes}"),
@@ -269,7 +269,7 @@ fn a_used_prekey_of_either_identity_leaves_the_storage() {
     block_on(async {
         for identity in [IdentityType::Aci, IdentityType::Pni] {
             let records = Arc::new(MockBackend::new());
-            let store = PddbStore::new_buffering(records.clone());
+            let store = PddbStore::new(records.clone());
             let mut keys = PddbProtocolStore::new(store.clone(), identity);
             let pair = KeyPair::generate(&mut rand::rng());
             for id in [1, 2] {

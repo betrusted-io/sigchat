@@ -1358,29 +1358,12 @@ async fn handle_send(
         std::time::Duration::from_secs(secs)
     }
 
-    let store_for_batch = manager.store().clone();
+    let store = manager.store().clone();
 
     for attempt in 1..=SEND_MAX_ATTEMPTS {
         log::info!("worker/send: attempt {}/{} ts={}", attempt, SEND_MAX_ATTEMPTS, timestamp,);
 
-        let batch_guard = match store_for_batch.begin_send_batch() {
-            Ok(g) => g,
-            Err(e) => {
-                log::error!("worker/send: begin_send_batch failed: {}", e);
-                let _ = event_tx
-                    .send(Event::SendError { reason: SEND_FAILED.to_string(), timestamp: Some(timestamp) })
-                    .await;
-                return;
-            }
-        };
-
         let pipeline_start = std::time::Instant::now();
-        log::info!(
-            "perf/send: batch_scope_enter ts={} attempt={} buffered={}",
-            timestamp,
-            attempt,
-            batch_guard.as_ref().map(|g| g.buffered_len()).unwrap_or(0)
-        );
         let sending = manager.send_message(recipient, content_body.clone(), timestamp);
         let sending = std::panic::AssertUnwindSafe(sending).catch_unwind();
         let limit = async {
@@ -1430,18 +1413,8 @@ async fn handle_send(
                 );
                 let _ = event_tx.send(Event::SendComplete { timestamp }).await;
 
-                let _perf_pre_commit = std::time::Instant::now();
-                let _perf_buffered_at_commit = batch_guard.as_ref().map(|g| g.buffered_len()).unwrap_or(0);
-                if let Some(g) = batch_guard {
-                    match g.commit() {
-                        Ok(n) => log::info!("worker/send: batch committed ts={} (n={})", timestamp, n),
-                        Err(e) => log::warn!("worker/send: batch commit failed ts={}: {}", timestamp, e),
-                    }
-                }
-                let _perf_commit_ms = _perf_pre_commit.elapsed().as_millis();
-
                 let _perf_pre_flush = std::time::Instant::now();
-                if let Err(e) = store_for_batch.flush_sessions() {
+                if let Err(e) = store.flush_sessions() {
                     log::warn!(
                         "worker/send: flush_sessions failed, next try when the open receive stream is idle ts={}: {}",
                         timestamp,
@@ -1451,12 +1424,10 @@ async fn handle_send(
                 let _perf_flush_ms = _perf_pre_flush.elapsed().as_millis();
                 mark("send-saved", timestamp);
                 log::info!(
-                    "perf/send: batch_scope_commit ts={} attempt={} buffered_at_commit={} flush_sessions_ms={} commit_ms={}",
+                    "perf/send: sessions saved ts={} attempt={} flush_sessions_ms={}",
                     timestamp,
                     attempt,
-                    _perf_buffered_at_commit,
-                    _perf_flush_ms,
-                    _perf_commit_ms
+                    _perf_flush_ms
                 );
                 log::info!(
                     "perf/cold-send: END ts={} attempt={} handle_send_total_ms={}",

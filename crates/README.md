@@ -78,8 +78,6 @@ implementations:
   when the PDDB cannot be reached at start.
 - `MockBackend`, in memory, for tests and for builds of sigchat without
   `pddb-real`.
-- `BufferingBackend`, which wraps another one and collects the writes of
-  one send.
 - `SkipUnchanged`, which wraps `PddbBackend` and does not write a record
   whose stored bytes are already the new ones.
 
