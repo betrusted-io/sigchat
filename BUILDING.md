@@ -514,9 +514,10 @@ wlan status
 ```
 
 Repeat the last one until it says that you are connected, then try
-`net ping 1.1.1.1`. The Precursor sees only 2.4 GHz networks. The main
-menu has "WiFi settings" under Preferences as well; that way has not
-been tried here.
+`net ping` with the address of your router, which `wlan status` shows
+as `gtwy`. The Precursor sees only 2.4 GHz networks. The main menu has
+"WiFi settings" under Preferences as well; that way has not been tried
+here.
 
 ### Start sigchat and link it
 
