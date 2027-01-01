@@ -84,6 +84,10 @@ pub enum Event {
         timestamp: Option<u64>,
     },
 
+    SendUnconfirmed {
+        timestamp: u64,
+    },
+
     ContactResolved {
         aci_uuid: presage::libsignal_service::prelude::Uuid,
         name: String,

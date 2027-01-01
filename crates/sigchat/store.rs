@@ -167,6 +167,10 @@ impl MessageStore {
         self.set_outgoing_status(timestamp, None, SendStatus::Failed)
     }
 
+    pub fn mark_send_unconfirmed(&mut self, timestamp: u64) -> bool {
+        self.set_outgoing_status(timestamp, None, SendStatus::Unconfirmed)
+    }
+
     pub fn mark_thread_read(&mut self, uuid: Uuid) {
         let mut changed = false;
         for m in self.messages.iter_mut() {
@@ -230,8 +234,10 @@ impl MessageStore {
         });
         match matched {
             Some(m) => {
-                m.status = status;
-                self.rebuild();
+                if m.status != SendStatus::Delivered {
+                    m.status = status;
+                    self.rebuild();
+                }
                 true
             }
             None => false,
@@ -459,6 +465,25 @@ mod tests {
         assert!(s.mark_send_failed(500));
         assert!(s.mark_send_sent(500), "still counts as matched");
         assert_eq!(s.thread_messages(uuid_a()).next().unwrap().status, SendStatus::Failed);
+    }
+
+    #[test]
+    fn a_late_error_cannot_demote_a_delivered_row() {
+        let mut s = store();
+        s.push_outgoing_pending(uuid_a(), "one".into(), 500);
+        assert!(s.mark_send_delivered(500, uuid_a()));
+        assert!(s.mark_send_failed(500) && s.mark_send_unconfirmed(500), "still counts as matched");
+        assert_eq!(s.thread_messages(uuid_a()).next().unwrap().status, SendStatus::Delivered);
+    }
+
+    #[test]
+    fn delivery_receipt_promotes_an_unconfirmed_row() {
+        let mut s = store();
+        s.push_outgoing_pending(uuid_a(), "one".into(), 500);
+        assert!(s.mark_send_unconfirmed(500));
+        assert_eq!(s.dialogues()[0].last_msg_status, SendStatus::Unconfirmed);
+        assert!(s.mark_send_delivered(500, uuid_a()));
+        assert_eq!(s.dialogues()[0].last_msg_status, SendStatus::Delivered);
     }
 
     #[test]

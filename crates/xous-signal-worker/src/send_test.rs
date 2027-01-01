@@ -37,9 +37,13 @@ const PEER: &str = "00000000-0000-4000-8000-000000000003";
 const HANGS_UP: &str = "00000000-0000-4000-8000-000000000004";
 const NO_PROFILE_KEY: &str = "00000000-0000-4000-8000-00000000000a";
 const SILENT: &str = "00000000-0000-4000-8000-00000000000d";
+const REFUSED: &str = "00000000-0000-4000-8000-000000000005";
+const SERVER_FAILS: &str = "00000000-0000-4000-8000-000000000006";
+const HANGS_UP_THEN_PANICS: &str = "00000000-0000-4000-8000-00000000000b";
 const TWO_DEVICES: &str = "00000000-0000-4000-8000-00000000000c";
 const ONE_IS_GONE: &str = "the second device is gone";
 const REFUSES_SEALED: &str = "00000000-0000-4000-8000-000000000011";
+const HANGS_UP_THEN_REFUSES: &str = "00000000-0000-4000-8000-00000000000f";
 const AFTER_IT: &str = "00000000-0000-4000-8000-000000000013";
 const GROUP_CREDENTIALS: &str = "/v1/certificate/auth/group";
 const DELIVERY_CERTIFICATE: &str = "/v1/certificate/delivery";
@@ -96,6 +100,9 @@ impl HttpClient for FakeServer {
         let (log, envelopes) = (self.log.clone(), self.envelopes.clone());
         let name = if auth.is_some() { "signed-in" } else { "anonymous" };
         log.lock().unwrap().push(format!("{name} open"));
+        if count(&log, HANGS_UP_THEN_PANICS) > 0 {
+            panic!("a connection is opened again");
+        }
         std::thread::spawn(move || serve(name, log, envelopes, from_client, to_client));
         Ok(WebSocketChannels { outgoing, incoming })
     }
@@ -129,7 +136,8 @@ async fn keys(phone: &mut InMemSignalProtocolStore, devices: &[u32]) -> Vec<u8> 
 async fn first_message(phone: &mut InMemSignalProtocolStore, to: &str, body: &[u8]) -> Option<DataMessage> {
     let body: serde_json::Value = serde_json::from_slice(body).unwrap();
     let message = &body["messages"][0];
-    if message["type"] != 3 {
+    let keys_are_from_here = phone.get_signed_pre_key(1.into()).await.is_ok();
+    if message["type"] != 3 || !keys_are_from_here {
         return None;
     }
     let sealed = BASE64_STANDARD.decode(message["content"].as_str().unwrap()).unwrap();
@@ -187,8 +195,9 @@ fn serve(
         let sent = req.body.unwrap_or_default();
         let json: serde_json::Value = serde_json::from_slice(&sent).unwrap_or_default();
         log.lock().unwrap().push(format!("{name} {verb} {path}"));
-        let hangs_up = format!("PUT /v1/messages/{HANGS_UP}");
-        if path.ends_with(HANGS_UP) && count(&log, &hangs_up) == 1 {
+        let hangs_up = [HANGS_UP, HANGS_UP_THEN_REFUSES, HANGS_UP_THEN_PANICS];
+        let hangs_up = hangs_up.map(|r| format!("/v1/messages/{r}"));
+        if hangs_up.contains(&path) && count(&log, &format!("PUT {path}")) == 1 {
             return;
         }
         if let Some(to) = path.strip_prefix("/v1/messages/").filter(|to| *to != TWO_DEVICES) {
@@ -242,6 +251,8 @@ fn serve(
             }
         }
         let status = match path.strip_prefix("/v1/messages/") {
+            Some(REFUSED | HANGS_UP_THEN_REFUSES) => 403,
+            Some(SERVER_FAILS) => 500,
             Some(REFUSES_SEALED) if name == "anonymous" => 401,
             Some(TWO_DEVICES) if misses_a_device || names_a_gone_device => 409,
             _ => 200,
@@ -499,6 +510,76 @@ async fn closed_connection(executor: &'static LocalExecutor<'static>) {
 
     println!("{}", log.lock().unwrap().join("\n"));
     assert_eq!(count(&log, &format!("PUT /v1/messages/{HANGS_UP}")), 2, "the closed one and the next");
+}
+
+#[test]
+fn a_refused_message_is_not_sent_and_one_without_an_answer_is_unconfirmed() { on_big_stack(two_ends); }
+
+async fn two_ends(executor: &'static LocalExecutor<'static>) {
+    let (_log, ops, events) = start(executor, linked_store().await, vec![]).await;
+    for (recipient, timestamp) in [(REFUSED, 1), (SERVER_FAILS, 2)] {
+        let send = InnerSend { recipient: recipient.into(), body: "hi".into(), timestamp };
+        ops.send(WorkerOp::Send(send)).await.unwrap();
+    }
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendError { timestamp: Some(1), .. }), "unexpected event: {event:?}");
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendUnconfirmed { timestamp: 2 }), "unexpected event: {event:?}");
+}
+
+#[test]
+fn a_refusal_after_a_try_without_an_answer_stays_unconfirmed() { on_big_stack(refused_later); }
+
+async fn refused_later(executor: &'static LocalExecutor<'static>) {
+    let (log, ops, events) = start(executor, linked_store().await, vec![]).await;
+    let send = InnerSend { recipient: HANGS_UP_THEN_REFUSES.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendUnconfirmed { timestamp: 1 }), "unexpected event: {event:?}");
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{HANGS_UP_THEN_REFUSES}")), 2, "tried again");
+}
+
+#[test]
+fn a_panic_during_a_send_leaves_it_unconfirmed() { on_big_stack(panicking_send); }
+
+async fn panicking_send(executor: &'static LocalExecutor<'static>) {
+    let (_log, ops, events) = start(executor, linked_store().await, vec![]).await;
+    let send = InnerSend { recipient: HANGS_UP_THEN_PANICS.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendUnconfirmed { timestamp: 1 }), "unexpected event: {event:?}");
+}
+
+#[test]
+fn a_panic_after_the_message_has_left_leaves_it_unconfirmed() { on_big_stack(panicking_copy); }
+
+async fn panicking_copy(executor: &'static LocalExecutor<'static>) {
+    let refused = |dict: &str, key: &str| {
+        assert!(dict != SESSIONS || key != OWN, "the session for the copy is written");
+        false
+    };
+    let store = linked_store_on(Arc::new(Refuses { records: Default::default(), refused })).await;
+    let (log, ops, events) = start(executor, store, vec![]).await;
+    let send = InnerSend { recipient: PEER.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendUnconfirmed { timestamp: 1 }), "unexpected event: {event:?}");
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 1);
+}
+
+#[test]
+fn only_an_answer_of_the_server_says_that_a_message_did_not_arrive() {
+    type Error = presage::Error<presage_store_pddb::Error>;
+    let sending = |e| may_have_arrived(&Error::from(MessageSenderError::ServiceError(e)));
+    assert!(!sending(ServiceError::Unauthorized));
+    assert!(!sending(ServiceError::RateLimitExceeded { retry_after: None }));
+    assert!(!sending(ServiceError::UnhandledResponseCode { http_code: 422 }));
+    assert!(sending(ServiceError::UnhandledResponseCode { http_code: 503 }));
+    assert!(sending(ServiceError::Timeout { reason: "test" }));
+    assert!(sending(ServiceError::WsClosing { reason: "test" }));
+    assert!(sending(ServiceError::UnsupportedContent), "an answer that cannot be read");
+    assert!(!may_have_arrived(&Error::ServiceError(ServiceError::Timeout { reason: "before the message" })));
+    assert!(!may_have_arrived(&Error::from(MessageSenderError::MaximumRetriesLimitExceeded)));
 }
 
 #[test]
@@ -2275,4 +2356,6 @@ async fn send_without_answer(executor: &'static LocalExecutor<'static>) {
     ops.send(send(PEER, 2)).await.unwrap();
     assert!(matches!(next_event(&events).await, Event::SendComplete { timestamp: 2 }));
     assert_eq!(count(&log, &format!("PUT /v1/messages/{SILENT}")), 1, "sent once");
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendUnconfirmed { timestamp: 1 }), "unexpected event: {event:?}");
 }

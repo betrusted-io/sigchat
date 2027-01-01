@@ -47,7 +47,6 @@ const LOOKUP_FAILED: &str = "no answer from Signal, try again later";
 const INVALID_USERNAME: &str = "this is not a valid username";
 const NOT_AN_ACCOUNT: &str = "this is not an account identifier";
 const SEND_FAILED: &str = "the message could not be sent";
-const SEND_UNCONFIRMED: &str = "not confirmed, it may not have arrived";
 
 pub fn run_signal_worker(
     store: PddbStore,
@@ -655,7 +654,7 @@ async fn manager_task(
 
     let mut pending_profile_fetches: Vec<(presage::libsignal_service::prelude::Uuid, [u8; 32])> = Vec::new();
 
-    const PENDING_RECEIPT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+    const PENDING_RECEIPT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 
     const REAUTH_SETTLING_DELAY_MS: u64 = 10_000;
 
@@ -1219,12 +1218,10 @@ async fn sweep_expired_pending_sends(pending: &mut PendingSends, event_tx: &Send
     for ts in expired {
         pending.remove(&ts);
         log::info!(
-            "worker/send: pending ts={} grace expired with no delivery receipt; emitting SendError",
+            "worker/send: pending ts={} grace expired with no delivery receipt; emitting SendUnconfirmed",
             ts,
         );
-        let _ = event_tx
-            .send(Event::SendError { reason: SEND_UNCONFIRMED.to_string(), timestamp: Some(ts) })
-            .await;
+        let _ = event_tx.send(Event::SendUnconfirmed { timestamp: ts }).await;
     }
 }
 
@@ -1280,6 +1277,22 @@ fn websocket_closed<S: std::error::Error>(e: &presage::Error<S>) -> bool {
             matches!(**e, MessageSenderError::ServiceError(ServiceError::WsClosing { .. }))
         }
         _ => false,
+    }
+}
+
+fn may_have_arrived<S: std::error::Error>(e: &presage::Error<S>) -> bool {
+    let presage::Error::MessageSenderError(e) = e else { return false };
+    let MessageSenderError::ServiceError(e) = &**e else { return false };
+    match e {
+        ServiceError::Unauthorized
+        | ServiceError::NotFoundError
+        | ServiceError::RateLimitExceeded { .. }
+        | ServiceError::ProofRequiredError(_)
+        | ServiceError::MismatchedDevicesException(_)
+        | ServiceError::StaleDevices(_)
+        | ServiceError::SignalProtocolError(_) => false,
+        ServiceError::UnhandledResponseCode { http_code } => *http_code >= 500,
+        _ => true,
     }
 }
 
@@ -1345,6 +1358,7 @@ async fn handle_send(
     let store = manager.store().clone();
     kept.save_and_answer(&store, "before a send");
     let _sending = store.sending();
+    let mut unconfirmed = false;
 
     for attempt in 1..=SEND_MAX_ATTEMPTS {
         log::info!("worker/send: attempt {}/{} ts={}", attempt, SEND_MAX_ATTEMPTS, timestamp,);
@@ -1420,6 +1434,7 @@ async fn handle_send(
             Ok(Err(e)) => {
                 log::warn!("worker/send: attempt {} Err: {}", attempt, e);
                 let retryable = websocket_closed(&e);
+                unconfirmed |= may_have_arrived(&e);
                 if retryable && attempt < SEND_MAX_ATTEMPTS {
                     let delay = backoff_for(attempt);
                     log::info!(
@@ -1432,20 +1447,18 @@ async fn handle_send(
                     futures_timer::Delay::new(delay).await;
                     continue;
                 }
-                if retryable {
+                if retryable && unconfirmed {
                     let deadline = std::time::Instant::now() + pending_grace;
                     kept.pending_unconfirmed_sends.insert(timestamp, (recipient, deadline));
                     log::info!(
                         "worker/send: ts={} retries exhausted with WsClosing-shaped error; \
-                         deferring SendError for {:?} pending delivery receipt",
+                         deferring SendUnconfirmed for {:?} pending delivery receipt",
                         timestamp,
                         pending_grace,
                     );
                     return;
                 }
-                let _ = event_tx
-                    .send(Event::SendError { reason: SEND_FAILED.to_string(), timestamp: Some(timestamp) })
-                    .await;
+                let _ = event_tx.send(failed_send(timestamp, unconfirmed)).await;
                 return;
             }
             Err(panic_payload) => {
@@ -1457,12 +1470,18 @@ async fn handle_send(
                     "unknown panic payload".to_string()
                 };
                 log::error!("worker/send: PANIC inside manager.send_message attempt {}: {}", attempt, msg,);
-                let _ = event_tx
-                    .send(Event::SendError { reason: SEND_FAILED.to_string(), timestamp: Some(timestamp) })
-                    .await;
+                let _ = event_tx.send(Event::SendUnconfirmed { timestamp }).await;
                 return;
             }
         }
+    }
+}
+
+fn failed_send(timestamp: u64, unconfirmed: bool) -> Event {
+    if unconfirmed {
+        Event::SendUnconfirmed { timestamp }
+    } else {
+        Event::SendError { reason: SEND_FAILED.to_string(), timestamp: Some(timestamp) }
     }
 }
 
@@ -1475,6 +1494,7 @@ mod account_test;
 mod send_test;
 
 #[cfg(test)]
+#[allow(dead_code)]
 #[path = "../../sigchat/dialogue.rs"]
 mod dialogue;
 #[cfg(test)]
@@ -1505,7 +1525,7 @@ mod tests {
     }
 
     #[test]
-    fn sweep_expired_pending_sends_emits_send_error_for_expired_entries_only() {
+    fn sweep_expired_pending_sends_reports_expired_entries_only() {
         use std::time::{Duration, Instant};
 
         let (event_tx, event_rx) = async_channel::bounded::<Event>(8);
@@ -1521,7 +1541,7 @@ mod tests {
         let mut got_ts: Vec<u64> = Vec::new();
         while let Ok(e) = event_rx.try_recv() {
             match e {
-                Event::SendError { timestamp: Some(ts), .. } => got_ts.push(ts),
+                Event::SendUnconfirmed { timestamp } => got_ts.push(timestamp),
                 other => panic!("unexpected event: {other:?}"),
             }
         }
