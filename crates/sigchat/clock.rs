@@ -1,4 +1,5 @@
 use std::convert::TryInto;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 const BUILD_MS: u64 = match u64::from_str_radix(env!("SIGCHAT_BUILD_UNIX_S"), 10) {
@@ -83,6 +84,10 @@ fn parse_reply(reply: &[u8], nonce: &Nonce) -> Option<u64> {
     Some(unix_s * 1000 + ((u64::from(frac) * 1000) >> 32))
 }
 
+fn server(addresses: &[SocketAddr], query_no: usize) -> Option<SocketAddr> {
+    addresses.iter().cycle().nth(query_no).copied()
+}
+
 fn next_pause(pause: Duration) -> Duration { (pause * 2).min(Duration::from_secs(600)) }
 
 fn utc_text(ms: u64) -> String {
@@ -126,7 +131,7 @@ pub fn spawn(main_cid: xous::CID) {
 #[cfg(target_os = "xous")]
 mod device {
     use std::io::{Error, ErrorKind, Result};
-    use std::net::{SocketAddr, UdpSocket};
+    use std::net::{ToSocketAddrs, UdpSocket};
     use std::time::Instant;
 
     use num_traits::ToPrimitive;
@@ -134,7 +139,7 @@ mod device {
 
     use super::*;
 
-    const TIME_SERVER: &str = "time.google.com:123";
+    const TIME_SERVER: &str = "pool.ntp.org:123";
     // TimeOp in xous-core's services/dns/src/time.rs, fixed there because libstd uses them.
     const SET_UTC_TIME_MS: usize = 2;
     const WALL_CLOCK_TIME_INIT: usize = 6;
@@ -147,14 +152,16 @@ mod device {
         }
         let time_cid = xous::connect(xous::SID::from_bytes(b"timeserverpublic").unwrap()).unwrap();
         let mut pause = Duration::from_secs(5);
+        let mut query_no = 0;
         let (old_ms, new_ms) = loop {
             std::thread::sleep(pause);
-            match check(time_cid) {
+            match check(time_cid, query_no) {
                 Ok(None) => return,
                 Ok(Some(change)) => break change,
                 Err(e) => log::info!("sigchat/clock: not checked: {}", e),
             }
             pause = next_pause(pause);
+            query_no += 2;
         };
         log::warn!(
             "sigchat/clock: set from {} to {}",
@@ -175,10 +182,10 @@ mod device {
         }
     }
 
-    fn check(time_cid: xous::CID) -> Result<Option<(Option<u64>, u64)>> {
-        let first_ms = query()?;
+    fn check(time_cid: xous::CID, query_no: usize) -> Result<Option<(Option<u64>, u64)>> {
+        let first_ms = query(query_no)?;
         let received = Instant::now();
-        let second_ms = query()?;
+        let second_ms = query(query_no + 1)?;
         let old_ms = clock(time_cid)?;
         let new_ms = match decide(old_ms, first_ms, second_ms, received.elapsed(), BUILD_MS) {
             Decision::Keep => {
@@ -243,7 +250,10 @@ mod device {
         }
     }
 
-    fn query() -> Result<u64> {
+    fn query(query_no: usize) -> Result<u64> {
+        let addresses: Vec<SocketAddr> = TIME_SERVER.to_socket_addrs()?.collect();
+        let server = server(&addresses, query_no)
+            .ok_or_else(|| Error::new(ErrorKind::NotFound, "the time server's name has no address"))?;
         let mut rand = [0u8; 10];
         getrandom::fill(&mut rand).map_err(|_| Error::new(ErrorKind::Other, "no entropy"))?;
         let nonce: Nonce = rand[..8].try_into().unwrap();
@@ -251,7 +261,7 @@ mod device {
         let port = 49152 + u16::from_le_bytes([rand[8], rand[9]]) % 16384;
         let socket = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], port)))?;
         socket.set_read_timeout(Some(Duration::from_secs(2)))?;
-        socket.send_to(&request(&nonce), TIME_SERVER)?;
+        socket.send_to(&request(&nonce), server)?;
         let mut reply = [0u8; 48];
         let (len, _) = socket.recv_from(&mut reply)?;
         parse_reply(&reply[..len], &nonce)
@@ -413,6 +423,16 @@ mod tests {
         assert!(parse_reply(&with(31, 0), &NONCE).is_none(), "answer to another request");
         assert!(parse_reply(&reply(0, 0), &NONCE).is_none(), "zero time, or after February 2036");
         assert!(parse_reply(&reply(2_208_988_799, u32::MAX), &NONCE).is_none(), "before 1970");
+    }
+
+    #[test]
+    fn each_query_asks_the_next_address_of_the_name() {
+        let addresses = [1, 2, 3, 4].map(|n| SocketAddr::from(([192, 0, 2, n], 123)));
+        let asked = |addresses: &[SocketAddr]| [0, 1, 2, 3, 4, 5].map(|n| server(addresses, n).unwrap());
+        let [a, b, c, d] = addresses;
+        assert_eq!(asked(&addresses), [a, b, c, d, a, b]);
+        assert_eq!(asked(&addresses[..1]), [a; 6]);
+        assert_eq!(server(&[], 0), None);
     }
 
     #[test]
