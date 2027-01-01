@@ -65,6 +65,7 @@ enum GroupFetch {
     Panics,
     Hangs,
     Fails,
+    FailsLate,
 }
 
 #[derive(Default)]
@@ -90,6 +91,7 @@ impl HttpClient for FakeServer {
                 GroupFetch::Panics => panic!("a group is fetched"),
                 GroupFetch::Hangs => std::future::pending().await,
                 GroupFetch::Fails => {}
+                GroupFetch::FailsLate => futures_timer::Delay::new(Duration::from_secs(4)).await,
             }
         }
         Err(HttpError::Network("no http in this test".into()))
@@ -628,11 +630,11 @@ async fn never_answered(executor: &'static LocalExecutor<'static>) {
     assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 6);
     let pending = &mut kept.pending_unconfirmed_sends;
     assert!(pending.get(&1).is_some_and(|(to, _)| to.service_id_string() == PEER));
-    sweep_expired_pending_sends(pending, &event_tx).await;
+    sweep_expired_pending_sends(pending, Duration::ZERO, &event_tx).await;
     assert!(events.is_empty(), "nothing is said while a receipt can still come");
 
     futures_timer::Delay::new(grace).await;
-    sweep_expired_pending_sends(pending, &event_tx).await;
+    sweep_expired_pending_sends(pending, Duration::ZERO, &event_tx).await;
     assert!(matches!(events.try_recv(), Ok(Event::SendUnconfirmed { timestamp: 1 })));
 }
 
@@ -665,6 +667,128 @@ fn delivery_receipt(timestamp: u64) -> Content {
     let delivery = receipt_message::Type::Delivery.into();
     let receipt = ReceiptMessage { r#type: Some(delivery), timestamp: vec![timestamp] };
     Content { receipt_message: Some(receipt), ..Default::default() }
+}
+
+#[test]
+fn a_receipt_that_came_during_the_next_send_still_counts() { on_big_stack(receipt_behind_a_send); }
+
+async fn receipt_behind_a_send(executor: &'static LocalExecutor<'static>) {
+    let store = linked_store().await;
+    let mut envelopes = vec![Vec::new(); 40];
+    envelopes.push(message_from(&store, SILENT, 1, delivery_receipt(1)).await);
+    let (_log, ops, events) = start(executor, store, vec![envelopes]).await;
+    for timestamp in [1, 2] {
+        let send = InnerSend { recipient: SILENT.into(), body: "hi".into(), timestamp };
+        ops.send(WorkerOp::Send(send)).await.unwrap();
+    }
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendComplete { timestamp: 1 }), "unexpected event: {event:?}");
+    assert!(matches!(next_event(&events).await, Event::DeliveryReceipt { .. }));
+    assert!(matches!(next_event(&events).await, Event::SendUnconfirmed { timestamp: 2 }));
+}
+
+#[test]
+fn a_receipt_behind_a_message_in_hand_still_counts() { on_big_stack(receipt_behind_a_group); }
+
+async fn receipt_behind_a_group(executor: &'static LocalExecutor<'static>) {
+    let store = linked_store().await;
+    let mut envelopes = vec![Vec::new(); 40];
+    envelopes.push(group_message(&store, 2, vec![7; 32]).await);
+    envelopes.push(message_from(&store, SILENT, 1, delivery_receipt(1)).await);
+    let server = FakeServer { group_fetch: GroupFetch::FailsLate, ..FakeServer::with(vec![envelopes]) };
+    let (_log, ops, events) = start_with(server, executor, store).await;
+    for timestamp in [1, 2] {
+        let send = InnerSend { recipient: SILENT.into(), body: "hi".into(), timestamp };
+        ops.send(WorkerOp::Send(send)).await.unwrap();
+    }
+    assert_eq!(next_text(&events).await, "group");
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendComplete { timestamp: 1 }), "unexpected event: {event:?}");
+    assert!(matches!(next_event(&events).await, Event::DeliveryReceipt { .. }));
+    assert!(matches!(next_event(&events).await, Event::SendUnconfirmed { timestamp: 2 }));
+}
+
+#[test]
+fn a_receipt_that_the_server_kept_for_the_next_connection_counts() { on_big_stack(receipt_after_a_cut); }
+
+async fn receipt_after_a_cut(executor: &'static LocalExecutor<'static>) {
+    let store = linked_store().await;
+    let ends_during_the_second_send = vec![Vec::new(); 45];
+    let mut next = vec![Vec::new(); 5];
+    next.push(message_from(&store, SILENT, 1, delivery_receipt(1)).await);
+    next.push(QUEUE_EMPTY.to_vec());
+    let (_log, ops, events) = start(executor, store, vec![ends_during_the_second_send, next]).await;
+    for timestamp in [1, 2] {
+        let send = InnerSend { recipient: SILENT.into(), body: "hi".into(), timestamp };
+        ops.send(WorkerOp::Send(send)).await.unwrap();
+    }
+    assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == CONNECTION_ENDED));
+    assert!(matches!(next_event(&events).await, Event::ReceiveStarted));
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendComplete { timestamp: 1 }), "unexpected event: {event:?}");
+    assert!(matches!(next_event(&events).await, Event::DeliveryReceipt { .. }));
+    assert!(matches!(next_event(&events).await, Event::SendUnconfirmed { timestamp: 2 }));
+}
+
+#[test]
+fn a_queue_that_is_never_empty_delays_the_end_of_a_send_only_for_a_time() { on_big_stack(queue_never_empty); }
+
+async fn queue_never_empty(executor: &'static LocalExecutor<'static>) {
+    let closes_at = Some("/v1/messages/");
+    let server = FakeServer { closes_at, ..FakeServer::with(vec![vec![QUEUE_EMPTY.to_vec()]]) };
+    let (log, ops, events) = start_with(server, executor, linked_store().await).await;
+    wait_for(&log, "ack 7", 1).await;
+    let send = InnerSend { recipient: SILENT.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == CONNECTION_ENDED));
+    let ended = Instant::now();
+    assert!(matches!(next_event(&events).await, Event::ReceiveStarted));
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendUnconfirmed { timestamp: 1 }), "unexpected event: {event:?}");
+    assert!(ended.elapsed() >= QUEUE_LIMIT, "the new connection had that time to bring a receipt");
+}
+
+#[test]
+fn a_send_ends_although_each_connection_brings_a_message_and_closes() { on_big_stack(short_connections); }
+
+async fn short_connections(executor: &'static LocalExecutor<'static>) {
+    let store = linked_store().await;
+    let receipts = (0..16).map(|_| delivery_receipt(9));
+    let batch = |message| [vec![message], vec![Vec::new(); 5]].concat();
+    let batches = messages_from(&store, SILENT, 1, receipts).await.into_iter().map(batch).collect();
+    let server = FakeServer::with(batches);
+    let left = server.envelopes.clone();
+    let (_log, ops, events) = start_with(server, executor, store).await;
+    let began = Instant::now();
+    let send = InnerSend { recipient: SILENT.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    while !matches!(next_event(&events).await, Event::SendUnconfirmed { timestamp: 1 }) {}
+    assert!(began.elapsed() >= SEND_LIMIT + REPORT_LIMIT, "a receipt had that time to come");
+    assert!(!left.lock().unwrap().is_empty(), "no connection had lasted");
+}
+
+#[test]
+fn a_send_ends_when_no_connection_can_be_opened_any_more() { on_big_stack(no_connection_any_more); }
+
+async fn no_connection_any_more(executor: &'static LocalExecutor<'static>) {
+    static REACHABLE: AtomicBool = AtomicBool::new(true);
+    let server = FakeServer { closes_at: Some("/v1/messages/"), ..Default::default() };
+    let log = server.log.clone();
+    let http = Arc::new(Unreachable { server, reachable: || REACHABLE.load(Ordering::Relaxed) });
+    let (ops, events) = start_on(executor, linked_store().await, http, network_is_up).await;
+    assert!(matches!(next_event(&events).await, Event::ReceiveStarted));
+    let send = InnerSend { recipient: SILENT.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    wait_for(&log, &format!("PUT /v1/messages/{SILENT}"), 6).await;
+    REACHABLE.store(false, Ordering::Relaxed);
+    assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == CONNECTION_ENDED));
+    wait_for(&log, "no connection", 10).await;
+    assert!(events.is_empty(), "the worker still tries often");
+    wait_for(&log, "no connection", 19).await;
+    assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t.starts_with("no connection")));
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendUnconfirmed { timestamp: 1 }), "unexpected event: {event:?}");
+    assert_eq!(count(&log, "no connection"), 19, "the lost connection was the first failure");
 }
 
 #[test]
@@ -1103,7 +1227,7 @@ async fn network_comes_up(executor: &'static LocalExecutor<'static>) {
     UP.store(true, Ordering::Relaxed);
     let came_up = Instant::now();
     assert!(matches!(next_event(&events).await, Event::ReceiveStarted));
-    assert!(came_up.elapsed() < Duration::from_secs(2), "the pause of 3.4 s was waited out");
+    assert!(came_up.elapsed() < Duration::from_secs(2), "the pause of 2.3 s was waited out");
 }
 
 #[test]

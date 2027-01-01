@@ -28,6 +28,7 @@ const WORKER_STACK_BYTES: usize = 2 * 1024 * 1024;
 const FAILURES_UNTIL_OFFLINE: u32 = 20;
 const FAILURES_UNTIL_NO_NETWORK: u32 = 9;
 const NETWORK_POLL: Duration = Duration::from_secs(1);
+const MAX_RETRY_PAUSE_MS: f64 = if cfg!(test) { 2_300.0 } else { 30_000.0 };
 const OFFLINE_RETRY_DELAY: Duration = Duration::from_secs(120);
 const REFUSED_RETRY_DELAY: Duration = Duration::from_secs(600);
 const MAX_RESTART_DELAY: Duration = Duration::from_secs(300);
@@ -36,6 +37,8 @@ const SEND_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 240
 const UNANSWERED_MAX: usize = 30;
 const FETCH_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 const MAX_FETCH_AGAIN: Duration = Duration::from_secs(3600);
+const QUEUE_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 60 });
+const REPORT_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 20 } else { 300 });
 
 const RECEIPT_TIMESTAMPS_MAX: usize = 100;
 
@@ -652,6 +655,8 @@ async fn manager_task(
 
     let mut opened_at = std::time::Instant::now();
 
+    let mut queue_read = false;
+
     let mut pending_profile_fetches: Vec<(presage::libsignal_service::prelude::Uuid, [u8; 32])> = Vec::new();
 
     const PENDING_RECEIPT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
@@ -664,7 +669,7 @@ async fn manager_task(
 
     'outer: loop {
         if !kept.receiving {
-            sweep_expired_pending_sends(&mut kept.pending_unconfirmed_sends, &event_tx).await;
+            sweep_expired_pending_sends(&mut kept.pending_unconfirmed_sends, Duration::ZERO, &event_tx).await;
             let op = if kept.pending_unconfirmed_sends.is_empty() {
                 op_rx.recv().await
             } else {
@@ -700,7 +705,7 @@ async fn manager_task(
                     .send(Event::ReceiveError("no connection to Signal, still trying".to_string()))
                     .await;
             }
-            sweep_expired_pending_sends(&mut kept.pending_unconfirmed_sends, &event_tx).await;
+            sweep_expired_pending_sends(&mut kept.pending_unconfirmed_sends, Duration::ZERO, &event_tx).await;
             let op = select! {
                 op = op_rx.recv().fuse() => Some(op),
                 _ = network_came_up_within(delay, offline, network_up).fuse() => None,
@@ -714,7 +719,7 @@ async fn manager_task(
             }
         } else if consecutive_failures > 0 {
             let base_backoff_ms =
-                (1000.0 * 1.5_f64.powi(consecutive_failures as i32 - 1)).min(30_000.0) as u64;
+                (1000.0 * 1.5_f64.powi(consecutive_failures as i32 - 1)).min(MAX_RETRY_PAUSE_MS) as u64;
 
             let prev_close = manager.last_identified_close_code().await;
             let extra_delay_ms: u64 = match prev_close {
@@ -756,6 +761,7 @@ async fn manager_task(
                 if opened.is_ok() {
                     log::info!("worker: manager_task — receive_messages OK");
                     opened_at = std::time::Instant::now();
+                    queue_read = false;
                 }
                 opened
             }
@@ -806,8 +812,6 @@ async fn manager_task(
         }
 
         let exit: PumpExit = loop {
-            sweep_expired_pending_sends(&mut kept.pending_unconfirmed_sends, &event_tx).await;
-
             select! {
                 item = stream.next().fuse() => {
                     match item {
@@ -826,6 +830,7 @@ async fn manager_task(
                             }
                             kept.answers.handled(Ok(()), &store);
                             if queue_empty {
+                                queue_read = true;
                                 kept.save_and_answer(&store, "queue empty");
                                 if !kept.answers.one_stays.get() {
                                     kept.fetched_again = 0;
@@ -863,6 +868,12 @@ async fn manager_task(
                     }
                 }
                 _ = futures_timer::Delay::new(std::time::Duration::from_secs(1)).fuse() => {
+                    if kept.answers.in_hand.borrow().is_none() {
+                        let queue_done = queue_read || opened_at.elapsed() >= QUEUE_LIMIT;
+                        let late_by = if queue_done { Duration::ZERO } else { REPORT_LIMIT };
+                        sweep_expired_pending_sends(&mut kept.pending_unconfirmed_sends, late_by, &event_tx)
+                            .await;
+                    }
                     kept.save_and_answer(&store, "stream idle 1s");
                     if kept.answers.one_stays.get()
                         && kept.answers.in_hand.borrow().is_none()
@@ -1206,14 +1217,18 @@ async fn process_received(
     }
 }
 
-async fn sweep_expired_pending_sends(pending: &mut PendingSends, event_tx: &Sender<Event>) {
+async fn sweep_expired_pending_sends(
+    pending: &mut PendingSends,
+    late_by: Duration,
+    event_tx: &Sender<Event>,
+) {
     if pending.is_empty() {
         return;
     }
     let now = std::time::Instant::now();
     let expired: Vec<u64> = pending
         .iter()
-        .filter_map(|(ts, (_, deadline))| if now >= *deadline { Some(*ts) } else { None })
+        .filter_map(|(ts, (_, deadline))| if now >= *deadline + late_by { Some(*ts) } else { None })
         .collect();
     for ts in expired {
         pending.remove(&ts);
@@ -1533,8 +1548,15 @@ mod tests {
         pending.insert(100, (recipient(), now - Duration::from_secs(1)));
         pending.insert(200, (recipient(), now + Duration::from_secs(60)));
         pending.insert(300, (recipient(), now - Duration::from_millis(1)));
+        pending.insert(400, (recipient(), now - Duration::from_secs(20)));
 
-        futures::executor::block_on(super::sweep_expired_pending_sends(&mut pending, &event_tx));
+        let mut sweep = |late_by| {
+            futures::executor::block_on(super::sweep_expired_pending_sends(&mut pending, late_by, &event_tx))
+        };
+        sweep(Duration::from_secs(20));
+        assert!(matches!(event_rx.try_recv(), Ok(Event::SendUnconfirmed { timestamp: 400 })));
+        assert!(event_rx.try_recv().is_err(), "the others are not that late");
+        sweep(Duration::ZERO);
 
         let mut got_ts: Vec<u64> = Vec::new();
         while let Ok(e) = event_rx.try_recv() {

@@ -144,16 +144,24 @@ times, with growing pauses, and with the same time stamp. If the server
 had taken the message before the connection closed, the other person
 gets it twice. If the last attempt fails the same way and any of them
 had got to the message, the worker waits 30 seconds for that person's
-delivery receipt before it reports "NOT CONFIRMED". It does the same
-after an attempt that gets no answer within four minutes, and does not
-try again. The four minutes cover the copy too: if only the copy gets no
-answer, the message ends as "NOT CONFIRMED" although the server has it.
-Any other end is reported at once: "NOT SENT" if the server refused the
-message, no attempt got to it or a record could not be written first,
-and "NOT CONFIRMED" if it may have arrived. The second also holds when
-the connection or the server failed on the request for that person's
-keys, or when an attempt took the four minutes before it came to the
-message: the library reports these as it does for the message.
+delivery receipt before it reports "NOT CONFIRMED". It reports only when
+nothing has arrived for a second and no message is being handled, and
+one of three things is true: the server has said on this connection that
+its queue is empty, the connection is a minute old, or the 30 seconds
+ended five minutes ago. So a receipt that the server still holds is
+normally read first. Each new connection starts the first two anew, but
+not the third. While no connection can be opened, the report comes after
+20 failures in a row, or when the app is told that Signal refuses the
+device. The worker waits in the same way after an attempt that gets no
+answer within four minutes, and does not try again. The four minutes
+cover the copy too: if only the copy gets no answer, the message ends as
+"NOT CONFIRMED" although the server has it. Any other end is reported at
+once: "NOT SENT" if the server refused the message, no attempt got to it
+or a record could not be written first, and "NOT CONFIRMED" if it may
+have arrived. The second also holds when the connection or the server
+failed on the request for that person's keys, or when an attempt took
+the four minutes before it came to the message: the library reports
+these as it does for the message.
 
 ## When something fails
 
