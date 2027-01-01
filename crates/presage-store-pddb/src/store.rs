@@ -35,6 +35,9 @@ impl Store for PddbStore {
         if let Ok(mut sender_keys) = self.new_sender_keys.lock() {
             sender_keys.clear();
         }
+        if let Ok(mut before) = self.before_message.lock() {
+            *before = None;
+        }
 
         Ok(())
     }

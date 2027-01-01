@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use async_executor::LocalExecutor;
 use base64::prelude::*;
+use presage::libsignal_service::cipher::SealedSenderDecryptionError;
 use presage::libsignal_service::pre_keys::KyberPreKeyStoreExt;
 use presage::libsignal_service::prelude::{ProfileKey, ProtobufMessage};
 use presage::libsignal_service::profile_cipher::ProfileCipher;
@@ -16,8 +17,9 @@ use presage::libsignal_service::proto::{
 use presage::libsignal_service::protocol::{
     DeviceId, GenericSignedPreKey, IdentityKeyPair, IdentityKeyStore, InMemSignalProtocolStore, KeyPair,
     KyberPreKeyRecord, KyberPreKeyStore, PreKeyBundle, PreKeySignalMessage, ProtocolAddress,
-    SenderCertificate, ServerCertificate, SessionStore, SignedPreKeyRecord, SignedPreKeyStore, Timestamp,
-    kem, message_decrypt_prekey, message_encrypt, process_prekey_bundle,
+    SenderCertificate, ServerCertificate, SessionStore, SignalProtocolError, SignedPreKeyRecord,
+    SignedPreKeyStore, Timestamp, create_sender_key_distribution_message, kem, message_decrypt_prekey,
+    message_encrypt, process_prekey_bundle,
 };
 use presage::libsignal_service::transport::{
     self, BasicAuth, HeaderMap, HttpClient, HttpError, HttpRequest, HttpResponse, WebSocketChannels, WsFrame,
@@ -41,16 +43,38 @@ const PROFILE_KEYS: &str = "signal.profile_keys";
 type Log = Arc<Mutex<Vec<String>>>;
 type Envelopes = Arc<Mutex<VecDeque<Vec<Vec<u8>>>>>;
 
+#[derive(Clone, Copy, Default)]
+enum GroupFetch {
+    #[default]
+    Panics,
+    Hangs,
+    Fails,
+}
+
+#[derive(Default)]
 struct FakeServer {
     log: Log,
     envelopes: Envelopes,
+    group_fetch: GroupFetch,
+}
+
+impl FakeServer {
+    fn with(envelopes: Vec<Vec<Vec<u8>>>) -> Self {
+        Self { envelopes: Arc::new(Mutex::new(envelopes.into())), ..Default::default() }
+    }
 }
 
 #[async_trait::async_trait(?Send)]
 impl HttpClient for FakeServer {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
         self.log.lock().unwrap().push(format!("http {} {}", request.method, request.url.path()));
-        assert!(request.url.path() != GROUP_CREDENTIALS, "a group is fetched only to make the task panic");
+        if request.url.path() == GROUP_CREDENTIALS {
+            match self.group_fetch {
+                GroupFetch::Panics => panic!("a group is fetched"),
+                GroupFetch::Hangs => std::future::pending().await,
+                GroupFetch::Fails => {}
+            }
+        }
         Err(HttpError::Network("no http in this test".into()))
     }
 
@@ -145,7 +169,7 @@ fn serve(
         let WsFrame::Binary(b) = frame else { continue };
         let msg = WebSocketMessage::decode(&b[..]).unwrap();
         if let Some(r) = msg.response {
-            log.lock().unwrap().push(format!("{name} ack {}", r.id.unwrap()));
+            log.lock().unwrap().push(format!("{name} ack {} {}", r.id.unwrap(), r.status.unwrap()));
             continue;
         }
         let req = msg.request.unwrap();
@@ -176,12 +200,17 @@ fn serve(
             request(7, "/api/v1/queue/empty", None);
         }
         if path == PREKEY_COUNT {
-            for envelope in batch.take().unwrap_or_default() {
+            let batch = batch.take().unwrap_or_default();
+            let closes = batch.last().is_some_and(|last| last.is_empty());
+            for envelope in batch {
                 if envelope.is_empty() {
                     std::thread::sleep(Duration::from_millis(300));
-                    return;
+                } else {
+                    request(8, "/api/v1/message", Some(envelope));
                 }
-                request(8, "/api/v1/message", Some(envelope));
+            }
+            if closes {
+                return;
             }
         }
         let response = WebSocketResponseMessage {
@@ -268,11 +297,11 @@ async fn message_from(store: &PddbStore, sender: &str, key_id: u32, content: Con
     messages_from(store, sender, key_id, [content]).await.remove(0)
 }
 
-async fn messages_from<const N: usize>(
+async fn messages_from(
     store: &PddbStore,
     sender: &str,
     key_id: u32,
-    contents: [Content; N],
+    contents: impl IntoIterator<Item = Content>,
 ) -> Vec<Vec<u8>> {
     let mut rng = rand::rng();
     let now = std::time::SystemTime::now();
@@ -359,9 +388,16 @@ async fn start(
     store: PddbStore,
     envelopes: Vec<Vec<Vec<u8>>>,
 ) -> (Log, Sender<WorkerOp>, Receiver<Event>) {
-    let log = Log::default();
-    let http = FakeServer { log: log.clone(), envelopes: Arc::new(Mutex::new(envelopes.into())) };
-    let (ops, events) = start_on(executor, store, Arc::new(http), network_is_up).await;
+    start_with(FakeServer::with(envelopes), executor, store).await
+}
+
+async fn start_with(
+    server: FakeServer,
+    executor: &'static LocalExecutor<'static>,
+    store: PddbStore,
+) -> (Log, Sender<WorkerOp>, Receiver<Event>) {
+    let log = server.log.clone();
+    let (ops, events) = start_on(executor, store, Arc::new(server), network_is_up).await;
     assert!(matches!(events.recv().await.unwrap(), Event::ReceiveStarted));
     (log, ops, events)
 }
@@ -483,7 +519,7 @@ async fn two_panics(executor: &'static LocalExecutor<'static>) {
         vec![group_message(&store, 3, vec![7; 32]).await],
         vec![message_from_peer(&store).await],
     ];
-    let (_log, ops, events) = start(executor, store, envelopes).await;
+    let (log, ops, events) = start(executor, store, envelopes).await;
     let send = |timestamp| WorkerOp::Send(InnerSend { recipient: PEER.into(), body: "hi".into(), timestamp });
     for seconds in [2, 4] {
         let text = format!("Signal stopped, starting it again in {seconds} s");
@@ -503,6 +539,55 @@ async fn two_panics(executor: &'static LocalExecutor<'static>) {
             other => panic!("unexpected event: {other:?}"),
         }
     }
+    wait_for(&log, "ack 8 200", 3).await;
+    assert_eq!(count(&log, "ack 8 200"), 3, "each message is answered once");
+}
+
+#[test]
+fn a_panic_answers_the_message_in_hand_and_not_the_next() { on_big_stack(panic_in_a_burst); }
+
+async fn panic_in_a_burst(executor: &'static LocalExecutor<'static>) {
+    let slow_save = |dict: &str, _: &str| {
+        if dict == SESSIONS {
+            thread::sleep(Duration::from_millis(600));
+        }
+        false
+    };
+    let store = linked_store_on(Arc::new(Refuses { records: Default::default(), refused: slow_save })).await;
+    let bad = group_message(&store, 2, vec![7; 32]).await;
+    let envelopes = vec![vec![bad, Vec::new(), message_from_peer(&store).await]];
+    let (log, _ops, events) = start(executor, store, envelopes).await;
+    let text = "Signal stopped, starting it again in 2 s";
+    assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == text));
+    assert!(matches!(next_event(&events).await, Event::ReceiveStarted));
+    assert_eq!(count(&log, "ack 8 200"), 1, "the server has the answer for the first");
+    assert_eq!(count(&log, "ack 8"), 1, "and none for the second");
+}
+
+#[test]
+fn a_delivery_receipt_from_the_server_is_handed_on_and_answered() { on_big_stack(receipt_from_the_server); }
+
+async fn receipt_from_the_server(executor: &'static LocalExecutor<'static>) {
+    let id = |name| Some(uuid::Uuid::parse_str(name).unwrap().into_bytes().to_vec());
+    let receipt = Envelope {
+        r#type: Some(envelope::Type::ServerDeliveryReceipt.into()),
+        source_service_id_binary: id(PEER),
+        source_device: Some(1),
+        destination_service_id_binary: id(OWN),
+        timestamp: Some(5),
+        server_timestamp: Some(6),
+        ..Default::default()
+    };
+    let envelopes = vec![vec![receipt.encode_to_vec()]];
+    let (log, _ops, events) = start(executor, linked_store().await, envelopes).await;
+    match next_event(&events).await {
+        Event::DeliveryReceipt { timestamps, sender } => {
+            assert_eq!((timestamps, sender.as_str()), (vec![5], PEER));
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+    wait_for(&log, "ack 8 ", 1).await;
+    assert_eq!(count(&log, "ack 8 200"), 1);
 }
 
 #[test]
@@ -631,8 +716,7 @@ async fn logout_in_the_pause(_: &'static LocalExecutor<'static>) {
     let envelopes = vec![vec![group_message(&store, 2, vec![7; 32]).await]];
     let (cmds, cmd_rx) = async_channel::bounded(16);
     let (event_tx, events) = async_channel::bounded(16);
-    let http =
-        Arc::new(FakeServer { log: Log::default(), envelopes: Arc::new(Mutex::new(envelopes.into())) });
+    let http = Arc::new(FakeServer::with(envelopes));
     let run = move || worker_main(store, http, network_is_up, cmd_rx, event_tx);
     let worker = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(run).unwrap();
     assert!(matches!(next_event(&events).await, Event::LinkComplete { .. }));
@@ -688,7 +772,7 @@ async fn plain_numbers(_: &'static LocalExecutor<'static>) {
     store.save_contact(&bill()).await.unwrap();
     let messages = vec![vec![message_from_peer(&store).await]];
     let envelopes = Arc::new(Mutex::new(messages.into()));
-    let http = Arc::new(FakeServer { log: Log::default(), envelopes });
+    let http = Arc::new(FakeServer { envelopes, ..Default::default() });
     let (cmds, cmd_rx) = async_channel::bounded(16);
     let (event_tx, events) = async_channel::bounded(16);
     let run = move || worker_main(store, http, network_is_up, cmd_rx, event_tx);
@@ -735,7 +819,7 @@ impl HttpClient for Unreachable {
 
 fn unreachable(reachable: fn() -> bool) -> (Log, Arc<Unreachable>) {
     let log = Log::default();
-    let server = FakeServer { log: log.clone(), envelopes: Default::default() };
+    let server = FakeServer { log: log.clone(), ..Default::default() };
     (log, Arc::new(Unreachable { server, reachable }))
 }
 
@@ -1217,6 +1301,326 @@ async fn deleted_request(executor: &'static LocalExecutor<'static>) {
 }
 
 #[derive(Debug, Default)]
+struct LogsSessions {
+    records: MockBackend,
+    log: Log,
+}
+
+impl KvBackend for LogsSessions {
+    fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, presage_store_pddb::Error> {
+        self.records.get(dict, key)
+    }
+
+    fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), presage_store_pddb::Error> {
+        if dict == SESSIONS {
+            self.log.lock().unwrap().push("session written".into());
+        }
+        self.records.put(dict, key, value)
+    }
+
+    fn delete(&self, dict: &str, key: &str) -> Result<(), presage_store_pddb::Error> {
+        self.records.delete(dict, key)
+    }
+
+    fn delete_dict(&self, dict: &str) -> Result<(), presage_store_pddb::Error> {
+        self.records.delete_dict(dict)
+    }
+
+    fn list_keys(&self, dict: &str) -> Result<Vec<String>, presage_store_pddb::Error> {
+        self.records.list_keys(dict)
+    }
+}
+
+async fn saves_and_answers(executor: &'static LocalExecutor<'static>, number: usize) -> Vec<(String, usize)> {
+    let backend = Arc::new(LogsSessions::default());
+    let store = linked_store_on(backend.clone()).await;
+    let unreadable = message_from(&store, OTHER, 2, text_message("unreadable")).await;
+    backend.delete("signal.protocol.aci.kyber_prekey", "2").unwrap();
+    let mut envelopes = messages_from(&store, PEER, 1, (0..number).map(|_| text_message("hi"))).await;
+    envelopes.insert(0, unreadable);
+    let server = FakeServer { log: backend.log.clone(), ..FakeServer::with(vec![envelopes]) };
+    let (log, _ops, events) = start_with(server, executor, store).await;
+    for _ in 0..number {
+        assert_eq!(next_text(&events).await, "hi");
+    }
+    wait_for(&log, "ack 8 200", number + 1).await;
+
+    let mut runs: Vec<(String, usize)> = Vec::new();
+    for line in log.lock().unwrap().iter().filter(|l| l.contains("ack 8") || *l == "session written") {
+        match runs.last_mut() {
+            Some((last, times)) if last == line => *times += 1,
+            _ => runs.push((line.clone(), 1)),
+        }
+    }
+    runs
+}
+
+#[test]
+fn the_server_is_answered_once_the_session_is_written() { on_big_stack(answered_after_save); }
+
+async fn answered_after_save(executor: &'static LocalExecutor<'static>) {
+    let written = |times| ("session written".to_string(), times);
+    let answered = |times| ("signed-in ack 8 200".to_string(), times);
+    assert_eq!(saves_and_answers(executor, 2).await, [written(1), answered(3)]);
+    let runs = saves_and_answers(executor, 40).await;
+    assert!(runs.starts_with(&[written(1), answered(UNANSWERED_MAX)]), "without a pause: {runs:?}");
+}
+
+struct Refuses {
+    records: Arc<MockBackend>,
+    refused: fn(&str, &str) -> bool,
+}
+
+impl std::fmt::Debug for Refuses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Refuses") }
+}
+
+impl KvBackend for Refuses {
+    fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, presage_store_pddb::Error> {
+        self.records.get(dict, key)
+    }
+
+    fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), presage_store_pddb::Error> {
+        if (self.refused)(dict, key) {
+            return Err(presage_store_pddb::Error::Backend("refused".into()));
+        }
+        self.records.put(dict, key, value)
+    }
+
+    fn delete(&self, dict: &str, key: &str) -> Result<(), presage_store_pddb::Error> {
+        self.records.delete(dict, key)
+    }
+
+    fn delete_dict(&self, dict: &str) -> Result<(), presage_store_pddb::Error> {
+        self.records.delete_dict(dict)
+    }
+
+    fn list_keys(&self, dict: &str) -> Result<Vec<String>, presage_store_pddb::Error> {
+        self.records.list_keys(dict)
+    }
+}
+
+#[test]
+fn a_session_that_cannot_be_saved_does_not_stop_receiving() { on_big_stack(refused_session); }
+
+async fn refused_session(executor: &'static LocalExecutor<'static>) {
+    let refused = |dict: &str, key: &str| dict == SESSIONS && key == PEER;
+    let store = linked_store_on(Arc::new(Refuses { records: Default::default(), refused })).await;
+    let mut envelopes = vec![message_from(&store, PEER, 1, text_message("hi")).await];
+    let others = messages_from(&store, OTHER, 2, (0..UNANSWERED_MAX).map(|_| text_message("other"))).await;
+    envelopes.extend(others);
+    let number = envelopes.len();
+    let (log, _ops, events) = start(executor, store, vec![envelopes]).await;
+    assert_eq!(next_text(&events).await, "hi");
+    for _ in 1..number {
+        assert_eq!(next_text(&events).await, "other");
+    }
+    wait_for(&log, "ack 8 500", number).await;
+    let answers = ["ack 8 500", "ack 8 200"].map(|answer| count(&log, answer));
+    assert_eq!(answers, [number, 0], "each is answered, and the server keeps them all");
+}
+
+#[test]
+fn a_failed_save_is_not_repeated_when_the_queue_is_empty() { on_big_stack(one_save_in_a_minute); }
+
+async fn one_save_in_a_minute(executor: &'static LocalExecutor<'static>) {
+    static TRIES: AtomicUsize = AtomicUsize::new(0);
+    let refused = |dict: &str, _: &str| {
+        if dict == SESSIONS {
+            TRIES.fetch_add(1, Ordering::Relaxed);
+        }
+        dict == SESSIONS
+    };
+    let store = linked_store_on(Arc::new(Refuses { records: Default::default(), refused })).await;
+    let envelope = message_from_peer(&store).await;
+    let (log, _ops, events) = start(executor, store, vec![vec![envelope]]).await;
+    assert_eq!(next_text(&events).await, "hi");
+    wait_for(&log, "ack 7", 2).await;
+    futures_timer::Delay::new(Duration::from_millis(1500)).await;
+    assert_eq!(count(&log, "ack 7"), 2, "the server said twice that the queue is empty");
+    assert_eq!(TRIES.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_message_that_the_storage_failed_on_can_be_read_later() { on_big_stack(refused_identity); }
+
+async fn refused_identity(executor: &'static LocalExecutor<'static>) {
+    let refused = |dict: &str, key: &str| dict == "signal.protocol.aci.identity" && key.starts_with(PEER);
+    let records = Arc::new(MockBackend::new());
+    let store = linked_store_on(Arc::new(Refuses { records: records.clone(), refused })).await;
+    let hi = message_from(&store, PEER, 1, text_message("hi")).await;
+    let other = message_from(&store, OTHER, 2, text_message("other")).await;
+    let (log, _ops, events) = start(executor, store, vec![vec![hi.clone(), other]]).await;
+    assert_eq!(next_text(&events).await, "other");
+    wait_for(&log, "ack 8 200", 1).await;
+    assert_eq!(["ack 8 500", "ack 8 200"].map(|answer| count(&log, answer)), [1, 1]);
+
+    let (_log, _ops, events) = start(executor, PddbStore::new_buffering(records), vec![vec![hi]]).await;
+    assert_eq!(next_text(&events).await, "hi", "the server kept it and sends it again");
+}
+
+const GROUP_KEYS: &str = "signal.protocol.aci.sender_key";
+
+#[derive(Debug, Default)]
+struct RefusesOnce {
+    records: Arc<MockBackend>,
+    record: &'static str,
+    read: AtomicBool,
+    write: AtomicBool,
+}
+
+impl RefusesOnce {
+    fn check(&self, dict: &str, key: &str, refuse: &AtomicBool) -> Result<(), presage_store_pddb::Error> {
+        if [dict, key].contains(&self.record) && refuse.swap(false, Ordering::Relaxed) {
+            return Err(presage_store_pddb::Error::Backend("refused".into()));
+        }
+        Ok(())
+    }
+}
+
+impl KvBackend for RefusesOnce {
+    fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, presage_store_pddb::Error> {
+        self.check(dict, key, &self.read)?;
+        self.records.get(dict, key)
+    }
+
+    fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), presage_store_pddb::Error> {
+        self.check(dict, key, &self.write)?;
+        self.records.put(dict, key, value)
+    }
+
+    fn delete(&self, dict: &str, key: &str) -> Result<(), presage_store_pddb::Error> {
+        self.records.delete(dict, key)
+    }
+
+    fn delete_dict(&self, dict: &str) -> Result<(), presage_store_pddb::Error> {
+        self.records.delete_dict(dict)
+    }
+
+    fn list_keys(&self, dict: &str) -> Result<Vec<String>, presage_store_pddb::Error> {
+        self.records.list_keys(dict)
+    }
+}
+
+async fn messages_with_group_key(store: &PddbStore) -> [Vec<u8>; 2] {
+    let mut rng = rand::rng();
+    let from = ProtocolAddress::new(PEER.into(), DeviceId::new(1).unwrap());
+    let mut sender = InMemSignalProtocolStore::new(IdentityKeyPair::generate(&mut rng), 1).unwrap();
+    let group = presage::libsignal_service::prelude::Uuid::from_u128(7);
+    let key = create_sender_key_distribution_message(&from, group, &mut sender, &mut rng).await.unwrap();
+    let content = Content {
+        sender_key_distribution_message: Some(key.serialized().to_vec()),
+        ..text_message("with a group key")
+    };
+    messages_from(store, PEER, 1, [content, text_message("second")]).await.try_into().unwrap()
+}
+
+async fn group_key_arrives(
+    executor: &'static LocalExecutor<'static>,
+    store: PddbStore,
+    records: &MockBackend,
+    envelopes: Vec<Vec<u8>>,
+) {
+    let (log, _ops, events) = start(executor, store, vec![envelopes.clone()]).await;
+    assert_eq!(next_text(&events).await, "with a group key", "the server sent it again");
+    wait_for(&log, "ack 8 200", envelopes.len()).await;
+    assert_eq!(count(&log, "ack 8 200"), envelopes.len());
+    assert_eq!(records.list_keys(GROUP_KEYS).unwrap().len(), 1, "the group key is in storage");
+}
+
+#[test]
+fn a_message_whose_group_key_cannot_be_read_comes_again() {
+    on_big_stack(|e| unread_group_key(e, false));
+    on_big_stack(|e| unread_group_key(e, true));
+}
+
+async fn unread_group_key(executor: &'static LocalExecutor<'static>, restart: bool) {
+    let backend = Arc::new(RefusesOnce { record: GROUP_KEYS, read: true.into(), ..Default::default() });
+    let store = linked_store_on(backend.clone()).await;
+    let [message, second] = messages_with_group_key(&store).await;
+    let other = message_from(&store, OTHER, 2, text_message("other")).await;
+    let envelopes = vec![message.clone(), second, other];
+    let (log, _ops, events) = start(executor, store.clone(), vec![envelopes]).await;
+    assert_eq!(next_text(&events).await, "second");
+    assert_eq!(next_text(&events).await, "other");
+    wait_for(&log, "ack 8 200", 2).await;
+    assert_eq!(["ack 8 500", "ack 8 200"].map(|answer| count(&log, answer)), [1, 2]);
+
+    let store = if restart { PddbStore::new_buffering(backend.clone()) } else { store };
+    group_key_arrives(executor, store, &backend.records, vec![message]).await;
+}
+
+#[test]
+fn an_unreadable_message_behind_one_that_stays_on_the_server_stays_too() { on_big_stack(unread_behind); }
+
+async fn unread_behind(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(RefusesOnce { record: GROUP_KEYS, read: true.into(), ..Default::default() });
+    let store = linked_store_on(backend.clone()).await;
+    let [message, _] = messages_with_group_key(&store).await;
+    let unreadable = message_from(&store, OTHER, 2, text_message("unreadable")).await;
+    backend.delete("signal.protocol.aci.kyber_prekey", "2").unwrap();
+    let envelopes = vec![message, unreadable];
+    let (log, _ops, _events) = start(executor, store.clone(), vec![envelopes.clone()]).await;
+    wait_for(&log, "ack 8", 2).await;
+    futures_timer::Delay::new(Duration::from_millis(1500)).await;
+    assert_eq!(["ack 8 500", "ack 8 200"].map(|answer| count(&log, answer)), [2, 0]);
+
+    group_key_arrives(executor, store, &backend.records, envelopes).await;
+}
+
+#[test]
+fn a_stop_after_a_refused_group_key_does_not_lose_it() { on_big_stack(refused_group_key); }
+
+async fn refused_group_key(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(RefusesOnce { record: GROUP_KEYS, write: true.into(), ..Default::default() });
+    let store = linked_store_on(backend.clone()).await;
+    let [message, _] = messages_with_group_key(&store).await;
+    let (log, _ops, events) = start(executor, store, vec![vec![message.clone()]]).await;
+    assert_eq!(next_text(&events).await, "with a group key");
+    wait_for(&log, "ack 8 500", 1).await;
+    assert_eq!(count(&log, "ack 8 500"), 1);
+
+    let restarted = PddbStore::new_buffering(backend.clone());
+    group_key_arrives(executor, restarted, &backend.records, vec![message]).await;
+}
+
+#[test]
+fn a_message_opened_without_the_registration_comes_again() { on_big_stack(unread_registration); }
+
+async fn unread_registration(executor: &'static LocalExecutor<'static>) {
+    let backend = Arc::new(RefusesOnce { record: "registration", ..Default::default() });
+    let store = linked_store_on(backend.clone()).await;
+    let hi = message_from(&store, PEER, 1, text_message("hi")).await;
+    let other = message_from(&store, OTHER, 2, text_message("other")).await;
+    let server = FakeServer::with(vec![vec![hi.clone(), other]]);
+    let log = server.log.clone();
+    let (_ops, events) = start_on(executor, store.clone(), Arc::new(server), network_is_up).await;
+    backend.read.store(true, Ordering::Relaxed);
+    assert!(matches!(next_event(&events).await, Event::ReceiveStarted));
+    assert_eq!(next_text(&events).await, "other");
+    wait_for(&log, "ack 8 200", 1).await;
+    assert_eq!(["ack 8 500", "ack 8 200"].map(|answer| count(&log, answer)), [1, 1]);
+
+    let (_log, _ops, events) = start(executor, store, vec![vec![hi]]).await;
+    assert_eq!(next_text(&events).await, "hi", "the server kept it and sends it again");
+}
+
+#[test]
+fn only_an_error_of_the_storage_leaves_a_message_on_the_server() {
+    let store = PddbStore::new(Arc::new(Refuses { records: Default::default(), refused: |_, _| true }));
+    let key = IdentityKeyPair::generate(&mut rand::rng());
+    let peer = ProtocolAddress::new(PEER.into(), DeviceId::new(1).unwrap());
+    let failed =
+        || block_on(store.aci_protocol_store().save_identity(&peer, key.identity_key())).unwrap_err();
+    assert!(storage_failed(&failed().into()));
+    assert!(storage_failed(&SealedSenderDecryptionError::from(failed()).into()));
+
+    let damaged = || SignalProtocolError::InvalidState("session", "damaged".into());
+    assert!(!storage_failed(&damaged().into()));
+    assert!(!storage_failed(&SealedSenderDecryptionError::from(damaged()).into()));
+}
+
+#[derive(Debug, Default)]
 struct StopsBeforeSession {
     records: Arc<MockBackend>,
     stopped: Mutex<bool>,
@@ -1272,7 +1676,7 @@ async fn connection_ends(executor: &'static LocalExecutor<'static>) {
     assert!(stored_session(&backend).await, "the session is in storage before the next connection");
 }
 
-const OTHER: &str = "00000000-0000-4000-8000-000000000004";
+const OTHER: &str = "00000000-0000-4000-8000-00000000000e";
 
 fn text_message(body: &str) -> Content {
     let message = DataMessage { body: Some(body.into()), timestamp: Some(1), ..Default::default() };
@@ -1289,7 +1693,7 @@ async fn next_text(events: &Receiver<Event>) -> String {
     }
 }
 
-async fn stop_after_ack(
+async fn stop_before_save(
     executor: &'static LocalExecutor<'static>,
     records: &Arc<MockBackend>,
     envelope: Vec<u8>,
@@ -1304,7 +1708,8 @@ async fn stop_after_ack(
         futures_timer::Delay::new(Duration::from_millis(10)).await;
     }
     assert!(*backend.stopped.lock().unwrap(), "the worker was about to write the session");
-    assert_eq!(count(&log, "ack 8"), 1, "the server had its answer before the stop");
+    futures_timer::Delay::new(Duration::from_millis(1500)).await;
+    assert_eq!(count(&log, "ack 8 200"), 0, "the server keeps the message and will send it again");
 }
 
 #[test]
@@ -1316,7 +1721,7 @@ async fn stop_in_new_session(executor: &'static LocalExecutor<'static>) {
     let [first, second] =
         messages_from(&store, PEER, 1, ["first", "second"].map(text_message)).await.try_into().unwrap();
     let last = message_from(&store, OTHER, 2, text_message("from another")).await;
-    stop_after_ack(executor, &records, first.clone(), "first").await;
+    stop_before_save(executor, &records, first.clone(), "first").await;
     assert!(records.list_keys(SESSIONS).unwrap().is_empty(), "the session is lost");
     assert!(records.get("signal.protocol.aci.kyber_prekey", "1").unwrap().is_some(), "its prekey is not");
 
@@ -1326,6 +1731,33 @@ async fn stop_in_new_session(executor: &'static LocalExecutor<'static>) {
     assert_eq!(next_text(&events).await, "first", "sent again, it can be read");
     assert_eq!(next_text(&events).await, "second");
     assert_eq!(next_text(&events).await, "from another", "a message that was read is not shown twice");
+}
+
+#[test]
+fn a_stop_while_a_group_is_fetched_loses_no_message() { on_big_stack(stop_in_group_fetch); }
+
+async fn stop_in_group_fetch(executor: &'static LocalExecutor<'static>) {
+    let records = Arc::new(MockBackend::new());
+    let store = linked_store_on(records.clone()).await;
+    let envelopes = vec![
+        message_from(&store, OTHER, 1, text_message("hi")).await,
+        group_message(&store, 2, vec![7; 32]).await,
+    ];
+    let server = FakeServer { group_fetch: GroupFetch::Hangs, ..FakeServer::with(vec![envelopes.clone()]) };
+    let (log, _ops, events) = start_with(server, executor, store).await;
+    assert_eq!(next_text(&events).await, "hi");
+    wait_for(&log, GROUP_CREDENTIALS, 1).await;
+    futures_timer::Delay::new(Duration::from_millis(2500)).await;
+    assert!(records.list_keys(SESSIONS).unwrap().is_empty(), "nothing is saved while a message is in hand");
+    assert_eq!(count(&log, "ack 8"), 0);
+
+    let server = FakeServer { group_fetch: GroupFetch::Fails, ..FakeServer::with(vec![envelopes]) };
+    let restarted = PddbStore::new_buffering(records);
+    let (log, _ops, events) = start_with(server, executor, restarted).await;
+    assert_eq!(next_text(&events).await, "hi");
+    assert_eq!(next_text(&events).await, "group");
+    wait_for(&log, "ack 8 200", 2).await;
+    assert_eq!(count(&log, "ack 8 200"), 2);
 }
 
 #[test]
@@ -1343,7 +1775,7 @@ async fn stop_in_known_session(executor: &'static LocalExecutor<'static>) {
         futures_timer::Delay::new(Duration::from_millis(10)).await;
     }
     let before = records.get(SESSIONS, PEER).unwrap().expect("the session is in storage");
-    stop_after_ack(executor, &records, second.clone(), "second").await;
+    stop_before_save(executor, &records, second.clone(), "second").await;
     assert!(records.get(SESSIONS, PEER).unwrap().unwrap() == before, "the stored session is behind");
 
     let restarted = PddbStore::new_buffering(records);

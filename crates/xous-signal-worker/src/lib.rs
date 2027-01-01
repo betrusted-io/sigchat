@@ -1,6 +1,8 @@
 mod cmd;
 mod refusal;
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -11,10 +13,11 @@ pub use cmd::{Cmd, Event};
 use futures_lite::future::block_on;
 use presage::Manager;
 use presage::libsignal_service::configuration::SignalServers;
+use presage::libsignal_service::messagepipe::AckHandle;
 use presage::libsignal_service::prelude::{MessageSenderError, ServiceError};
 use presage::libsignal_service::transport;
 use presage::manager::Registered;
-use presage_store_pddb::PddbStore;
+use presage_store_pddb::{PddbStore, is_backend_error};
 use refusal::RefusalWatch;
 use xous_net_bridge::{SyncHttpClient, signal_production_roots};
 pub use xous_net_bridge::{clock_ms, mark, mark_at};
@@ -30,6 +33,7 @@ const REFUSED_RETRY_DELAY: Duration = Duration::from_secs(600);
 const MAX_RESTART_DELAY: Duration = Duration::from_secs(300);
 const SESSION_WRITE_RETRY: Duration = Duration::from_secs(60);
 const SEND_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 240 });
+const UNANSWERED_MAX: usize = 30;
 
 const RECEIPT_TIMESTAMPS_MAX: usize = 100;
 
@@ -422,18 +426,63 @@ type PendingSends =
     std::collections::HashMap<u64, (presage::libsignal_service::protocol::ServiceId, std::time::Instant)>;
 
 #[derive(Default)]
+struct Answers {
+    in_hand: RefCell<Option<AckHandle>>,
+    waiting: RefCell<Vec<AckHandle>>,
+    one_stays: Cell<bool>,
+}
+
+impl Answers {
+    fn arrived(&self, ack: AckHandle, store: &PddbStore) {
+        if let Err(e) = store.message_arrives() {
+            log::warn!("worker: an envelope that fails cannot be taken back: {e}");
+        }
+        self.in_hand.replace(Some(ack));
+    }
+
+    fn handled(&self, result: Result<(), ServiceError>, store: &PddbStore) {
+        let ack = self.in_hand.take();
+        let Err(e) = result else {
+            self.waiting.borrow_mut().extend(ack);
+            return;
+        };
+        if storage_failed(&e) {
+            log::warn!("worker: the storage failed on an envelope, it stays on the server");
+            self.one_stays.set(true);
+        } else if self.one_stays.get() {
+            log::warn!("worker: an envelope may need one that stays on the server, it stays too");
+        } else {
+            self.waiting.borrow_mut().extend(ack);
+            return;
+        }
+        if let Err(e) = store.take_back_message() {
+            log::warn!("worker: its session is not taken back: {e}");
+        }
+    }
+}
+
+fn storage_failed(error: &ServiceError) -> bool {
+    match error {
+        ServiceError::SignalProtocolError(e) => is_backend_error(e),
+        ServiceError::SealedSenderDecryptionError(e) => is_backend_error(&e.inner),
+        _ => false,
+    }
+}
+
+#[derive(Default)]
 struct KeptState {
     receiving: bool,
     fetched_or_failed: std::collections::HashSet<presage::libsignal_service::prelude::Uuid>,
     pending_unconfirmed_sends: PendingSends,
     next_save: Option<std::time::Instant>,
+    answers: Rc<Answers>,
 }
 
 impl KeptState {
-    fn save(&mut self, store: &PddbStore, when: &str) {
+    fn save(&mut self, store: &PddbStore, when: &str) -> bool {
         let now = std::time::Instant::now();
         if self.next_save.is_some_and(|next| now < next) {
-            return;
+            return false;
         }
         match store.flush_sessions() {
             Ok(0) => {}
@@ -441,7 +490,26 @@ impl KeptState {
             Err(e) => {
                 log::warn!("worker: {when}, flush_sessions failed: {e}");
                 self.next_save = Some(now + SESSION_WRITE_RETRY);
+                return false;
             }
+        }
+        true
+    }
+
+    fn save_and_answer(&mut self, store: &PddbStore, when: &str) {
+        if self.answers.in_hand.borrow().is_some() {
+            return;
+        }
+        let saved = self.save(store, when);
+        let waiting = self.answers.waiting.take();
+        if waiting.is_empty() {
+            return;
+        }
+        if saved {
+            log::info!("worker: {when}, answering {} envelope(s)", waiting.len());
+            waiting.into_iter().for_each(AckHandle::ack);
+        } else {
+            log::warn!("worker: {when}, not saved, {} envelope(s) stay on the server", waiting.len());
         }
     }
 }
@@ -475,7 +543,11 @@ async fn restart_after_panic(
         panics = if started.elapsed() > MAX_RESTART_DELAY { 1 } else { panics + 1 };
         let delay = restart_delay(panics);
         log::error!("worker: manager_task panicked (panic #{}), restart in {:?}", panics, delay);
-        kept.save(&store, "stopped by a panic");
+        let in_hand = kept.answers.in_hand.take();
+        kept.save_and_answer(&store, "stopped by a panic");
+        if let Some(ack) = in_hand {
+            ack.ack();
+        }
         let text = format!("Signal stopped, starting it again in {} s", delay.as_secs());
         let _ = event_tx.send(Event::ReceiveError(text)).await;
 
@@ -676,7 +748,16 @@ async fn manager_task(
             Some(s) => Ok(s),
             None => {
                 log::info!("worker: manager_task — opening receive_messages stream");
-                let opened = manager.receive_messages().await.map(Box::pin);
+                let (arrived, handled) = (kept.answers.clone(), kept.answers.clone());
+                let (before, after) = (store.clone(), store.clone());
+                kept.answers.one_stays.set(false);
+                let opened = manager
+                    .receive_messages_with(
+                        move |ack| arrived.arrived(ack, &before),
+                        move |result| handled.handled(result, &after),
+                    )
+                    .await
+                    .map(Box::pin);
                 if opened.is_ok() {
                     log::info!("worker: manager_task — receive_messages OK");
                 }
@@ -737,6 +818,7 @@ async fn manager_task(
                         Some(item) => {
                             log::info!("worker: stream item received");
                             consecutive_failures = 0;
+                            let queue_empty = matches!(item, presage::model::messages::Received::QueueEmpty);
                             if !process_received(
                                 item,
                                 &store,
@@ -745,6 +827,12 @@ async fn manager_task(
                                 &mut kept.pending_unconfirmed_sends,
                             ).await {
                                 return;
+                            }
+                            kept.answers.handled(Ok(()), &store);
+                            if queue_empty {
+                                kept.save_and_answer(&store, "queue empty");
+                            } else if kept.answers.waiting.borrow().len() >= UNANSWERED_MAX {
+                                kept.save_and_answer(&store, "no pause yet");
                             }
                         }
                         None => {
@@ -776,7 +864,7 @@ async fn manager_task(
                     }
                 }
                 _ = futures_timer::Delay::new(std::time::Duration::from_secs(1)).fuse() => {
-                    kept.save(&store, "stream idle 1s");
+                    kept.save_and_answer(&store, "stream idle 1s");
                     if !pending_profile_fetches.is_empty() {
                         log::info!(
                             "worker/profile: drain triggered by arrival ({} pending fetch(es), \
@@ -794,7 +882,7 @@ async fn manager_task(
         } else {
             log::info!("worker: manager_task — dropping receive stream");
             drop(stream);
-            kept.save(&store, "receive stream ended");
+            kept.save_and_answer(&store, "receive stream ended");
         }
 
         if !pending_profile_fetches.is_empty() {
@@ -1098,12 +1186,7 @@ async fn process_received(
                 .await
                 .is_ok()
         }
-        Received::QueueEmpty => {
-            if let Err(e) = store.flush_sessions() {
-                tracing::warn!("flush_sessions on QueueEmpty failed: {e}");
-            }
-            true
-        }
+        Received::QueueEmpty => true,
         Received::Contacts => {
             tracing::debug!("contact-sync batch absorbed by store");
             true

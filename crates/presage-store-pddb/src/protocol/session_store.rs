@@ -131,13 +131,21 @@ impl SessionStore for PddbProtocolStore {
             .session_cache
             .lock()
             .map_err(|_| SignalProtocolError::InvalidState("session cache", "poisoned".into()))?;
-        cache.insert(key.clone(), record.clone());
+        let old = cache.insert(key.clone(), record.clone());
         let mut dirty = self
             .store
             .session_dirty
             .lock()
             .map_err(|_| SignalProtocolError::InvalidState("session dirty", "poisoned".into()))?;
-        dirty.insert(key);
+        dirty.insert(key.clone());
+        let mut before = self
+            .store
+            .before_message
+            .lock()
+            .map_err(|_| SignalProtocolError::InvalidState("before message", "poisoned".into()))?;
+        if let Some(before) = before.as_mut() {
+            before.sessions.entry(key).or_insert(old);
+        }
         Ok(())
     }
 }

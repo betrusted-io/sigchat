@@ -4,7 +4,7 @@ use super::pre_key_store::{load_bundle, save_bundle};
 use super::{IdentityType, PddbProtocolStore, dict_kyber_meta, dict_kyber_prekey};
 use crate::{Error, PddbStore};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct UsedKeys {
     pub(super) one_time: HashSet<(IdentityType, u32)>,
     pub(super) kyber: HashSet<(IdentityType, u32)>,

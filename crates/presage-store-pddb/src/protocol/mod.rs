@@ -86,10 +86,16 @@ pub(crate) mod used_keys;
 
 impl presage::libsignal_service::protocol::ProtocolStore for PddbProtocolStore {}
 
+const BACKEND_FAILED: &str = "kv backend";
+
 pub(crate) fn protocol_backend_err(
     e: crate::Error,
 ) -> presage::libsignal_service::protocol::SignalProtocolError {
-    presage::libsignal_service::protocol::SignalProtocolError::InvalidState("kv backend", e.to_string())
+    presage::libsignal_service::protocol::SignalProtocolError::InvalidState(BACKEND_FAILED, e.to_string())
+}
+
+pub fn is_backend_error(error: &SignalProtocolError) -> bool {
+    matches!(error, SignalProtocolError::InvalidState(BACKEND_FAILED, _))
 }
 
 pub(crate) fn backend_get_json_protocol<T: for<'de> serde::Deserialize<'de>>(

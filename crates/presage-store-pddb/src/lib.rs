@@ -10,6 +10,7 @@ mod absent_test;
 mod backend_mock;
 mod backend_none;
 mod backend_pddb;
+mod before_message;
 mod buffering_backend;
 mod content;
 mod error;
@@ -35,7 +36,7 @@ pub use backend_none::NoBackend;
 pub use backend_pddb::PddbBackend;
 pub use buffering_backend::{BatchGuard, BufferingBackend};
 pub use error::Error;
-pub use protocol::{IdentityType, PddbProtocolStore};
+pub use protocol::{IdentityType, PddbProtocolStore, is_backend_error};
 #[cfg(feature = "pddb-backend")]
 pub use put_truncate_smoke::{SmokeResult, smoke_put_truncates};
 pub use redact::{log_id, log_private, log_text, redact_id, redact_text};
@@ -80,6 +81,8 @@ pub struct PddbStore {
 
     pub(crate) new_sender_keys: Arc<Mutex<protocol::sender_key_store::NewSenderKeys>>,
 
+    pub(crate) before_message: Arc<Mutex<Option<before_message::BeforeMessage>>>,
+
     pub(crate) trust_new_identities: OnNewIdentity,
 }
 
@@ -93,6 +96,7 @@ impl PddbStore {
             kyber_last_resort: Arc::new(Mutex::new(HashMap::new())),
             used_keys: Default::default(),
             new_sender_keys: Default::default(),
+            before_message: Default::default(),
             trust_new_identities: OnNewIdentity::Trust,
         }
     }
@@ -108,6 +112,7 @@ impl PddbStore {
             kyber_last_resort: Arc::new(Mutex::new(HashMap::new())),
             used_keys: Default::default(),
             new_sender_keys: Default::default(),
+            before_message: Default::default(),
             trust_new_identities: OnNewIdentity::Trust,
         }
     }
