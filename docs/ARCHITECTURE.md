@@ -75,7 +75,10 @@ the kernel fork, xous-core.
    message.
 4. The worker (`process_received` in `xous-signal-worker/src/lib.rs`)
    reduces it to sender, text and time and sends an `Event::Message`.
-   Content without text, such as a reaction, stops here.
+   For a picture, a file, a sticker, a poll or a contact, `describe.rs`
+   puts a line in the text that names it, at most eight for a message
+   and then one that says how many more there are. Content that leaves
+   no text, such as a reaction, stops here.
 5. A small thread in `sigchat` queues the event and wakes the main loop.
 6. The main loop (`handle_worker_event`, `deliver_message`) shows it. If
    the sender's name is not known yet, the first message from that

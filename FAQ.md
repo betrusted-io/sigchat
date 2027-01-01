@@ -225,9 +225,9 @@ still holds are there.
 
 ### Why did a message not arrive?
 
-- It had no text. Pictures, voice notes, stickers and reactions are not
-  shown. A picture with a caption appears as its caption only, and
-  nothing marks that a picture is missing.
+- It was a reaction, a story or a call. sigchat shows nothing for those.
+  For a picture, a file, a voice note, a sticker, a poll or a contact it
+  shows a line, such as `[photo, 81 kB]`. Look at the rest on your phone.
 - It was a first message from someone who has only your phone number.
   Write to them first.
 - It is waiting as a message request.
@@ -239,9 +239,9 @@ Messages to a group are shown, but you cannot reply to them.
 
 By the source, there are two limits. What does not fit on one screen is
 not drawn, and nothing marks that. Apart from that, sigchat keeps about
-2900 characters of a message from someone else, fewer in scripts other
-than Latin, and then ends it in "…". The first limit has not been tried;
-a unit test covers the second.
+2900 characters of a message from someone else or from your phone, fewer
+in scripts other than Latin, and then ends it in "…". The first limit has
+not been tried; a unit test covers the second.
 
 ### How do I notice a new message?
 
