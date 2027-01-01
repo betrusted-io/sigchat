@@ -572,6 +572,21 @@ async fn quiet_stream(executor: &'static LocalExecutor<'static>) {
 }
 
 #[test]
+fn a_message_has_the_time_of_its_sender() { on_big_stack(time_of_a_message); }
+
+async fn time_of_a_message(executor: &'static LocalExecutor<'static>) {
+    let store = linked_store().await;
+    let mut envelope = Envelope::decode(&message_from_peer(&store).await[..]).unwrap();
+    envelope.timestamp = Some(5);
+    envelope.server_timestamp = Some(6);
+    let (_log, _ops, events) = start(executor, store, vec![vec![envelope.encode_to_vec()]]).await;
+    match next_event(&events).await {
+        Event::Message { timestamp, .. } => assert_eq!(timestamp, 5),
+        other => panic!("unexpected event: {other:?}"),
+    }
+}
+
+#[test]
 fn a_bad_group_key_is_refused_without_a_panic() { on_big_stack(bad_group_key); }
 
 async fn bad_group_key(executor: &'static LocalExecutor<'static>) {
