@@ -142,9 +142,18 @@ that is still being sent only if there is no other.
 If the connection closes during a send, the worker tries up to six
 times, with growing pauses, and with the same time stamp. If the server
 had taken the message before the connection closed, the other person
-gets it twice. If the last attempt fails the same way, the worker waits
-30 seconds for that person's delivery receipt before it reports "NOT
-SENT". Any other error is reported at once.
+gets it twice. If the last attempt fails the same way and any of them
+had got to the message, the worker waits 30 seconds for that person's
+delivery receipt before it reports "NOT CONFIRMED". It does the same
+after an attempt that gets no answer within four minutes, and does not
+try again. The four minutes cover the copy too: if only the copy gets no
+answer, the message ends as "NOT CONFIRMED" although the server has it.
+Any other end is reported at once: "NOT SENT" if the server refused the
+message, no attempt got to it or a record could not be written first,
+and "NOT CONFIRMED" if it may have arrived. The second also holds when
+the connection or the server failed on the request for that person's
+keys, or when an attempt took the four minutes before it came to the
+message: the library reports these as it does for the message.
 
 ## When something fails
 
@@ -175,7 +184,7 @@ SENT". Any other error is reported at once.
   stopped", and starts the task again after a pause that grows from 2
   seconds to 5 minutes. The message in hand at that moment is
   acknowledged, even if the save just before failed, and is lost. A
-  panic inside a send only fails that message.
+  panic inside a send only ends that send, as "NOT CONFIRMED".
 
 ## What is stored
 
