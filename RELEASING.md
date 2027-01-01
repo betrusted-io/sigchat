@@ -36,8 +36,8 @@ On a branch from `main`:
 3. Run `cargo metadata --format-version 1 >/dev/null`, which brings
    `Cargo.lock` up to date, and commit it with the rest.
 4. Bring up to date what holds for one release only:
-   - README.md: the version number at the top, "What works", "What does
-     not work", and in "Security" the paragraph on earlier builds.
+   - README.md: "What works", "What does not work", and in "Security"
+     the paragraph on earlier builds.
    - BUILDING.md: what was not tried, at the top; the versions under
      "Before you flash"; "Going back".
    - The times of a message, in README.md under "What works" and in

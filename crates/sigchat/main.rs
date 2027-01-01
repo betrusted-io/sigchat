@@ -1046,7 +1046,7 @@ const HELP_KEYS: &str = "Keys:\nF1 : account and settings\nF2 : chat list (home)
 fn show_help(sigchat: &SigChat) {
     sigchat.notify(HELP_FIRST_STEPS);
     sigchat.notify(
-        "Message state (yours):\nsending : leaving this device\nsent : Signal's server has it\ndelivered : their device has it\nNOT SENT : failed, try again\n\ndelivered is the last state. Signal\nread receipts are optional and most\npeers here never send them, so\ndelivered means done.",
+        "Message state (yours):\nsending : leaving this device\nsent : Signal's server has it\ndelivered : their device has it\nNOT SENT : failed or unconfirmed,\nask before you send it again\n\ndelivered is the last state. Signal\nread receipts are optional and most\npeers here never send them, so\ndelivered means done.",
     );
     sigchat.notify(HELP_TIME_AND_MARKS);
     sigchat.notify(HELP_KEYS);
