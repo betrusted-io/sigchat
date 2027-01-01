@@ -17,10 +17,11 @@ use presage::libsignal_service::proto::{
 use presage::libsignal_service::protocol::{
     DeviceId, GenericSignedPreKey, IdentityKeyPair, IdentityKeyStore, InMemSignalProtocolStore, KeyPair,
     KyberPreKeyRecord, KyberPreKeyStore, PreKeyBundle, PreKeySignalMessage, ProtocolAddress,
-    SenderCertificate, ServerCertificate, SessionStore, SignalProtocolError, SignedPreKeyRecord,
+    SenderCertificate, ServerCertificate, ServiceId, SessionStore, SignalProtocolError, SignedPreKeyRecord,
     SignedPreKeyStore, Timestamp, create_sender_key_distribution_message, kem, message_decrypt_prekey,
     message_encrypt, process_prekey_bundle,
 };
+use presage::libsignal_service::session_store::SessionStoreExt;
 use presage::libsignal_service::transport::{
     self, BasicAuth, HeaderMap, HttpClient, HttpError, HttpRequest, HttpResponse, WebSocketChannels, WsFrame,
 };
@@ -214,6 +215,7 @@ fn serve(
             p if p.starts_with("/v2/keys/0") => block_on(keys(&mut phone, &[1])),
             p if p.starts_with("/v2/keys?") => br#"{"count":100,"pqCount":100}"#.to_vec(),
             p if p.starts_with(&peer_profile) => profile(),
+            p if p.starts_with(&format!("/v1/profile/{REFUSES_SEALED}/")) => profile(),
             p if p.starts_with(DELIVERY_CERTIFICATE) => {
                 let certificate = BASE64_STANDARD.encode(certificate().serialized().unwrap());
                 serde_json::to_vec(&serde_json::json!({ "certificate": certificate })).unwrap()
@@ -2215,6 +2217,50 @@ async fn sent_timer(executor: &'static LocalExecutor<'static>, stored: Option<(u
 
     println!("{}", log.lock().unwrap().join("\n"));
     assert_eq!(count(&log, &format!("to {NO_PROFILE_KEY} {expected}")), 1);
+}
+
+#[test]
+fn a_reply_carries_the_timer_of_a_sender_whose_profile_cannot_be_read() {
+    on_big_stack(|e| timer_of_a_reply(e, NO_PROFILE_KEY, None, "timer Some(60) version Some(2)"));
+}
+
+#[test]
+fn a_reply_to_someone_first_seen_in_a_group_does_not_carry_its_timer() {
+    on_big_stack(|e| timer_of_a_reply(e, REFUSES_SEALED, Some(vec![9; 32]), "timer None version Some(0)"));
+}
+
+async fn timer_of_a_reply(
+    executor: &'static LocalExecutor<'static>,
+    sender: &str,
+    master_key: Option<Vec<u8>>,
+    expected: &str,
+) {
+    let store = linked_store().await;
+    let group = |key| GroupContextV2 { master_key: Some(key), revision: Some(0), ..Default::default() };
+    let message = DataMessage {
+        body: Some("hi".into()),
+        timestamp: Some(1),
+        profile_key: Some(vec![1; 32]),
+        expire_timer: Some(60),
+        expire_timer_version: Some(2),
+        group_v2: master_key.map(group),
+        ..Default::default()
+    };
+    let content = Content { data_message: Some(message), ..Default::default() };
+    let envelope = message_from(&store, sender, 1, content).await;
+    let server = FakeServer { group_fetch: GroupFetch::Fails, ..FakeServer::with(vec![vec![envelope]]) };
+    let (log, ops, events) = start_with(server, executor, store.clone()).await;
+    assert_eq!(next_text(&events).await, "hi");
+    let id = ServiceId::parse_from_service_id_string(sender).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while store.contact_by_id(&id).await.unwrap().is_none() && Instant::now() < end {
+        futures_timer::Delay::new(Duration::from_millis(10)).await;
+    }
+    store.aci_protocol_store().delete_all_sessions(&id).await.unwrap();
+    send_to_completes(sender, &ops, &events).await;
+
+    println!("{}", log.lock().unwrap().join("\n"));
+    assert_eq!(count(&log, &format!("to {sender} {expected}")), 1);
 }
 
 #[test]
