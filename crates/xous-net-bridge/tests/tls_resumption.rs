@@ -66,9 +66,10 @@ fn build_test_server_config(
     Arc::new(config)
 }
 
-fn run_server(port: u16, n_handshakes: usize, server_config: Arc<ServerConfig>) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind");
+fn run_server(n_handshakes: usize, server_config: Arc<ServerConfig>) -> (u16, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("localhost:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
         for _ in 0..n_handshakes {
             let (mut sock, _peer) = listener.accept().expect("accept");
             sock.set_read_timeout(Some(Duration::from_secs(5))).ok();
@@ -79,7 +80,8 @@ fn run_server(port: u16, n_handshakes: usize, server_config: Arc<ServerConfig>) 
             let mut close_buf = [0u8; 64];
             let _ = sock.read(&mut close_buf);
         }
-    })
+    });
+    (port, server)
 }
 
 fn drive_client_handshake(stream: &mut RustlsStream) {
@@ -87,13 +89,6 @@ fn drive_client_handshake(stream: &mut RustlsStream) {
     let mut buf = [0u8; 8];
     let n = stream.read(&mut buf).expect("client read");
     assert!(n > 0, "expected greeting");
-}
-
-fn pick_port() -> u16 {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("port pick");
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
 }
 
 #[test]
@@ -107,9 +102,7 @@ fn no_connection_presents_a_ticket_of_an_earlier_one() {
     let mut server_config = build_test_server_config(cert_der, key_der);
     Arc::get_mut(&mut server_config).unwrap().session_storage = Arc::clone(&sessions) as _;
 
-    let port = pick_port();
-    let server = run_server(port, 3, server_config);
-    thread::sleep(Duration::from_millis(50));
+    let (port, server) = run_server(3, server_config);
 
     let client_config = build_tls_config(roots, &[]);
     for _ in 0..3 {
@@ -126,9 +119,7 @@ fn no_connection_presents_a_ticket_of_an_earlier_one() {
 #[test]
 fn a_config_built_for_each_call_connects_every_time() {
     let (_cert, cert_der, key_der, roots) = mint_self_signed();
-    let port = pick_port();
-    let server = run_server(port, 2, build_test_server_config(cert_der, key_der));
-    thread::sleep(Duration::from_millis(50));
+    let (port, server) = run_server(2, build_test_server_config(cert_der, key_der));
 
     for _ in 0..2 {
         let config = build_tls_config(roots.clone(), &[]);
