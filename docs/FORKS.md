@@ -68,8 +68,8 @@ and `Cargo.lock` records the same commits.
 
 | Crate | Original and base | Fork and branch | Pinned commit |
 |---|---|---|---|
-| presage | [whisperfish/presage](https://github.com/whisperfish/presage) at `600c4ed` (2026-04-19) | [tunnell/presage](https://github.com/tunnell/presage), `line/fewer-messages-lost` | `c3a81b2d2450c7c32a6b6801bf19efb0bef6a610` |
-| libsignal-service (repository libsignal-service-rs) | [whisperfish/libsignal-service-rs](https://github.com/whisperfish/libsignal-service-rs) at `782c0d6` (2026-04-04) | [tunnell/libsignal-service-rs](https://github.com/tunnell/libsignal-service-rs), `line/fewer-messages-lost` | `b8341bc9bdaf045db02cd6a39e1e17bd845eb0bf` |
+| presage | [whisperfish/presage](https://github.com/whisperfish/presage) at `600c4ed` (2026-04-19) | [tunnell/presage](https://github.com/tunnell/presage), `sigchat-v1.1` | `c3a81b2d2450c7c32a6b6801bf19efb0bef6a610` |
+| libsignal-service (repository libsignal-service-rs) | [whisperfish/libsignal-service-rs](https://github.com/whisperfish/libsignal-service-rs) at `782c0d6` (2026-04-04) | [tunnell/libsignal-service-rs](https://github.com/tunnell/libsignal-service-rs), `sigchat-v1.1` | `b8341bc9bdaf045db02cd6a39e1e17bd845eb0bf` |
 | curve25519-dalek and its derive crate | [betrusted-io/curve25519-dalek](https://github.com/betrusted-io/curve25519-dalek) at `16e087ab9` (4.1.2) | [tunnell/curve25519-dalek](https://github.com/tunnell/curve25519-dalek), `xous-signal-4.1.3` | `1d8cf48a484db9628cf56eff0a6cd0f8d48f3b79` |
 
 To read a difference, open the comparison below or run
@@ -78,7 +78,7 @@ To read a difference, open the comparison below or run
 ### presage
 
 What the commits change
-([compare](https://github.com/whisperfish/presage/compare/600c4ed...tunnell:presage:line/fewer-messages-lost)):
+([compare](https://github.com/whisperfish/presage/compare/600c4ed...tunnell:presage:sigchat-v1.1)):
 
 - It runs on a small single-threaded executor. The original needs
   tokio, which has no port to Xous.
@@ -124,7 +124,7 @@ library answers after its own save and the app has no say.
 ### libsignal-service-rs
 
 This is the largest of the three
-([compare](https://github.com/whisperfish/libsignal-service-rs/compare/782c0d6...tunnell:libsignal-service-rs:line/fewer-messages-lost)).
+([compare](https://github.com/whisperfish/libsignal-service-rs/compare/782c0d6...tunnell:libsignal-service-rs:sigchat-v1.1)).
 What the commits change:
 
 - Network access goes through an interface that sigchat implements.
