@@ -524,12 +524,43 @@ fn a_refused_group_key_holds_back_only_the_session_of_its_sender() {
     let stored = || [dict_sender_key(Aci), dict_session(Aci)].map(|d| storage.list_keys(&d).unwrap());
 
     storage.refuse_next_put.store(true, Ordering::Relaxed);
-    assert!(store.flush_sessions().is_err());
+    assert_eq!(store.flush_sessions().unwrap_err().to_string(), "kv backend: refused");
     assert_eq!(stored(), [vec![], vec!["other".to_string()]]);
     assert_eq!(read(&storage, Kind::OneTime), Ok(true), "the prekey is kept with the session");
     assert_eq!(store.flush_sessions().unwrap(), 1, "only the session that waited is written again");
     assert_eq!(stored().map(|names| names.len()), [1, 2]);
     assert_eq!(read(&storage, Kind::OneTime), Ok(false));
+}
+
+#[test]
+fn a_send_writes_the_sessions_of_its_contact_and_needs_only_their_group_keys() {
+    let storage = Arc::new(Storage::default());
+    let store = PddbStore::new(storage.clone());
+    let mut keys = store.aci_protocol_store();
+    let other = ProtocolAddress::new("other".into(), DeviceId::new(1).unwrap());
+    let step = |address: &ProtocolAddress| {
+        block_on(store.aci_protocol_store().store_session(address, &SessionRecord::new_fresh()))
+    };
+    step(&peer()).unwrap();
+    step(&other).unwrap();
+    let (group, mut rng) = (Uuid::from_u128(7), rand::rng());
+    block_on(create_sender_key_distribution_message(&peer(), group, &mut keys, &mut rng)).unwrap();
+    let stored = || [dict_sender_key(Aci), dict_session(Aci)].map(|d| storage.list_keys(&d).unwrap());
+
+    let sending = store.sending();
+    storage.refuse_next_put.store(true, Ordering::Relaxed);
+    assert!(step(&peer()).is_err(), "its group key is refused");
+    assert_eq!(stored(), [Vec::<String>::new(), vec![]]);
+    step(&other).unwrap();
+    assert_eq!(stored(), [vec![], vec!["other".to_string()]], "the group key of the peer is left alone");
+    assert_eq!(store.session_dirty_len(), 1, "the session of the peer is still to be written");
+    step(&peer()).unwrap();
+    assert_eq!(stored().map(|names| names.len()), [1, 2]);
+
+    drop(sending);
+    let before = storage.changes.load(Ordering::Relaxed);
+    step(&peer()).unwrap();
+    assert_eq!(storage.changes.load(Ordering::Relaxed), before, "outside a send it waits for the save");
 }
 
 #[test]

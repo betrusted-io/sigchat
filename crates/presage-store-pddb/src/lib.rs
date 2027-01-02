@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use presage::libsignal_service::protocol::SessionRecord;
@@ -11,7 +12,6 @@ mod backend_mock;
 mod backend_none;
 mod backend_pddb;
 mod before_message;
-mod buffering_backend;
 mod content;
 mod error;
 #[cfg(test)]
@@ -20,6 +20,7 @@ mod protocol;
 #[cfg(feature = "pddb-backend")]
 mod put_truncate_smoke;
 mod redact;
+mod sending;
 mod skip_unchanged;
 mod state;
 mod store;
@@ -34,12 +35,12 @@ pub use backend_mock::MockBackend;
 pub use backend_none::NoBackend;
 #[cfg(feature = "pddb-backend")]
 pub use backend_pddb::PddbBackend;
-pub use buffering_backend::{BatchGuard, BufferingBackend};
 pub use error::Error;
 pub use protocol::{IdentityType, PddbProtocolStore, is_backend_error};
 #[cfg(feature = "pddb-backend")]
 pub use put_truncate_smoke::{SmokeResult, smoke_put_truncates};
 pub use redact::{log_id, log_private, log_text, redact_id, redact_text};
+pub use sending::Sending;
 pub use skip_unchanged::SkipUnchanged;
 pub use xous_pddb_ipc::SYSTEM_BASIS;
 
@@ -69,8 +70,6 @@ pub(crate) fn tail(mut value: Vec<u8>, len: usize) -> Vec<u8> {
 pub struct PddbStore {
     pub(crate) backend: Arc<dyn KvBackend>,
 
-    pub(crate) buffering: Option<Arc<BufferingBackend>>,
-
     pub(crate) session_cache: Arc<Mutex<HashMap<protocol::session_store::SessionKey, SessionRecord>>>,
 
     pub(crate) session_dirty: Arc<Mutex<HashSet<protocol::session_store::SessionKey>>>,
@@ -83,6 +82,8 @@ pub struct PddbStore {
 
     pub(crate) before_message: Arc<Mutex<Option<before_message::BeforeMessage>>>,
 
+    pub(crate) sending: Arc<AtomicBool>,
+
     pub(crate) trust_new_identities: OnNewIdentity,
 }
 
@@ -90,45 +91,18 @@ impl PddbStore {
     pub fn new(backend: Arc<dyn KvBackend>) -> Self {
         Self {
             backend,
-            buffering: None,
             session_cache: Arc::new(Mutex::new(HashMap::new())),
             session_dirty: Arc::new(Mutex::new(HashSet::new())),
             kyber_last_resort: Arc::new(Mutex::new(HashMap::new())),
             used_keys: Default::default(),
             new_sender_keys: Default::default(),
             before_message: Default::default(),
-            trust_new_identities: OnNewIdentity::Trust,
-        }
-    }
-
-    pub fn new_buffering(inner: Arc<dyn KvBackend>) -> Self {
-        let buffering = Arc::new(BufferingBackend::new(inner));
-        let backend: Arc<dyn KvBackend> = buffering.clone();
-        Self {
-            backend,
-            buffering: Some(buffering),
-            session_cache: Arc::new(Mutex::new(HashMap::new())),
-            session_dirty: Arc::new(Mutex::new(HashSet::new())),
-            kyber_last_resort: Arc::new(Mutex::new(HashMap::new())),
-            used_keys: Default::default(),
-            new_sender_keys: Default::default(),
-            before_message: Default::default(),
+            sending: Default::default(),
             trust_new_identities: OnNewIdentity::Trust,
         }
     }
 
     pub fn with_mock_backend() -> Self { Self::new(Arc::new(MockBackend::new())) }
-
-    pub fn begin_send_batch(&self) -> Result<Option<BatchGuard<'_>>, Error> {
-        match self.buffering.as_deref() {
-            Some(b) => b.begin_batch().map(Some),
-            None => Ok(None),
-        }
-    }
-
-    pub fn is_send_batching(&self) -> bool {
-        self.buffering.as_deref().map(|b| b.is_batching()).unwrap_or(false)
-    }
 
     pub fn has_account_state(&self) -> Result<bool, Error> {
         self.backend.get(state::DICT, state::KEY_REGISTRATION)?;
@@ -155,19 +129,23 @@ impl PddbStore {
     pub fn session_dirty_len(&self) -> usize { self.session_dirty.lock().map(|d| d.len()).unwrap_or(0) }
 
     pub fn flush_sessions(&self) -> Result<usize, Error> {
-        let sender_keys = self.write_sender_keys();
-        let written = self.write_sessions()?;
+        let sender_keys = self.write_sender_keys(|_, _| true);
+        let written = self.write_sessions(|_| true);
         sender_keys?;
+        let written = written?;
         let mut used = self.used_keys.lock().map_err(|_| Error::backend("used keys mutex poisoned"))?;
         used.write(self)?;
         Ok(written)
     }
 
-    fn write_sender_keys(&self) -> Result<(), Error> {
+    fn write_sender_keys(&self, wanted: impl Fn(IdentityType, &str) -> bool) -> Result<(), Error> {
         let mut new =
             self.new_sender_keys.lock().map_err(|_| Error::backend("sender keys mutex poisoned"))?;
         let mut first_err = None;
         new.retain(|(identity, key), record| {
+            if !wanted(*identity, key) {
+                return true;
+            }
             match self.backend.put(&protocol::dict_sender_key(*identity), key, record) {
                 Ok(()) => false,
                 Err(e) => {
@@ -179,7 +157,11 @@ impl PddbStore {
         first_err.map_or(Ok(()), Err)
     }
 
-    fn write_sessions(&self) -> Result<usize, Error> {
+    fn write_sessions(
+        &self,
+        wanted: impl Fn(&protocol::session_store::SessionKey) -> bool,
+    ) -> Result<usize, Error> {
+        use protocol::sender_key_store::is_key_of;
         use protocol::session_store::{backend_get_session_bundle, backend_put_session_bundle};
 
         let mut dirty =
@@ -190,7 +172,7 @@ impl PddbStore {
         let cache = self.session_cache.lock().map_err(|_| Error::backend("session cache mutex poisoned"))?;
 
         let mut groups: HashMap<(protocol::IdentityType, String), DeviceRecords> = HashMap::new();
-        for key in dirty.iter() {
+        for key in dirty.iter().filter(|key| wanted(key)) {
             let Some(record) = cache.get(key) else {
                 continue;
             };
@@ -209,10 +191,8 @@ impl PddbStore {
 
         let unwritten =
             self.new_sender_keys.lock().map_err(|_| Error::backend("sender keys mutex poisoned"))?;
-        let waits_for_group_key = |identity, name: &str| {
-            let of_sender = |key: &str| key.strip_prefix(name).is_some_and(|rest| rest.starts_with('.'));
-            unwritten.keys().any(|(i, key)| *i == identity && of_sender(key))
-        };
+        let waits_for_group_key =
+            |identity, name: &str| unwritten.keys().any(|(i, key)| *i == identity && is_key_of(name, key));
 
         let mut written = 0_usize;
         let mut failed = HashSet::new();
@@ -220,6 +200,7 @@ impl PddbStore {
         for ((identity, name), entries) in groups {
             if waits_for_group_key(identity, &name) {
                 failed.insert((identity, name));
+                first_err.get_or_insert(Error::backend("a group key of the sender is not stored"));
                 continue;
             }
             match write(identity, &name, entries) {
@@ -230,7 +211,7 @@ impl PddbStore {
                 }
             }
         }
-        dirty.retain(|key| failed.contains(&(key.0, key.1.clone())));
+        dirty.retain(|key| !wanted(key) || failed.contains(&(key.0, key.1.clone())));
         first_err.map_or(Ok(written), Err)
     }
 }
@@ -240,7 +221,6 @@ impl fmt::Debug for PddbStore {
         f.debug_struct("PddbStore")
             .field("session_cache_len", &self.session_cache_len())
             .field("session_dirty_len", &self.session_dirty_len())
-            .field("send_batching", &self.is_send_batching())
             .field("trust_new_identities", &self.trust_new_identities)
             .finish_non_exhaustive()
     }
@@ -1015,112 +995,5 @@ mod tests {
             );
             assert_eq!(store.session_cache_len(), 0);
         });
-    }
-
-    #[test]
-    fn buffering_store_passthrough_when_no_batch() {
-        use presage::libsignal_service::protocol::IdentityKeyPair;
-        let store = PddbStore::new_buffering(Arc::new(MockBackend::new()));
-        let mut rng = rand::rng();
-        let aci_kp = IdentityKeyPair::generate(&mut rng);
-        block_on(async {
-            store.set_aci_identity_key_pair(aci_kp).await.unwrap();
-            assert!(store.backend.get("signal.state", "aci_identity_key_pair").unwrap().is_some());
-        });
-    }
-
-    #[test]
-    fn buffering_store_writes_buffered_during_batch() {
-        use presage::libsignal_service::protocol::IdentityKeyPair;
-        let store = PddbStore::new_buffering(Arc::new(MockBackend::new()));
-        let mut rng = rand::rng();
-        let aci_kp = IdentityKeyPair::generate(&mut rng);
-
-        block_on(async {
-            store.backend.put("signal.state", "sentinel", b"baseline").unwrap();
-
-            let guard = store.begin_send_batch().unwrap().expect("buffering");
-            assert!(store.is_send_batching());
-
-            store.set_aci_identity_key_pair(aci_kp).await.unwrap();
-            assert!(guard.buffered_len() >= 1);
-
-            drop(guard);
-            assert!(!store.is_send_batching());
-
-            assert!(store.backend.get("signal.state", "aci_identity_key_pair").unwrap().is_none());
-            assert_eq!(
-                store.backend.get("signal.state", "sentinel").unwrap().as_deref(),
-                Some(b"baseline".as_slice())
-            );
-        });
-    }
-
-    #[test]
-    fn buffering_store_commit_persists_writes() {
-        use presage::libsignal_service::protocol::IdentityKeyPair;
-        let store = PddbStore::new_buffering(Arc::new(MockBackend::new()));
-        let mut rng = rand::rng();
-        let aci_kp = IdentityKeyPair::generate(&mut rng);
-
-        block_on(async {
-            let guard = store.begin_send_batch().unwrap().expect("buffering");
-            store.set_aci_identity_key_pair(aci_kp).await.unwrap();
-            let n = guard.commit().unwrap();
-            assert!(n >= 1);
-            assert!(!store.is_send_batching());
-
-            assert!(store.backend.get("signal.state", "aci_identity_key_pair").unwrap().is_some());
-        });
-    }
-
-    #[test]
-    fn buffering_store_read_through_during_batch() {
-        use presage::libsignal_service::protocol::{
-            Aci, IdentityKey, IdentityKeyPair, IdentityKeyStore, ProtocolAddress,
-        };
-        let mut store = PddbStore::new_buffering(Arc::new(MockBackend::new()));
-        let mut rng = rand::rng();
-        let local_kp = IdentityKeyPair::generate(&mut rng);
-        let peer_kp = IdentityKeyPair::generate(&mut rng);
-
-        block_on(async {
-            store.set_aci_identity_key_pair(local_kp).await.unwrap();
-            store.save_registration_data(&fixture_registration()).await.unwrap();
-
-            let peer_addr = ProtocolAddress::new(
-                Aci::from_uuid_bytes(
-                    Uuid::from_str("00000000-0000-4000-8000-0000000000ab").unwrap().into_bytes(),
-                )
-                .service_id_string(),
-                1u32.try_into().unwrap(),
-            );
-
-            let guard = store.begin_send_batch().unwrap().expect("buffering");
-            let mut aci = store.aci_protocol_store();
-            let peer_id: IdentityKey = *peer_kp.identity_key();
-            aci.save_identity(&peer_addr, &peer_id).await.unwrap();
-            let read_back = aci.get_identity(&peer_addr).await.unwrap();
-            assert_eq!(read_back.as_ref(), Some(&peer_id));
-            guard.commit().unwrap();
-
-            let aci2 = store.aci_protocol_store();
-            let read_back = aci2.get_identity(&peer_addr).await.unwrap();
-            assert_eq!(read_back.as_ref(), Some(&peer_id));
-        });
-    }
-
-    #[test]
-    fn buffering_store_rejects_nested_batches() {
-        let store = PddbStore::new_buffering(Arc::new(MockBackend::new()));
-        let _guard = store.begin_send_batch().unwrap().expect("buffering");
-        assert!(store.begin_send_batch().is_err());
-    }
-
-    #[test]
-    fn non_buffering_store_returns_none() {
-        let store = PddbStore::with_mock_backend();
-        assert!(matches!(store.begin_send_batch(), Ok(None)));
-        assert!(!store.is_send_batching());
     }
 }

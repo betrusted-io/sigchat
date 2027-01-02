@@ -682,14 +682,7 @@ async fn manager_task(
                     kept.receiving = true;
                 }
                 Ok(op) => {
-                    run_manager_op(
-                        &mut manager,
-                        op,
-                        &event_tx,
-                        &mut kept.pending_unconfirmed_sends,
-                        PENDING_RECEIPT_GRACE,
-                    )
-                    .await;
+                    run_manager_op(&mut manager, op, &event_tx, kept, PENDING_RECEIPT_GRACE).await;
                 }
                 Err(_) => break 'outer,
             }
@@ -715,14 +708,7 @@ async fn manager_task(
             };
             match op {
                 Some(Ok(op)) => {
-                    run_manager_op(
-                        &mut manager,
-                        op,
-                        &event_tx,
-                        &mut kept.pending_unconfirmed_sends,
-                        PENDING_RECEIPT_GRACE,
-                    )
-                    .await;
+                    run_manager_op(&mut manager, op, &event_tx, kept, PENDING_RECEIPT_GRACE).await;
                 }
                 Some(Err(_)) => break 'outer,
                 None => {}
@@ -867,7 +853,7 @@ async fn manager_task(
                                 &mut manager,
                                 op,
                                 &event_tx,
-                                &mut kept.pending_unconfirmed_sends,
+                                kept,
                                 PENDING_RECEIPT_GRACE,
                             )
                             .await;
@@ -1246,14 +1232,12 @@ async fn run_manager_op(
     manager: &mut Manager<PddbStore, Registered>,
     op: WorkerOp,
     event_tx: &Sender<Event>,
-    pending_unconfirmed_sends: &mut PendingSends,
+    kept: &mut KeptState,
     pending_grace: std::time::Duration,
 ) {
     match op {
         WorkerOp::StartReceive => {}
-        WorkerOp::Send(send) => {
-            handle_send(manager, send, event_tx, pending_unconfirmed_sends, pending_grace).await
-        }
+        WorkerOp::Send(send) => handle_send(manager, send, event_tx, kept, pending_grace).await,
         WorkerOp::ResolveUsername(input) => handle_resolve_username(manager, input, event_tx).await,
     }
 }
@@ -1303,7 +1287,7 @@ async fn handle_send(
     manager: &mut Manager<PddbStore, Registered>,
     send: InnerSend,
     event_tx: &Sender<Event>,
-    pending_unconfirmed_sends: &mut PendingSends,
+    kept: &mut KeptState,
     pending_grace: std::time::Duration,
 ) {
     use futures::FutureExt;
@@ -1358,29 +1342,14 @@ async fn handle_send(
         std::time::Duration::from_secs(secs)
     }
 
-    let store_for_batch = manager.store().clone();
+    let store = manager.store().clone();
+    kept.save_and_answer(&store, "before a send");
+    let _sending = store.sending();
 
     for attempt in 1..=SEND_MAX_ATTEMPTS {
         log::info!("worker/send: attempt {}/{} ts={}", attempt, SEND_MAX_ATTEMPTS, timestamp,);
 
-        let batch_guard = match store_for_batch.begin_send_batch() {
-            Ok(g) => g,
-            Err(e) => {
-                log::error!("worker/send: begin_send_batch failed: {}", e);
-                let _ = event_tx
-                    .send(Event::SendError { reason: SEND_FAILED.to_string(), timestamp: Some(timestamp) })
-                    .await;
-                return;
-            }
-        };
-
         let pipeline_start = std::time::Instant::now();
-        log::info!(
-            "perf/send: batch_scope_enter ts={} attempt={} buffered={}",
-            timestamp,
-            attempt,
-            batch_guard.as_ref().map(|g| g.buffered_len()).unwrap_or(0)
-        );
         let sending = manager.send_message(recipient, content_body.clone(), timestamp);
         let sending = std::panic::AssertUnwindSafe(sending).catch_unwind();
         let limit = async {
@@ -1391,7 +1360,7 @@ async fn handle_send(
         let Some(outcome) = outcome else {
             log::warn!("worker/send: ts={} no answer within {:?}", timestamp, SEND_LIMIT);
             let deadline = std::time::Instant::now() + pending_grace;
-            pending_unconfirmed_sends.insert(timestamp, (recipient, deadline));
+            kept.pending_unconfirmed_sends.insert(timestamp, (recipient, deadline));
             return;
         };
         let pipeline_ms = pipeline_start.elapsed().as_millis() as u64;
@@ -1430,33 +1399,15 @@ async fn handle_send(
                 );
                 let _ = event_tx.send(Event::SendComplete { timestamp }).await;
 
-                let _perf_pre_commit = std::time::Instant::now();
-                let _perf_buffered_at_commit = batch_guard.as_ref().map(|g| g.buffered_len()).unwrap_or(0);
-                if let Some(g) = batch_guard {
-                    match g.commit() {
-                        Ok(n) => log::info!("worker/send: batch committed ts={} (n={})", timestamp, n),
-                        Err(e) => log::warn!("worker/send: batch commit failed ts={}: {}", timestamp, e),
-                    }
-                }
-                let _perf_commit_ms = _perf_pre_commit.elapsed().as_millis();
-
                 let _perf_pre_flush = std::time::Instant::now();
-                if let Err(e) = store_for_batch.flush_sessions() {
-                    log::warn!(
-                        "worker/send: flush_sessions failed, next try when the open receive stream is idle ts={}: {}",
-                        timestamp,
-                        e
-                    );
-                }
+                kept.save_and_answer(&store, "after a send");
                 let _perf_flush_ms = _perf_pre_flush.elapsed().as_millis();
                 mark("send-saved", timestamp);
                 log::info!(
-                    "perf/send: batch_scope_commit ts={} attempt={} buffered_at_commit={} flush_sessions_ms={} commit_ms={}",
+                    "perf/send: sessions saved ts={} attempt={} flush_sessions_ms={}",
                     timestamp,
                     attempt,
-                    _perf_buffered_at_commit,
-                    _perf_flush_ms,
-                    _perf_commit_ms
+                    _perf_flush_ms
                 );
                 log::info!(
                     "perf/cold-send: END ts={} attempt={} handle_send_total_ms={}",
@@ -1483,7 +1434,7 @@ async fn handle_send(
                 }
                 if retryable {
                     let deadline = std::time::Instant::now() + pending_grace;
-                    pending_unconfirmed_sends.insert(timestamp, (recipient, deadline));
+                    kept.pending_unconfirmed_sends.insert(timestamp, (recipient, deadline));
                     log::info!(
                         "worker/send: ts={} retries exhausted with WsClosing-shaped error; \
                          deferring SendError for {:?} pending delivery receipt",

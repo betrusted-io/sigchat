@@ -112,11 +112,18 @@ that is still being sent only if there is no other.
    keeps each typed key with the conversation that was open. Otherwise
    the message is shown as "sending", and a `Cmd::SendMessage` goes to
    the worker.
-2. The worker calls presage, with its receive stream kept open and not
-   read meanwhile; what arrives waits in a queue. For a first message to
-   someone, libsignal-service fetches that person's prekeys, public keys
-   left on the server so that others can write first, and starts a
-   session. libsignal encrypts.
+2. The worker saves and acknowledges what arrived before, unless a
+   message is still being handled. Then it calls presage, with its
+   receive stream kept open and not read meanwhile; what arrives waits
+   in a queue. For a first message to someone, libsignal-service fetches
+   that person's prekeys, public keys left on the server so that others
+   can write first, and starts a session. libsignal encrypts, which
+   changes the session. The identity key of a new contact and the
+   changed session are written to the PDDB before the message leaves.
+   The session is written each time the message is encrypted: once for
+   each device of that person, and again if the server wants it for
+   other devices or without the seal that hides the sender. If a record
+   cannot be written, nothing is sent.
 3. One send is two requests: the message to the other person, then a
    copy for the account's own other devices. sigchat keeps two
    WebSockets to Signal, one signed in and one not. The copy goes over
@@ -126,9 +133,11 @@ that is still being sent only if there is no other.
    connection behind a lock. The reader waits for data without the lock
    and takes it only to read, for ten milliseconds at most when nothing
    is there, so a write leaves almost at once.
-4. When the server has accepted both, the display changes to "sent", and
-   only then are the sessions written to the PDDB. A delivery receipt from
-   the person written to changes it to "delivered".
+4. When the server has accepted the message, and the copy is made or has
+   failed, the display changes to "sent". The session with the other
+   devices is written before the copy leaves; if that fails, only the
+   copy is missing. A delivery receipt from the person written to changes
+   the display to "delivered".
 
 If the connection closes during a send, the worker tries up to six
 times, with growing pauses, and with the same time stamp. If the server
@@ -208,13 +217,15 @@ When you change this:
 - A linked device holds data in these formats. A change to a dictionary
   name, a key or an encoding has to read what is already there, or users
   must link again.
-- Session state, group keys and the use of a prekey are kept in memory
-  first. They are written after a send that the server accepted, when it
-  says that its queue is empty, when nothing has arrived for a second,
-  when 30 messages wait to be acknowledged, and when the connection
-  ends. After a power cut before that, the server sends the messages
-  again. A write that fails is tried again at the next of these moments,
-  and after a failure outside a send at most once a minute.
+- What a received message changes, session state, group keys and the use
+  of a prekey, is kept in memory first. It is written before a send and
+  after one that the server accepted, when it says that its queue is
+  empty, when nothing has arrived for a second, when 30 messages wait to
+  be acknowledged, and when the connection ends, but never while a
+  message is being handled. After a power cut before that, the server
+  sends the messages again. A write that fails is tried again at the
+  next of these moments, but at most once a minute while the connection
+  stands.
 - The order is group keys, sessions, prekeys. A group key comes with a
   message that changes a session, and a used prekey is needed until its
   session is stored. So a group key that cannot be written holds back
@@ -222,12 +233,17 @@ When you change this:
   between, a message that is sent again finds what it needs or is a
   duplicate. A stop between the last two leaves a used one-time prekey
   in storage for good.
-- A send does not wait for a message that is still being handled. It
-  writes the session of that message too, and a power cut before the
-  message is shown loses it.
-- During a send, writes are collected and made at the end, or dropped if
-  the send fails. Session state is the exception: it stays in memory and
-  is written at the next of the moments above.
+- A send does not wait for a message that is still being handled, such
+  as the first one of a group that is being fetched. It writes only the
+  records of the person written to, and for the copy those of our own
+  account. So one case is left: if the message in hand comes from that
+  person, or from our own phone, its session is written with the send,
+  and a power cut before the message is shown loses it.
+- A send writes each record before the message that needs it leaves. A
+  message must not leave before its session is stored: after a power cut
+  the next one would be encrypted from the old session, and the other
+  side would refuse it as a duplicate. Only a sender certificate that
+  cannot be written stops no message, because it can be fetched again.
 - "Wipe and quit" first ends the worker, then deletes every dictionary
   whose name begins with `signal.` or `sigchat.` in every basis that is
   open, lists again, and says "wiped" only when none is left. While the
@@ -338,7 +354,16 @@ Someone who reads the log still learns when you write and how much.
 - The feature `timing-marks`, made for measuring, adds the time stamp of
   each message and of every other envelope that comes in, such as a
   receipt or a typing notice, with a clock in milliseconds at each step
-  of its way (`perf/mark:`).
+  of its way (`perf/mark:`). No mark says that a message of yours
+  leaves. If nothing came in during the two seconds before, and the
+  contact has a session, look after `send-taken` for the first write of
+  a session, `PddbBackend::put` with the dictionary
+  `signal.protocol.aci.session`. The next line `dequeued frame` of kind
+  Binary is the message. `send-returned` comes only when the server has
+  answered the message and the copy, and `send-saved` after the save
+  that follows. If something did come in, the save before the send
+  writes sessions of its own after `send-taken`, and the answers to the
+  server are Binary frames too and can come before the message.
 - The filter for typed keys, for identifiers inside error texts and for
   the Signal libraries' own messages (`sigchat/log_filter.rs`) works only
   on the device. A hosted run prints typed keys in its terminal.

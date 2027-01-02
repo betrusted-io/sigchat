@@ -91,7 +91,7 @@ fn build_store() -> (PddbStore, bool, Arc<dyn KvBackend>) {
         Ok(b) => {
             log::info!("sigchat: store=PDDB (real)");
             let backend: Arc<dyn KvBackend> = Arc::new(presage_store_pddb::SkipUnchanged::new(Arc::new(b)));
-            (PddbStore::new_buffering(backend.clone()), true, backend)
+            (PddbStore::new(backend.clone()), true, backend)
         }
         Err(e) => {
             log::warn!("sigchat: PDDB connect failed ({}); running without a store", e);

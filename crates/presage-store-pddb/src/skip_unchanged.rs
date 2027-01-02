@@ -39,7 +39,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
-    use crate::{BufferingBackend, MockBackend};
+    use crate::MockBackend;
 
     #[derive(Debug, Default)]
     struct Counting {
@@ -127,30 +127,9 @@ mod tests {
     #[test]
     fn a_tail_is_read_without_the_whole_record() {
         let (storage, b) = make();
-        let b = BufferingBackend::new(Arc::new(b));
         b.put("d", "k", b"record").unwrap();
         storage.unreadable.store(true, Ordering::Relaxed);
         assert!(b.get("d", "k").is_err());
         assert_eq!(b.get_tail("d", "k", 4).unwrap().as_deref(), Some(b"cord".as_slice()));
-    }
-
-    #[test]
-    fn the_last_value_put_in_batches_is_stored() {
-        let (storage, b) = make();
-        let b = BufferingBackend::new(Arc::new(b));
-        let batch = |values: &[&[u8]]| {
-            let guard = b.begin_batch().unwrap();
-            for value in values {
-                b.put("d", "k", value).unwrap();
-                assert_eq!(b.get("d", "k").unwrap().as_deref(), Some(*value));
-            }
-            guard.commit().unwrap();
-            assert_eq!(storage.records.get("d", "k").unwrap().as_deref(), values.last().copied());
-            storage.changes()
-        };
-        assert_eq!(batch(&[b"A"]), 1);
-        assert_eq!(batch(&[b"A", b"B", b"A"]), 1);
-        assert_eq!(batch(&[b"B"]), 2);
-        assert_eq!(batch(&[b"A"]), 3);
     }
 }

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use presage::libsignal_service::protocol::{
@@ -132,6 +133,8 @@ impl SessionStore for PddbProtocolStore {
             .lock()
             .map_err(|_| SignalProtocolError::InvalidState("session cache", "poisoned".into()))?;
         let old = cache.insert(key.clone(), record.clone());
+        let is_step =
+            old.as_ref().is_some_and(|old| old.alice_base_key().ok() == record.alice_base_key().ok());
         let mut dirty = self
             .store
             .session_dirty
@@ -144,7 +147,11 @@ impl SessionStore for PddbProtocolStore {
             .lock()
             .map_err(|_| SignalProtocolError::InvalidState("before message", "poisoned".into()))?;
         if let Some(before) = before.as_mut() {
-            before.sessions.entry(key).or_insert(old);
+            before.sessions.entry(key.clone()).or_insert(old);
+        }
+        drop((cache, dirty, before));
+        if is_step && self.store.sending.load(Ordering::Relaxed) {
+            self.store.write_sessions_before_sending(&key).map_err(protocol_backend_err)?;
         }
         Ok(())
     }

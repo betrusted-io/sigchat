@@ -49,11 +49,12 @@ impl IdentityKeyStore for PddbProtocolStore {
         let new_bytes = identity.serialize();
 
         let prior = self.store.backend.get(&dict, &key).map_err(protocol_backend_err)?;
-        let changed = matches!(prior, Some(ref old) if old.as_slice() != new_bytes.as_ref());
-
+        if prior.as_deref() == Some(&new_bytes[..]) {
+            return Ok(IdentityChange::NewOrUnchanged);
+        }
         self.store.backend.put(&dict, &key, &new_bytes).map_err(protocol_backend_err)?;
 
-        Ok(IdentityChange::from_changed(changed))
+        Ok(IdentityChange::from_changed(prior.is_some()))
     }
 
     async fn is_trusted_identity(

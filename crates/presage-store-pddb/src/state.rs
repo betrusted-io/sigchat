@@ -42,7 +42,9 @@ impl StateStore for PddbStore {
 
     async fn save_sender_certificate(&self, certificate: &SenderCertificate) -> Result<(), Error> {
         let bytes = certificate.serialized()?;
-        self.backend.put(DICT, KEY_SENDER_CERTIFICATE, bytes)?;
+        if let Err(e) = self.backend.put(DICT, KEY_SENDER_CERTIFICATE, bytes) {
+            tracing::warn!("sender certificate not stored: {e}");
+        }
         Ok(())
     }
 

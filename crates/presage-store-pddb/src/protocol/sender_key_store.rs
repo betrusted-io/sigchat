@@ -16,6 +16,10 @@ fn sender_key_key(address: &ProtocolAddress, distribution_id: Uuid) -> String {
     format!("{}.{}.{}", address.name(), u32::from(address.device_id()), distribution_id.simple())
 }
 
+pub(crate) fn is_key_of(sender: &str, key: &str) -> bool {
+    key.strip_prefix(sender).is_some_and(|rest| rest.starts_with('.'))
+}
+
 impl PddbProtocolStore {
     fn new_sender_keys(&self) -> Result<MutexGuard<'_, NewSenderKeys>, SignalProtocolError> {
         self.store

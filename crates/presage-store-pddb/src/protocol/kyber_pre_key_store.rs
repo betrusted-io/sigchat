@@ -263,7 +263,7 @@ mod tests {
 
     fn make() -> (Arc<Storage>, PddbStore) {
         let storage = Arc::new(Storage::default());
-        (storage.clone(), PddbStore::new_buffering(storage))
+        (storage.clone(), PddbStore::new(storage))
     }
 
     #[derive(Debug, PartialEq)]
@@ -399,12 +399,10 @@ mod tests {
         block_on(keys.store_last_resort_kyber_pre_key(5.into(), &new_key(5))).unwrap();
         assert_eq!(assert_same_twice(&keys).highest_last_resort, Some(5), "a new batch");
 
-        let writer = store.clone();
-        let batch = writer.begin_send_batch().unwrap().unwrap();
         block_on(keys.store_last_resort_kyber_pre_key(6.into(), &new_key(6))).unwrap();
-        assert_eq!(assert_same_twice(&keys).highest_last_resort, Some(6), "in a send batch");
-        drop(batch);
-        assert_eq!(assert_same_twice(&keys).highest_last_resort, Some(5), "after a dropped batch");
+        assert_eq!(assert_same_twice(&keys).highest_last_resort, Some(6), "one more");
+        block_on(keys.remove_kyber_pre_key(6.into())).unwrap();
+        assert_eq!(assert_same_twice(&keys).highest_last_resort, Some(5), "it is removed");
         block_on(keys.save_kyber_pre_key(6.into(), &new_key(6))).unwrap();
         assert_eq!(assert_same_twice(&keys).highest_last_resort, Some(5), "its number is used again");
 

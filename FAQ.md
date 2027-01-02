@@ -267,9 +267,10 @@ By the source:
 sigchat never shows whether a message was read. A message has left about
 2 seconds after Enter (measured on one Precursor with a measuring build
 of December 2026), and the mark for sent comes once Signal's server has
-taken it. sigchat saves the state of the encryption after that. A
-message marked "not sent" may still have arrived if the connection broke
-at the wrong moment, so ask before you send it again.
+taken it. sigchat saves the state of the encryption before the message
+leaves; the measured build saved it afterwards, so it can take longer
+now. A message marked "not sent" may still have arrived if the
+connection broke at the wrong moment, so ask before you send it again.
 
 ### What does "Not sent, may not be for this chat" mean?
 
