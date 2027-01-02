@@ -225,9 +225,9 @@ still holds are there.
 
 ### Why did a message not arrive?
 
-- It had no text. Pictures, voice notes, stickers and reactions are not
-  shown. A picture with a caption appears as its caption only, and
-  nothing marks that a picture is missing.
+- It was a reaction, a story or a call. sigchat shows nothing for those.
+  For a picture, a file, a voice note, a sticker, a poll or a contact it
+  shows a line, such as `[photo, 81 kB]`. Look at the rest on your phone.
 - It was a first message from someone who has only your phone number.
   Write to them first.
 - It is waiting as a message request.
@@ -239,9 +239,9 @@ Messages to a group are shown, but you cannot reply to them.
 
 By the source, there are two limits. What does not fit on one screen is
 not drawn, and nothing marks that. Apart from that, sigchat keeps about
-2900 characters of a message from someone else, fewer in scripts other
-than Latin, and then ends it in "…". The first limit has not been tried;
-a unit test covers the second.
+2900 characters of a message from someone else or from your phone, fewer
+in scripts other than Latin, and then ends it in "…". The first limit has
+not been tried; a unit test covers the second.
 
 ### How do I notice a new message?
 
@@ -259,18 +259,21 @@ By the source:
 
 | In a conversation | In the list | Meaning |
 |---|---|---|
-| "sending" | sending | Not confirmed yet |
+| "sending" | sending | On its way, no answer yet |
 | one check mark | sent | Signal's server has it |
 | two check marks | delivered | The other person's device has it |
-| cross, "not sent" | NOT SENT | It failed, or could not be confirmed |
+| cross, "not sent" | NOT SENT | Refused, or it never left |
+| "? not confirmed" | NOT CONFIRMED | No answer came or the server had a fault, it may have arrived |
 
 sigchat never shows whether a message was read. A message has left about
 2 seconds after Enter (measured on one Precursor with a measuring build
 of December 2026), and the mark for sent comes once Signal's server has
 taken it. sigchat saves the state of the encryption before the message
 leaves; the measured build saved it afterwards, so it can take longer
-now. A message marked "not sent" may still have arrived if the
-connection broke at the wrong moment, so ask before you send it again.
+now. A message marked "not confirmed" may have arrived: the connection
+broke at the wrong moment, or Signal's server had a fault or gave no
+answer for four minutes. Ask before you send it again. If it did arrive,
+the mark can still turn into "delivered".
 
 ### What does "Not sent, may not be for this chat" mean?
 
@@ -319,7 +322,8 @@ to "connected". Before sigchat is linked it shows "off".
 - Any other line that begins with "Receive:" means that the connection
   has just failed or closed. sigchat tries again by itself within half a
   minute, and the line goes away when it succeeds. A line that begins
-  with "Send:" gives the reason why a message is marked "not sent".
+  with "Send:" says why a message is marked "not sent" or
+  "not confirmed".
 
 ### Why does sigchat ask "Change the clock?"
 

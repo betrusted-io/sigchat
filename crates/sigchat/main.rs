@@ -353,6 +353,7 @@ fn status_label(status: SendStatus) -> &'static str {
         SendStatus::Sent => "sent",
         SendStatus::Delivered => "delivered",
         SendStatus::Failed => "NOT SENT",
+        SendStatus::Unconfirmed => "NOT CONFIRMED",
     }
 }
 
@@ -462,6 +463,7 @@ fn status_marks(status: SendStatus) -> &'static str {
         SendStatus::Sent => "\u{2714}",
         SendStatus::Delivered => "\u{2714}\u{2714}",
         SendStatus::Failed => "\u{274C} not sent",
+        SendStatus::Unconfirmed => "? not confirmed",
     }
 }
 
@@ -645,8 +647,8 @@ fn open_pending_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     app.render(sigchat);
 }
 
-fn msgreq_accept_into_store(app: &mut AppStub, uuid: Uuid, cause: &str) {
-    let drained = app.reqs.accept(uuid);
+fn msgreq_accept_into_store(store: &mut MessageStore, reqs: &mut RequestStore, uuid: Uuid, cause: &str) {
+    let drained = reqs.accept(uuid);
     log::info!(
         "sigchat/msgreq: uuid={} state=accepted cause={} drained={}",
         presage_store_pddb::log_id(&uuid.to_string()),
@@ -654,7 +656,7 @@ fn msgreq_accept_into_store(app: &mut AppStub, uuid: Uuid, cause: &str) {
         drained.len(),
     );
     for pm in drained {
-        app.store.push_incoming(uuid, pm.author_label, pm.body, pm.timestamp, pm.group);
+        store.push_incoming(uuid, pm.author_label, pm.body, pm.timestamp, pm.group);
     }
 }
 
@@ -765,7 +767,8 @@ fn overview_line2(d: &crate::dialogue::DialogueSummary) -> String {
     let label = if d.last_msg_outgoing { status_label(d.last_msg_status) } else { "" };
     let snippet = flatten(&d.last_msg_snippet);
     let badge = if d.unread_count > 0 { format!("({})", d.unread_count.min(99)) } else { String::new() };
-    format!("  {}{}{}", fit(label, 10), fit(&snippet, 21), fit_right(&badge, 5))
+    let label_width = label.len().max(9) + 1;
+    format!("  {}{}{}", fit(label, label_width), fit(&snippet, 31 - label_width), fit_right(&badge, 5))
 }
 
 fn overview_row(d: &crate::dialogue::DialogueSummary, now_ms: u64) -> String {
@@ -1062,17 +1065,17 @@ fn show_lookup(app: &mut AppStub, sigchat: &SigChat, username: &str) {
     app.render(sigchat);
 }
 
-const HELP_TIME_AND_MARKS: &str = "Time and delivery marks:\n\nA time that ends in Z is UTC (\"17:20Z\" means 17:20 UTC). To see your own time, choose 'Set timezone' in Preferences.\n\nOne check: the server accepted your message. Two checks: their device has it, which is the last state you will see. \"not sent\" with a cross means it failed.";
+const HELP_TIME_AND_MARKS: &str = "Time and delivery marks:\n\nA time that ends in Z is UTC (\"17:20Z\" means 17:20 UTC). To see your own time, choose 'Set timezone' in Preferences.\n\nOne check: the server accepted your message. Two checks: their device has it, which is the last state you will see. \"not sent\" with a cross means it failed. \"not confirmed\": it may have arrived.";
 
 const HELP_FIRST_STEPS: &str = "sigchat: Signal for Precursor.\n\nFirst time: press F1, pick 'Link new\naccount', then on your phone: Signal >\nSettings > Linked devices > Link new\ndevice, and scan the QR.\n\nYour chats are the home list.\nup / down : pick a chat\nright or Enter : open it\nF2 : back to the list\n\nIn a chat: type, then Enter to send.";
 
 const HELP_KEYS: &str = "Keys:\nF1 : account and settings\nF2 : chat list (home)\nF3 : new message, by username\nF4 : this help\nleft : app menu\ncenter key : system menu\n\nIn a message request: right accepts, down asks to delete, up shows who is asking.\n\nWi-Fi is set in shellchat: wlan setssid, setpass, save.";
 
+const HELP_STATES: &str = "Message state (yours):\nsending : leaving this device\nsent : Signal's server has it\ndelivered : their device has it\nNOT SENT : failed, try again\nNOT CONFIRMED : no answer came,\nit may have arrived,\nask before you send it again\n\ndelivered is the last state. Signal\nread receipts are optional and most\npeers here never send them, so\ndelivered means done.";
+
 fn show_help(sigchat: &SigChat) {
     sigchat.notify(HELP_FIRST_STEPS);
-    sigchat.notify(
-        "Message state (yours):\nsending : leaving this device\nsent : Signal's server has it\ndelivered : their device has it\nNOT SENT : failed or unconfirmed,\nask before you send it again\n\ndelivered is the last state. Signal\nread receipts are optional and most\npeers here never send them, so\ndelivered means done.",
-    );
+    sigchat.notify(HELP_STATES);
     sigchat.notify(HELP_TIME_AND_MARKS);
     sigchat.notify(HELP_KEYS);
     sigchat.notify_qr(
@@ -1527,32 +1530,34 @@ fn should_mark_read_on_deliver(screen: &Screen, uuid: Uuid, is_pending: bool) ->
     matches!(screen, Screen::Thread { uuid: current } if *current == uuid) && !is_pending
 }
 
+fn add_copy(store: &mut MessageStore, reqs: &mut RequestStore, m: &InboundMessage) {
+    if reqs.is_pending(m.thread) {
+        msgreq_accept_into_store(store, reqs, m.thread, "sync-sent");
+    }
+    reqs.note_exempt(m.thread, "sync-sent");
+    store.push_synced_outgoing(m.thread, sanitize_inbound_body(&m.body), m.timestamp, m.group);
+    if !m.group && (m.sender_name.is_some() || m.sender_phone.is_some()) {
+        store.set_thread_title(m.thread, &m.author_label);
+    }
+}
+
 fn deliver_message(app: &mut AppStub, sigchat: &SigChat, m: InboundMessage) {
+    if m.outgoing {
+        add_copy(&mut app.store, &mut app.reqs, &m);
+    }
     let InboundMessage {
         aci,
         thread: uuid,
         group,
         author_label,
-        sender_name,
         sender_phone,
         group_title,
         body,
         timestamp,
         outgoing,
+        ..
     } = m;
-    if outgoing {
-        match app.reqs.state(uuid) {
-            Some(msgreq::RequestState::Pending) => msgreq_accept_into_store(app, uuid, "sync-sent"),
-            Some(msgreq::RequestState::Accepted) => {}
-            _ => {
-                app.reqs.note_exempt(uuid, "sync-sent");
-            }
-        }
-        app.store.push_synced_outgoing(uuid, body, timestamp, group);
-        if !group && (sender_name.is_some() || sender_phone.is_some()) {
-            app.store.set_thread_title(uuid, &author_label);
-        }
-    } else {
+    if !outgoing {
         if !group {
             if let Some(phone) = sender_phone.as_deref() {
                 app.store.set_peer_phone(uuid, phone);
@@ -1664,7 +1669,7 @@ fn handle_compose(
         return;
     }
     if app.reqs.is_pending(uuid) {
-        msgreq_accept_into_store(app, uuid, "compose");
+        msgreq_accept_into_store(&mut app.store, &mut app.reqs, uuid, "compose");
         open_thread(app, sigchat, uuid);
     }
     flush_holds(app, sigchat, FlushCause::Compose);
@@ -1717,9 +1722,11 @@ fn refusal(typed_here: bool, group: bool) -> Option<&'static str> {
 
 fn refuse_line(app: &mut AppStub, sigchat: &SigChat, thread: Uuid, reason: &str, body: &str) {
     log::info!("composed line refused, not sent ({} bytes)", body.len());
-    app.refused = Some(Refused { thread, at: unix_now_ms(), text: format!("{reason}\n{body}") });
+    app.refused = Some(Refused { thread, at: unix_now_ms(), text: refused_text(reason, body) });
     open_thread(app, sigchat, thread);
 }
+
+fn refused_text(reason: &str, body: &str) -> String { sanitize_inbound_body(&format!("{reason}\n{body}")) }
 
 fn unix_now_ms() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1926,7 +1933,7 @@ fn wrapped_main() -> ! {
                         }
                         Some(ChatEvent::Right) if matches!(app.screen, Screen::Thread { uuid } if app.reqs.is_pending(uuid)) => {
                             if let Screen::Thread { uuid } = app.screen {
-                                msgreq_accept_into_store(&mut app, uuid, "dpad-right");
+                                msgreq_accept_into_store(&mut app.store, &mut app.reqs, uuid, "dpad-right");
                                 open_thread(&mut app, &sigchat, uuid);
                             }
                         }
@@ -2032,6 +2039,14 @@ fn ends_send_status(event: &Event, failed: Option<u64>) -> bool {
     }
 }
 
+fn mark_unsent(store: &mut MessageStore, event: &Event) -> bool {
+    match event {
+        Event::SendError { timestamp: Some(ts), .. } => store.mark_send_failed(*ts),
+        Event::SendUnconfirmed { timestamp } => store.mark_send_unconfirmed(*timestamp),
+        _ => false,
+    }
+}
+
 fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, sigchat: &SigChat) {
     if ends_link_attempt(&event) {
         sigchat.set_busy_state(false);
@@ -2039,6 +2054,7 @@ fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, si
     if app.last_status.starts_with(SEND_STATUS) && ends_send_status(&event, app.failed_send) {
         app.clear_status();
     }
+    let marked = mark_unsent(&mut app.store, &event);
     match event {
         Event::LinkUrl(url) => {
             #[cfg(feature = "link-uri-uart")]
@@ -2241,9 +2257,7 @@ fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, si
             );
         }
         Event::SendError { reason, timestamp } => {
-            let matched = timestamp.is_some_and(|ts| app.store.mark_send_failed(ts));
-            if matched {
-                let ts = timestamp.unwrap();
+            if let Some(ts) = timestamp.filter(|_| marked) {
                 log_mark(ts, app.store.outgoing_thread(ts), "not-sent", "SendError");
                 repost_row(app, sigchat, ts);
             } else {
@@ -2258,6 +2272,16 @@ fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, si
             }
             app.failed_send = timestamp;
             app.set_persistent_status(format!("{SEND_STATUS}{reason}"));
+        }
+        Event::SendUnconfirmed { timestamp } => {
+            if marked {
+                log_mark(timestamp, app.store.outgoing_thread(timestamp), "not-confirmed", "SendUnconfirmed");
+                repost_row(app, sigchat, timestamp);
+            } else {
+                log_mark_dropped(timestamp, "not-confirmed");
+            }
+            app.failed_send = Some(timestamp);
+            app.set_persistent_status(format!("{SEND_STATUS}not confirmed, it may have arrived"));
         }
         Event::AccountInfo(Ok(Some(info))) => {
             app.account_query_pending = false;
@@ -2511,6 +2535,7 @@ mod tests {
         assert_eq!(status_marks(SendStatus::Sent), "\u{2714}");
         assert_eq!(status_marks(SendStatus::Delivered), "\u{2714}\u{2714}");
         assert_eq!(status_marks(SendStatus::Failed), "\u{274C} not sent");
+        assert_eq!(status_marks(SendStatus::Unconfirmed), "? not confirmed");
     }
 
     #[test]
@@ -2736,6 +2761,16 @@ mod tests {
     }
 
     #[test]
+    fn a_long_refused_line_is_cut_between_two_letters() {
+        for reason in [OTHER_CHAT, GROUP_CHAT] {
+            assert_eq!(refused_text(reason, "hi"), format!("{reason}\nhi"));
+            let shown = refused_text(reason, &"\u{436}".repeat(chat::POST_TEXT_MAX / 2));
+            assert!(shown.len() < chat::POST_TEXT_MAX, "{} bytes", shown.len());
+            assert!(shown.starts_with(reason) && shown.ends_with("\u{436}\u{2026}"));
+        }
+    }
+
+    #[test]
     fn draw_order_gives_the_date_separator_to_the_earliest_row() {
         let rows = rows_in_draw_order(vec![
             draw_row("Bob", HIS_2, "his-2"),
@@ -2877,6 +2912,58 @@ mod tests {
         let out = sanitize_inbound_body(&long);
         assert!(out.len() <= INBOUND_BODY_MAX + '\u{2026}'.len_utf8());
         assert!(out.ends_with('\u{2026}'));
+    }
+
+    fn copy_from_the_phone(thread: Uuid, body: String, timestamp: u64) -> InboundMessage {
+        InboundMessage {
+            aci: thread,
+            thread,
+            group: false,
+            author_label: RAW_UUID.into(),
+            sender_name: None,
+            sender_phone: None,
+            group_title: None,
+            body,
+            timestamp,
+            outgoing: true,
+        }
+    }
+
+    #[test]
+    fn a_copy_from_the_phone_accepts_the_person_it_went_to() {
+        let (asked, unknown) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let backend = Arc::new(presage_store_pddb::MockBackend::new());
+        let (mut store, mut reqs) = (test_store(), RequestStore::new(backend.clone()));
+        let request = PendingMsg {
+            sender: asked,
+            author_label: RAW_UUID.into(),
+            body: "hi".into(),
+            timestamp: 1,
+            group: false,
+        };
+        reqs.buffer_pending(asked, request, None);
+        for thread in [asked, unknown] {
+            add_copy(&mut store, &mut reqs, &copy_from_the_phone(thread, "yes".into(), 2));
+            assert!(!reqs.is_pending(thread));
+            let accepted = backend.list_keys(msgreq::DICT_REQUEST_STATE).unwrap();
+            assert!(accepted.contains(&thread.simple().to_string()), "the answer is stored");
+        }
+        let bodies = |thread| store.thread_messages(thread).map(|m| m.body.as_str()).collect::<Vec<_>>();
+        assert_eq!(bodies(asked), ["hi", "yes"], "the request is in the conversation");
+        assert_eq!(bodies(unknown), ["yes"]);
+    }
+
+    #[test]
+    fn a_long_copy_from_the_phone_is_cut_between_two_letters() {
+        let (mut store, mut reqs) =
+            (test_store(), RequestStore::new(Arc::new(presage_store_pddb::MockBackend::new())));
+        for (timestamp, letter) in [(1, "x"), (2, "\u{436}"), (3, "\u{915}"), (4, "\u{1f600}")] {
+            let copy = copy_from_the_phone(Uuid::from_u128(1), letter.repeat(chat::POST_TEXT_MAX), timestamp);
+            add_copy(&mut store, &mut reqs, &copy);
+            let shown = &store.thread_messages(copy.thread).last().unwrap().body;
+            assert!(shown.len() < chat::POST_TEXT_MAX, "{letter}: {} bytes", shown.len());
+            assert!(shown.starts_with(letter) && shown.ends_with('\u{2026}'), "{letter}");
+        }
     }
 
     const RAW_UUID: &str = "caa0817c-396f-4f56-bb38-837eb29446a4";
@@ -3128,10 +3215,11 @@ mod tests {
             (SendStatus::Sent, "sent\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}"),
             (SendStatus::Delivered, "delivered\u{a0}"),
             (SendStatus::Failed, "NOT SENT\u{a0}\u{a0}"),
+            (SendStatus::Unconfirmed, "NOT CONFIRMED\u{a0}x"),
         ];
         for (status, field) in cases {
             let line2 = overview_line2(&summary(true, status, "x", 0));
-            let got: String = line2.chars().skip(2).take(10).collect();
+            let got: String = line2.chars().skip(2).take(field.chars().count()).collect();
             assert_eq!(got, field);
             assert_eq!(line2.chars().count(), 38);
         }
@@ -3425,6 +3513,7 @@ mod tests {
         for (name, text) in [
             ("HELP_FIRST_STEPS", HELP_FIRST_STEPS),
             ("HELP_KEYS", HELP_KEYS),
+            ("HELP_STATES", HELP_STATES),
             ("HELP_TIME_AND_MARKS", HELP_TIME_AND_MARKS),
             ("MSGREQ_INSTRUCTION_BAR", MSGREQ_INSTRUCTION_BAR),
             ("MSGREQ_DELETE_CONFIRM", MSGREQ_DELETE_CONFIRM),
@@ -3560,6 +3649,23 @@ mod tests {
         assert!(ends_send_status(&receipt(vec![6, 7]), Some(7)));
         assert!(!ends_send_status(&receipt(vec![6]), Some(7)), "a receipt for another message");
         assert!(!ends_send_status(&Event::ReceiveStarted, Some(7)));
+    }
+
+    #[test]
+    fn a_refused_message_and_one_without_an_answer_are_marked_apart() {
+        let mut store = test_store();
+        let thread = Uuid::from_u128(1);
+        for (timestamp, event, status) in [
+            (1, Event::SendError { reason: "x".into(), timestamp: Some(1) }, SendStatus::Failed),
+            (2, Event::SendUnconfirmed { timestamp: 2 }, SendStatus::Unconfirmed),
+        ] {
+            store.push_outgoing_pending(thread, "x".into(), timestamp);
+            assert!(mark_unsent(&mut store, &event));
+            assert!(!mark_unsent(&mut store, &Event::ReceiveStarted));
+            assert_eq!(store.thread_messages(thread).last().unwrap().status, status);
+        }
+        let without_a_row = Event::SendError { reason: "x".into(), timestamp: None };
+        assert!(!mark_unsent(&mut store, &without_a_row));
     }
 
     #[test]

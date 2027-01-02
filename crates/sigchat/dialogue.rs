@@ -8,6 +8,7 @@ pub enum SendStatus {
     Sent,
     Delivered,
     Failed,
+    Unconfirmed,
 }
 
 #[derive(Debug, Clone)]

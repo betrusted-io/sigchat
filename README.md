@@ -26,7 +26,8 @@ The recording shows sigchat in hosted mode. Waiting times are cut.
 | Starting a conversation | by username (not tried on the device) or account identifier, not by phone number |
 | Messages kept | up to five for each conversation and 50 in all, and none after a restart |
 | Contacts | not asked for from your phone; names come from Signal profiles |
-| Pictures, voice notes, stickers, reactions, calls | not shown; a picture with a caption appears as its caption only |
+| Pictures, files, voice notes, stickers, polls, shared contacts | a line names what came, such as `[photo, 81 kB]`; the picture or file itself is not shown |
+| Reactions, calls | not shown |
 | Edited, deleted and disappearing messages | the text stays as it first came |
 | Notice of a new message | the device vibrates, but not for a request |
 | Safety numbers | cannot be shown or compared |
@@ -154,8 +155,9 @@ The [table](#what-it-does-today) names more limits, such as groups.
   phone should appear too; that has not been tried with this version.
 - A first message from someone who has only your phone number does not
   arrive. Once you have written to that person, their messages do.
-- Anything but text: attachments, voice notes, stickers, reactions,
-  stories and calls.
+- Anything but text. For a picture, a file, a voice note, a sticker, a
+  poll or a contact there is only a line that names it. For reactions,
+  stories and calls there is nothing.
 - Edits, deletions and disappearing messages. A message that the sender
   edits or deletes stays as it was, and one that should disappear stays
   until newer ones push it out or sigchat is restarted.

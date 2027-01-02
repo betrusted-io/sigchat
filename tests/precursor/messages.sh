@@ -16,7 +16,7 @@ T_FOCUS="${T_FOCUS:-10}"
 T_RENDER="${T_RENDER:-15}"
 T_FROM_DEVICE="${T_FROM_DEVICE:-600}"
 T_SENDING="${T_SENDING:-15}"
-T_SENT="${T_SENT:-240}"
+T_SENT="${T_SENT:-300}"
 T_PEER="${T_PEER:-240}"
 T_TALK="${T_TALK:-3300}"
 T_TALK_TO_DEVICE="${T_TALK_TO_DEVICE:-120}"
@@ -214,9 +214,9 @@ from_device() {
     local text="$TOKEN from device"
     peer_start
     device_send "$text" || end 1 "$WHY"
-    wait_for "$FROM_LINE" "$T_SENT" "sigchat/mark: ts=$N peer=[^ ]+ status=(sent|not-sent)" ||
+    wait_for "$FROM_LINE" "$T_SENT" "sigchat/mark: ts=$N peer=[^ ]+ status=(sent|not-sent|not-confirmed)" ||
         end 1 "the device did not report it sent"
-    [[ $SEEN != *status=not-sent* ]] || end 1 "the device reports it not sent"
+    [[ $SEEN != *status=not-* ]] || end 1 "the device reports it ${SEEN##*status=}"
     peer_expect "$N" "$T_PEER" || end 1 "the peer did not get it"
     START=$FROM_LINE
     watch 2
@@ -305,7 +305,7 @@ talk() {
     [ "$PEER_TOLD" -eq 1 ] || fault "the peer is gone"
     [ ${#NOTES[@]} -eq 0 ] || printf 'talk: %s\n' "${NOTES[@]}"
     [ "$GATHERED" -eq 1 ] || end 2 "the serial log could not be read at the end"
-    [ "$BAD" -eq 0 ] || why="$BAD of $COUNT lines failed, or a message was marked not-sent; "
+    [ "$BAD" -eq 0 ] || why="$BAD of $COUNT lines failed, or a message was marked not-sent or not-confirmed; "
     [ "$EXTRA" -le 1 ] || why+="$DOUBLED of $FROM_DEVICE messages from the device reached the peer more than once; "
     [ -z "$why" ] || end 1 "${why}see conversation.tsv"
     end 0 "$COUNT of $COUNT lines delivered in order"
@@ -362,9 +362,9 @@ write_table() {
             [ -n "${first[device$nn]:-}" ] || first[device$nn]=$((${#first[@]} + 1))
             [[ " ${shown[$nn]:-} " == *" ${BASH_REMATCH[1]} "* ]] || shown[$nn]="${shown[$nn]:-}${shown[$nn]:+ }${BASH_REMATCH[1]}"
             shown_text[$nn]=${BASH_REMATCH[2]}
-        elif [[ $line == *'sigchat/mark: '*'status=not-sent'* ]]; then
+        elif [[ $line == *'sigchat/mark: '*'status=not-'* ]]; then
             BAD=$((BAD + 1))
-            NOTES+=("the device marked a message not-sent")
+            NOTES+=("the device marked a message not-sent or not-confirmed")
         fi
     done <<<"$DEVICE_LINES"
     for line in ${PEER_LINES[@]+"${PEER_LINES[@]}"}; do
