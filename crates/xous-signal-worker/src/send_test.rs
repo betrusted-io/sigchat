@@ -34,6 +34,7 @@ use super::*;
 use crate::msgreq::{GateOutcome, PendingMsg, RequestStore, gate_decision};
 
 const OWN: &str = "00000000-0000-4000-8000-000000000001";
+const OWN_NUMBER: &str = "PNI:00000000-0000-4000-8000-000000000002";
 const PEER: &str = "00000000-0000-4000-8000-000000000003";
 const HANGS_UP: &str = "00000000-0000-4000-8000-000000000004";
 const NO_PROFILE_KEY: &str = "00000000-0000-4000-8000-00000000000a";
@@ -374,9 +375,24 @@ async fn messages_from(
     key_id: u32,
     contents: impl IntoIterator<Item = Content>,
 ) -> Vec<Vec<u8>> {
+    messages_to(store, OWN, sender, key_id, contents).await
+}
+
+fn service_id(name: &str) -> Vec<u8> {
+    ServiceId::parse_from_service_id_string(name).unwrap().service_id_binary()
+}
+
+async fn messages_to(
+    store: &PddbStore,
+    address: &str,
+    sender: &str,
+    key_id: u32,
+    contents: impl IntoIterator<Item = Content>,
+) -> Vec<Vec<u8>> {
     let mut rng = rand::rng();
     let now = std::time::SystemTime::now();
-    let mut own_keys = store.aci_protocol_store();
+    let mut own_keys =
+        if address == OWN_NUMBER { store.pni_protocol_store() } else { store.aci_protocol_store() };
     let identity = own_keys.get_identity_key_pair().await.unwrap();
     let pair = KeyPair::generate(&mut rng);
     let signature =
@@ -400,7 +416,7 @@ async fn messages_from(
     )
     .unwrap();
 
-    let own = ProtocolAddress::new(OWN.into(), DeviceId::new(2).unwrap());
+    let own = ProtocolAddress::new(address.into(), DeviceId::new(2).unwrap());
     let from = ProtocolAddress::new(sender.into(), DeviceId::new(1).unwrap());
     let sender_identity = if sender == OWN { identity } else { IdentityKeyPair::generate(&mut rng) };
     let mut keys = InMemSignalProtocolStore::new(sender_identity, 1).unwrap();
@@ -413,9 +429,9 @@ async fn messages_from(
         let sealed = message_encrypt(&text, &own, &from, sessions, identities, now, &mut rng).await.unwrap();
         let envelope = Envelope {
             r#type: Some(envelope::Type::PrekeyBundle.into()),
-            source_service_id: Some(sender.into()),
+            source_service_id_binary: Some(service_id(sender)),
             source_device: Some(1),
-            destination_service_id: Some(OWN.into()),
+            destination_service_id_binary: Some(service_id(address)),
             timestamp: Some(1),
             server_timestamp: Some(1),
             content: Some(sealed.serialize().to_vec()),
@@ -1154,6 +1170,70 @@ async fn copy_from_the_phone(executor: &'static LocalExecutor<'static>) {
     }
 }
 
+fn text(body: &str) -> DataMessage {
+    DataMessage { body: Some(body.into()), timestamp: Some(1), ..Default::default() }
+}
+
+#[test]
+fn a_first_message_to_the_phone_number_arrives() { on_big_stack(message_to_the_number); }
+
+async fn message_to_the_number(executor: &'static LocalExecutor<'static>) {
+    let store = linked_store().await;
+    let texts = ["to your number", "a second one"];
+    let contents = texts.map(|t| Content { data_message: Some(text(t)), ..Default::default() });
+    let envelopes = messages_to(&store, OWN_NUMBER, PEER, 2, contents).await;
+    let (log, ops, events) = start(executor, store, vec![envelopes]).await;
+    for expected in texts {
+        match next_event(&events).await {
+            Event::Message { sender, body, outgoing, .. } => {
+                assert_eq!((sender.as_str(), body.as_str(), outgoing), (PEER, expected, false));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    send_completes(&ops, &events).await;
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 1, "the answer goes to the account");
+}
+
+#[test]
+fn a_message_without_a_sender_to_the_phone_number_is_passed_over() { on_big_stack(message_without_a_sender); }
+
+async fn message_without_a_sender(executor: &'static LocalExecutor<'static>) {
+    let store = linked_store().await;
+    let content = Content { data_message: Some(text("from nobody")), ..Default::default() };
+    let envelope = messages_to(&store, OWN_NUMBER, PEER, 2, [content]).await.remove(0);
+    let mut envelope = Envelope::decode(&envelope[..]).unwrap();
+    envelope.source_service_id_binary = None;
+    let envelopes = vec![envelope.encode_to_vec(), message_from_peer(&store).await];
+    let (_log, _ops, events) = start(executor, store, vec![envelopes]).await;
+    assert!(matches!(next_event(&events).await, Event::Message { body, .. } if body == "hi"));
+}
+
+#[test]
+fn only_a_copy_from_an_own_device_is_shown() {
+    on_big_stack(|e| copies_from_two_senders(e, OWN));
+    on_big_stack(|e| copies_from_two_senders(e, OWN_NUMBER));
+}
+
+async fn copies_from_two_senders(executor: &'static LocalExecutor<'static>, address: &str) {
+    let store = linked_store().await;
+    let copy = |body: &str| {
+        let sent = sync_message::Sent {
+            destination_service_id_binary: Some(service_id(PEER)),
+            timestamp: Some(1),
+            message: Some(text(body)),
+            ..Default::default()
+        };
+        let sync = SyncMessage { sent: Some(sent), ..Default::default() };
+        Content { sync_message: Some(sync), ..Default::default() }
+    };
+    let mut envelopes = messages_to(&store, address, PEER, 2, [copy("from another account")]).await;
+    envelopes.push(message_from(&store, OWN, 3, copy("from my phone")).await);
+    let (_log, _ops, events) = start(executor, store, vec![envelopes]).await;
+    let first = next_event(&events).await;
+    assert!(matches!(first, Event::Message { body, outgoing: true, .. } if body == "from my phone"));
+}
+
 #[test]
 fn the_numbers_of_the_account_and_of_a_sender_are_plain() { on_big_stack(plain_numbers); }
 
@@ -1653,9 +1733,17 @@ async fn damaged_certificate(_: &'static LocalExecutor<'static>) {
 }
 
 #[test]
-fn a_deleted_request_leaves_only_the_keys_of_the_encryption() { on_big_stack(deleted_request); }
+fn a_deleted_request_leaves_only_the_keys_of_the_encryption() {
+    on_big_stack(|e| deleted_request(e, OWN, "signal.protocol.aci"));
+}
 
-async fn deleted_request(executor: &'static LocalExecutor<'static>) {
+#[test]
+fn a_deleted_request_to_the_phone_number_leaves_only_the_keys_of_the_encryption() {
+    on_big_stack(|e| deleted_request(e, OWN_NUMBER, "signal.protocol.pni"));
+}
+
+async fn deleted_request(executor: &'static LocalExecutor<'static>, address: &str, protocol: &str) {
+    let (sessions, identities) = (format!("{protocol}.session"), format!("{protocol}.identity"));
     let backend = Arc::new(MockBackend::new());
     let store = linked_store_on(backend.clone()).await;
     backend.delete_dict(PROFILE_KEYS).unwrap();
@@ -1666,7 +1754,7 @@ async fn deleted_request(executor: &'static LocalExecutor<'static>) {
         ..Default::default()
     };
     let contents = ["hi", "hi again"].map(|b| Content { data_message: Some(text(b)), ..Default::default() });
-    let envelopes = messages_from(&store, PEER, 1, contents).await;
+    let envelopes = messages_to(&store, address, PEER, 1, contents).await;
     let peer = PEER.parse().unwrap();
     let count = |dict: &str| backend.list_keys(dict).unwrap().len();
     let of_sender = || ["contacts", "profile_keys", "profiles"].map(|d| count(&format!("signal.{d}")));
@@ -1686,15 +1774,15 @@ async fn deleted_request(executor: &'static LocalExecutor<'static>) {
         }
         assert!(matches!(next_event(&events).await, Event::ContactResolved { name, .. } if name == "Bill"));
         let end = Instant::now() + Duration::from_secs(10);
-        while count(SESSIONS) == 0 && Instant::now() < end {
+        while count(&sessions) == 0 && Instant::now() < end {
             futures_timer::Delay::new(Duration::from_millis(10)).await;
         }
         assert_eq!(of_sender(), [1, 1, 1], "what the message brought in");
 
         requests.reject(peer);
         assert_eq!(of_sender(), [0, 0, 0]);
-        assert_eq!(backend.list_keys(SESSIONS).unwrap(), [PEER]);
-        assert_eq!(backend.list_keys("signal.protocol.aci.identity").unwrap(), [format!("{PEER}.1")]);
+        assert_eq!(backend.list_keys(&sessions).unwrap(), [PEER]);
+        assert_eq!(backend.list_keys(&identities).unwrap(), [format!("{PEER}.1")]);
         assert_eq!(format!("{backend:?}").matches(PEER).count(), 2, "no other record names the sender");
     }
 }

@@ -24,9 +24,8 @@ differ in detail.
 For the first message, take the way that was seen on a Precursor, with
 earlier builds:
 
-1. Ask someone you have already written to in Signal to write to you. A
-   first message from someone who has only your phone number does not
-   arrive. The message appears in the list as a
+1. Ask someone you have already written to in Signal to write to you.
+   The message appears in the list as a
    [message request](#what-is-a-message-request), marked with `?`.
 2. Up and down choose it, and right or Enter opens it.
 3. Press right to accept.
@@ -167,7 +166,9 @@ cursor in the line you type: to correct a word, delete back to it.
 
 Ask the person to write to you, or write to them from your phone once;
 the conversation should then appear in sigchat (the second way has not
-been tried with this version).
+been tried with this version). If your phone knows only the person's
+phone number, the conversation does not appear yet. It appears when
+they answer, as a [message request](#what-is-a-message-request).
 
 Or press F3 and enter a Signal username, such as `name.1234`, or an
 account identifier, a code of 36 characters such as
@@ -182,7 +183,9 @@ Usernames have not been tried on the device.
 
 A first message from a person or group arrives as a request, marked with
 `?` in the list. This includes people you already know, until you write
-to them from sigchat or, once it is linked, from your phone.
+to them from sigchat or, once it is linked, from your phone. Writing
+from your phone does not count if the phone knows only their phone
+number.
 
 Open the request, then press right to accept it, down to delete it, or
 up to see who is asking. Replying to a person also accepts. The screen
@@ -228,8 +231,6 @@ still holds are there.
 - It was a reaction, a story or a call. sigchat shows nothing for those.
   For a picture, a file, a voice note, a sticker, a poll or a contact it
   shows a line, such as `[photo, 81 kB]`. Look at the rest on your phone.
-- It was a first message from someone who has only your phone number.
-  Write to them first.
 - It is waiting as a message request.
 - sigchat is not [connected](#sigchat-does-not-connect-what-can-i-check).
 

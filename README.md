@@ -153,8 +153,10 @@ The [table](#what-it-does-today) names more limits, such as groups.
   sends its list unasked, sigchat keeps it and shows its names; that has
   not been seen. A person appears when they write to you. A conversation that you begin on your
   phone should appear too; that has not been tried with this version.
-- A first message from someone who has only your phone number does not
-  arrive. Once you have written to that person, their messages do.
+  What you write on your phone to someone of whom it knows only the
+  phone number does not appear in sigchat.
+  A first message from someone who has only your phone number should
+  arrive; only unit tests stand behind that.
 - Anything but text. For a picture, a file, a voice note, a sticker, a
   poll or a contact there is only a line that names it. For reactions,
   stories and calls there is nothing.
