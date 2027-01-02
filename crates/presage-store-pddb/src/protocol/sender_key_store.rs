@@ -5,6 +5,7 @@ use presage::libsignal_service::protocol::{
 };
 
 use super::{PddbProtocolStore, dict_sender_key, protocol_backend_err};
+use crate::get_or_absent;
 
 fn sender_key_key(address: &ProtocolAddress, distribution_id: Uuid) -> String {
     format!("{}.{}.{}", address.name(), u32::from(address.device_id()), distribution_id.simple())
@@ -31,9 +32,7 @@ impl SenderKeyStore for PddbProtocolStore {
     ) -> Result<Option<SenderKeyRecord>, SignalProtocolError> {
         let dict = dict_sender_key(self.identity);
         let key = sender_key_key(sender, distribution_id);
-        match self.store.backend.get(&dict, &key).map_err(protocol_backend_err)? {
-            Some(bytes) => SenderKeyRecord::deserialize(&bytes).map(Some),
-            None => Ok(None),
-        }
+        get_or_absent(&*self.store.backend, &dict, &key, SenderKeyRecord::deserialize)
+            .map_err(protocol_backend_err)
     }
 }

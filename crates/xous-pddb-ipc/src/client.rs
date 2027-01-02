@@ -4,12 +4,12 @@ use num_traits::ToPrimitive;
 use xous::{CID, Message, send_message};
 use xous_ipc::Buffer;
 
-use crate::api::SYSTEM_BASIS;
 use crate::api::{
     ApiToken, DICT_NAME_LEN, Error, ErrorKind, KEY_NAME_LEN, MAX_PDDBKLISTLEN, Opcode, PDDB_BUF_DATA_LEN,
     PddbBuf, PddbDictRequest, PddbKeyAttrIpc, PddbKeyList, PddbKeyRequest, PddbRequestCode, PddbRetcode,
     SERVER_NAME_PDDB, SERVER_NAME_PDDB_POLLER, VPAGE_SIZE,
 };
+use crate::api::{PddbBasisList, SYSTEM_BASIS};
 
 #[derive(Debug)]
 pub struct PddbClient {
@@ -84,7 +84,7 @@ impl PddbClient {
             }
             PddbRequestCode::NotMounted => Err(Error::new(ErrorKind::NotMounted, "PDDB not mounted")),
             PddbRequestCode::NoFreeSpace => Err(Error::new(ErrorKind::NoFreeSpace, "out of space")),
-            PddbRequestCode::NotFound => Err(Error::new(ErrorKind::NotFound, "dict/key not found")),
+            PddbRequestCode::NotFound => Err(self.not_found("dict/key not found")),
             other => Err(Error::new(ErrorKind::Internal, format!("KeyRequest: {:?}", other))),
         }
     }
@@ -100,7 +100,7 @@ impl PddbClient {
             .map_err(|_| Error::new(ErrorKind::Ipc, "to_original DeleteKey"))?;
         match response.result {
             PddbRequestCode::NoErr => Ok(()),
-            PddbRequestCode::NotFound => Err(Error::new(ErrorKind::NotFound, "key not found")),
+            PddbRequestCode::NotFound => Err(self.not_found("key not found")),
             PddbRequestCode::NotMounted => Err(Error::new(ErrorKind::NotMounted, "PDDB not mounted")),
             other => Err(Error::new(ErrorKind::Internal, format!("DeleteKey: {:?}", other))),
         }
@@ -117,7 +117,10 @@ impl PddbClient {
             .map_err(|_| Error::new(ErrorKind::Ipc, "to_original DeleteDict"))?;
         match response.result {
             PddbRequestCode::NoErr => Ok(()),
-            PddbRequestCode::NotFound => Ok(()),
+            PddbRequestCode::NotFound => match self.not_found("dictionary not found") {
+                e if e.kind == ErrorKind::NotFound => Ok(()),
+                e => Err(e),
+            },
             PddbRequestCode::NotMounted => Err(Error::new(ErrorKind::NotMounted, "PDDB not mounted")),
             other => Err(Error::new(ErrorKind::Internal, format!("DeleteDict: {:?}", other))),
         }
@@ -133,7 +136,7 @@ impl PddbClient {
         match resp.code {
             PddbRequestCode::NoErr => {}
             PddbRequestCode::NotFound => {
-                return Err(Error::new(ErrorKind::NotFound, "dictionary not found"));
+                return Err(self.not_found("dictionary not found"));
             }
             PddbRequestCode::NotMounted => {
                 return Err(Error::new(ErrorKind::NotMounted, "PDDB not mounted"));
@@ -188,6 +191,24 @@ impl PddbClient {
         }
 
         Ok(keys)
+    }
+
+    fn not_found(&self, what: &str) -> Error {
+        match self.open_bases() {
+            Ok(open) => absent_or_locked(&open, what),
+            Err(e) => e,
+        }
+    }
+
+    fn open_bases(&self) -> Result<Vec<String>, Error> {
+        let list = PddbBasisList { list: std::array::from_fn(|_| String::new()), num: 0 };
+        let mut buf = Buffer::into_buf(list).map_err(|e| ipc_err(format!("Buffer::into_buf: {:?}", e)))?;
+        buf.lend_mut(self.main_conn, Opcode::ListBasis.to_u32().unwrap())
+            .map_err(|e| ipc_err(format!("lend_mut ListBasis: {:?}", e)))?;
+        let list = buf
+            .to_original::<PddbBasisList, _>()
+            .map_err(|e| ipc_err(format!("to_original ListBasis: {:?}", e)))?;
+        Ok(list.list.into_iter().take(list.num as usize).collect())
     }
 
     fn dict_request_send(&self, request: PddbDictRequest, op: Opcode) -> Result<PddbDictRequest, Error> {
@@ -292,6 +313,9 @@ impl<'a> Read for KeyHandle<'a> {
             PddbRetcode::AccessDenied => {
                 Err(io::Error::new(io::ErrorKind::PermissionDenied, "access denied"))
             }
+            PddbRetcode::InternalError => {
+                Err(io::Error::new(io::ErrorKind::InvalidData, "the stored data is damaged"))
+            }
             other => Err(io::Error::other(format!("ReadKey retcode {:?}", other))),
         }
     }
@@ -354,6 +378,14 @@ impl<'a> Drop for KeyHandle<'a> {
 
 fn ipc_err(msg: impl Into<String>) -> Error { Error::new(ErrorKind::Ipc, msg) }
 
+fn absent_or_locked(open: &[String], what: &str) -> Error {
+    if open.iter().any(|b| b == SYSTEM_BASIS) {
+        Error::new(ErrorKind::NotFound, what)
+    } else {
+        Error::new(ErrorKind::NotMounted, "the system basis is locked")
+    }
+}
+
 fn random_token_4() -> [u32; 4] { xous::create_server_id().expect("create_server_id").to_array() }
 
 fn key_request(dict: &str, key: &str, opts: OpenOptions) -> PddbKeyRequest {
@@ -406,5 +438,17 @@ mod tests {
         assert!(request.basis_specified);
         assert_eq!(request.basis, SYSTEM_BASIS);
         assert_eq!((request.dict.as_str(), request.token), ("signal.state", [1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn a_record_is_absent_only_while_the_system_basis_is_open() {
+        let kind = |open: &[&str]| {
+            let open: Vec<String> = open.iter().map(|b| b.to_string()).collect();
+            absent_or_locked(&open, "key not found").kind
+        };
+        assert_eq!(kind(&[SYSTEM_BASIS]), ErrorKind::NotFound);
+        assert_eq!(kind(&["second", SYSTEM_BASIS]), ErrorKind::NotFound);
+        assert_eq!(kind(&["second"]), ErrorKind::NotMounted);
+        assert_eq!(kind(&[]), ErrorKind::NotMounted);
     }
 }

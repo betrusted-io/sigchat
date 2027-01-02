@@ -58,7 +58,10 @@ impl KvBackend for PddbBackend {
             Err(e) => return Err(map_ipc_err(e, "open for read")),
         };
         let mut bytes = Vec::new();
-        read_all(&mut handle, &mut bytes).map_err(|e| Error::backend(format!("read: {}", e)))?;
+        read_all(&mut handle, &mut bytes).map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidData => Error::Unreadable(e.to_string()),
+            _ => Error::backend(format!("read: {}", e)),
+        })?;
         tracing::info!(
             "perf/store: PddbBackend::get Ok dict={:?} key={:?} len={} ms={}",
             dict,
@@ -164,11 +167,12 @@ fn read_all(handle: &mut KeyHandle<'_>, out: &mut Vec<u8>) -> std::io::Result<()
 
 fn map_ipc_err(e: xous_pddb_ipc::Error, ctx: &str) -> Error {
     match e.kind {
-        IpcErrorKind::NotMounted => Error::backend(format!("{}: PDDB not mounted", ctx)),
         IpcErrorKind::AccessDenied => Error::backend(format!("{}: access denied", ctx)),
         IpcErrorKind::NoFreeSpace => Error::backend(format!("{}: out of space", ctx)),
         IpcErrorKind::InvalidInput => Error::backend(format!("{}: invalid input ({})", ctx, e.msg)),
         IpcErrorKind::NotFound => Error::backend(format!("{}: not found", ctx)),
-        IpcErrorKind::Internal | IpcErrorKind::Ipc => Error::backend(format!("{}: {}", ctx, e.msg)),
+        IpcErrorKind::NotMounted | IpcErrorKind::Internal | IpcErrorKind::Ipc => {
+            Error::backend(format!("{}: {}", ctx, e.msg))
+        }
     }
 }
