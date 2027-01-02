@@ -109,6 +109,15 @@ fn build_store() -> (PddbStore, bool, Arc<dyn KvBackend>) {
     (PddbStore::new(backend.clone()), false, backend)
 }
 
+#[cfg(target_os = "xous")]
+fn network_up() -> bool {
+    static NET: std::sync::OnceLock<net::NetManager> = std::sync::OnceLock::new();
+    NET.get_or_init(net::NetManager::new).get_ipv4_config().is_some()
+}
+
+#[cfg(not(target_os = "xous"))]
+fn network_up() -> bool { true }
+
 const THREAD_CAPACITY: usize = 5;
 const INBOX_CAPACITY: usize = 50;
 
@@ -1796,7 +1805,7 @@ fn wrapped_main() -> ! {
     let (store, store_mounted, kv_backend) = build_store();
     let (cmd_tx, cmd_rx) = bounded::<Cmd>(CHAN_CAP);
     let (event_tx, event_rx) = bounded::<Event>(CHAN_CAP);
-    run_signal_worker(store, cmd_rx, event_tx);
+    run_signal_worker(store, network_up, cmd_rx, event_tx);
     log::info!("sigchat: worker started");
 
     #[cfg(feature = "pddb-real")]

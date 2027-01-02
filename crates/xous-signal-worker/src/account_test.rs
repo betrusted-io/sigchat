@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use base64::prelude::*;
 use presage::libsignal_service::prelude::{MasterKey, ProtobufMessage};
 use presage::libsignal_service::proto::{
@@ -20,7 +22,7 @@ fn start(
 ) -> (Sender<Cmd>, Receiver<Event>, JoinHandle<()>) {
     let (cmd_tx, cmd_rx) = async_channel::bounded(16);
     let (event_tx, events) = async_channel::bounded(16);
-    let run = move || worker_main(store, Arc::new(http), cmd_rx, event_tx);
+    let run = move || worker_main(store, Arc::new(http), network_is_up, cmd_rx, event_tx);
     let worker = thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(run).unwrap();
     (cmd_tx, events, worker)
 }
@@ -82,10 +84,13 @@ fn a_logout_during_a_link_is_answered() {
 }
 
 #[derive(Debug, Default)]
-struct Unreadable(MockBackend);
+struct Unreadable(MockBackend, AtomicUsize);
 
 impl KvBackend for Unreadable {
-    fn get(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, Error> { Err(Error::Backend("broken".into())) }
+    fn get(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        Err(Error::Backend("not yet registered".into()))
+    }
 
     fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> { self.0.put(dict, key, value) }
 
@@ -236,11 +241,13 @@ fn an_account_that_cannot_be_read_is_not_a_missing_one() {
     cmd_tx.send_blocking(Cmd::GetAccountInfo).unwrap();
     assert!(matches!(events.recv_blocking().unwrap(), Event::AccountInfo(Ok(None))));
 
-    let broken = PddbStore::new(Arc::new(Unreadable::default()));
+    let backend = Arc::new(Unreadable::default());
+    let broken = PddbStore::new(backend.clone());
     let (cmd_tx, events, _worker) = start(broken.clone(), LateWriter { store: broken, connecting });
     cmd_tx.send_blocking(Cmd::GetAccountInfo).unwrap();
     let event = events.recv_blocking().unwrap();
     assert!(matches!(event, Event::AccountInfo(Err(_))), "unexpected event: {event:?}");
+    assert_eq!(backend.1.load(Ordering::Relaxed), 11, "ten tries at the start, one for the question");
 }
 
 #[test]

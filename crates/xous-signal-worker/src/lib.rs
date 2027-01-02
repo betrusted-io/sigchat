@@ -11,6 +11,7 @@ pub use cmd::{Cmd, Event};
 use futures_lite::future::block_on;
 use presage::Manager;
 use presage::libsignal_service::configuration::SignalServers;
+use presage::libsignal_service::prelude::{MessageSenderError, ServiceError};
 use presage::libsignal_service::transport;
 use presage::manager::Registered;
 use presage_store_pddb::PddbStore;
@@ -22,10 +23,13 @@ const WORKER_THREAD: &str = "signal-worker";
 const WORKER_STACK_BYTES: usize = 2 * 1024 * 1024;
 
 const FAILURES_UNTIL_OFFLINE: u32 = 20;
+const FAILURES_UNTIL_NO_NETWORK: u32 = 9;
+const NETWORK_POLL: Duration = Duration::from_secs(1);
 const OFFLINE_RETRY_DELAY: Duration = Duration::from_secs(120);
 const REFUSED_RETRY_DELAY: Duration = Duration::from_secs(600);
 const MAX_RESTART_DELAY: Duration = Duration::from_secs(300);
 const SESSION_WRITE_RETRY: Duration = Duration::from_secs(60);
+const SEND_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 240 });
 
 const RECEIPT_TIMESTAMPS_MAX: usize = 100;
 
@@ -39,7 +43,12 @@ const NOT_AN_ACCOUNT: &str = "this is not an account identifier";
 const SEND_FAILED: &str = "the message could not be sent";
 const SEND_UNCONFIRMED: &str = "not confirmed, it may not have arrived";
 
-pub fn run_signal_worker(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Sender<Event>) -> JoinHandle<()> {
+pub fn run_signal_worker(
+    store: PddbStore,
+    network_up: fn() -> bool,
+    cmd_rx: Receiver<Cmd>,
+    event_tx: Sender<Event>,
+) -> JoinHandle<()> {
     thread::Builder::new()
         .name(WORKER_THREAD.into())
         .stack_size(WORKER_STACK_BYTES)
@@ -48,7 +57,7 @@ pub fn run_signal_worker(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Send
                 signal_production_roots(),
                 format!("sigchat/{}", env!("CARGO_PKG_VERSION")),
             );
-            worker_main(store, Arc::new(http), cmd_rx, event_tx)
+            worker_main(store, Arc::new(http), network_up, cmd_rx, event_tx)
         })
         .expect("spawn signal-worker thread")
 }
@@ -56,6 +65,7 @@ pub fn run_signal_worker(store: PddbStore, cmd_rx: Receiver<Cmd>, event_tx: Send
 fn worker_main(
     store: PddbStore,
     http: Arc<dyn transport::HttpClient + Send + Sync>,
+    network_up: fn() -> bool,
     cmd_rx: Receiver<Cmd>,
     event_tx: Sender<Event>,
 ) {
@@ -100,16 +110,16 @@ fn worker_main(
                         executor,
                         manager,
                         store.clone(),
+                        network_up,
                         event_tx.clone(),
                     ));
                     break;
                 }
+                Err(presage::Error::NotYetRegisteredError) => {
+                    log::info!("worker: load_registered: not registered yet (first boot)");
+                    break;
+                }
                 Err(e) => {
-                    let msg = format!("{}", e);
-                    if msg.contains("not yet registered") || msg.contains("NotYetRegistered") {
-                        log::info!("worker: load_registered: not registered yet (first boot)");
-                        break;
-                    }
                     linked_attempts += 1;
                     if linked_attempts >= 10 {
                         log::warn!("worker: load_registered gave up after 10 retries: {}", e);
@@ -182,6 +192,7 @@ fn worker_main(
                                 executor,
                                 manager,
                                 store.clone(),
+                                network_up,
                                 event_tx.clone(),
                             ));
                         }
@@ -209,6 +220,7 @@ fn worker_main(
                                         executor,
                                         manager,
                                         store.clone(),
+                                        network_up,
                                         event_tx.clone(),
                                     ));
                                 }
@@ -382,11 +394,12 @@ fn spawn_manager_task(
     executor: &'static LocalExecutor<'static>,
     manager: Manager<PddbStore, Registered>,
     store: PddbStore,
+    network_up: fn() -> bool,
     event_tx: Sender<Event>,
 ) -> Sender<WorkerOp> {
     let (op_tx, op_rx) = async_channel::bounded::<WorkerOp>(8);
     keep_panics_off_the_screen();
-    executor.spawn(restart_after_panic(manager, store, event_tx, op_rx)).detach();
+    executor.spawn(restart_after_panic(manager, store, network_up, event_tx, op_rx)).detach();
     op_tx
 }
 
@@ -438,6 +451,7 @@ fn restart_delay(panics: u32) -> Duration { Duration::from_secs(1 << panics.min(
 async fn restart_after_panic(
     manager: Manager<PddbStore, Registered>,
     store: PddbStore,
+    network_up: fn() -> bool,
     event_tx: Sender<Event>,
     op_rx: Receiver<WorkerOp>,
 ) {
@@ -447,7 +461,14 @@ async fn restart_after_panic(
     let mut panics = 0;
     loop {
         let started = std::time::Instant::now();
-        let task = manager_task(manager.clone(), store.clone(), event_tx.clone(), op_rx.clone(), &mut kept);
+        let task = manager_task(
+            manager.clone(),
+            store.clone(),
+            network_up,
+            event_tx.clone(),
+            op_rx.clone(),
+            &mut kept,
+        );
         if std::panic::AssertUnwindSafe(task).catch_unwind().await.is_ok() {
             return;
         }
@@ -491,9 +512,39 @@ fn slow_retry_delay(failures: u32, refusals: &RefusalWatch) -> Option<Duration> 
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Told {
+    Nothing,
+    Connected,
+    Trouble,
+}
+
+fn tells_failure(told: Told, offline: bool, failures: u32) -> bool {
+    match told {
+        Told::Nothing if offline => failures >= FAILURES_UNTIL_NO_NETWORK,
+        Told::Nothing | Told::Connected => true,
+        Told::Trouble => false,
+    }
+}
+
+async fn network_came_up_within(delay: Duration, offline: bool, network_up: fn() -> bool) -> bool {
+    let end = std::time::Instant::now() + delay;
+    loop {
+        if offline && network_up() {
+            return true;
+        }
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        futures_timer::Delay::new(if offline { left.min(NETWORK_POLL) } else { left }).await;
+    }
+}
+
 async fn manager_task(
     mut manager: Manager<PddbStore, Registered>,
     store: PddbStore,
+    network_up: fn() -> bool,
     event_tx: Sender<Event>,
     op_rx: Receiver<WorkerOp>,
     kept: &mut KeptState,
@@ -508,13 +559,15 @@ async fn manager_task(
         DrainProfiles,
     }
 
-    let mut announced = false;
+    let mut told = Told::Nothing;
 
     let mut consecutive_failures: u32 = 0;
 
     let mut refusals = RefusalWatch::default();
 
     let mut offline_reported = false;
+
+    let mut offline = false;
 
     let mut kept_stream = None;
 
@@ -576,7 +629,7 @@ async fn manager_task(
             sweep_expired_pending_sends(&mut kept.pending_unconfirmed_sends, &event_tx).await;
             let op = select! {
                 op = op_rx.recv().fuse() => Some(op),
-                _ = futures_timer::Delay::new(delay).fuse() => None,
+                _ = network_came_up_within(delay, offline, network_up).fuse() => None,
             };
             match op {
                 Some(Ok(op)) => {
@@ -612,9 +665,13 @@ async fn manager_task(
                 prev_close,
                 extra_delay_ms,
             );
-            futures_timer::Delay::new(std::time::Duration::from_millis(backoff_ms)).await;
+            if network_came_up_within(Duration::from_millis(backoff_ms), offline, network_up).await {
+                log::info!("worker: manager_task: the network is up, trying again now");
+                consecutive_failures = 0;
+            }
         }
 
+        offline = !network_up();
         let opened = match kept_stream.take() {
             Some(s) => Ok(s),
             None => {
@@ -650,25 +707,25 @@ async fn manager_task(
                          emitting Event::SignalAuthExpired",
                         refusals.count(),
                     );
-                    announced = false;
+                    told = Told::Trouble;
                     let _ = event_tx.send(Event::SignalAuthExpired(err_str)).await;
                     continue 'outer;
                 }
 
-                if announced || consecutive_failures == 1 {
-                    announced = false;
+                if tells_failure(told, offline, consecutive_failures) {
+                    told = Told::Trouble;
                     let _ = event_tx.send(Event::ReceiveError(NOT_CONNECTED.to_string())).await;
                 }
                 continue 'outer;
             }
         };
 
-        if !announced {
+        if told != Told::Connected {
             log::info!("worker: manager_task — sending ReceiveStarted");
             if event_tx.send(Event::ReceiveStarted).await.is_err() {
                 return;
             }
-            announced = true;
+            told = Told::Connected;
         }
 
         let exit: PumpExit = loop {
@@ -834,7 +891,7 @@ async fn manager_task(
                     consecutive_failures,
                     reason,
                 );
-                announced = false;
+                told = Told::Trouble;
                 let text = match manager.last_identified_close_code().await {
                     Some(4409) => "this device's link was used elsewhere, still trying".to_string(),
                     _ => CONNECTION_ENDED.to_string(),
@@ -1128,6 +1185,16 @@ async fn handle_resolve_username(
     let _ = event_tx.send(Event::UsernameResolveResult { username: input, result }).await;
 }
 
+fn websocket_closed<S: std::error::Error>(e: &presage::Error<S>) -> bool {
+    match e {
+        presage::Error::ServiceError(ServiceError::WsClosing { .. }) => true,
+        presage::Error::MessageSenderError(e) => {
+            matches!(**e, MessageSenderError::ServiceError(ServiceError::WsClosing { .. }))
+        }
+        _ => false,
+    }
+}
+
 async fn handle_send(
     manager: &mut Manager<PddbStore, Registered>,
     send: InnerSend,
@@ -1215,7 +1282,17 @@ async fn handle_send(
             content_body.clone(),
             timestamp,
         ));
-        let outcome = send_fut.catch_unwind().await;
+        let limit = async {
+            futures_timer::Delay::new(SEND_LIMIT).await;
+            None
+        };
+        let outcome = futures_lite::future::or(async { Some(send_fut.catch_unwind().await) }, limit).await;
+        let Some(outcome) = outcome else {
+            log::warn!("worker/send: ts={} no answer within {:?}", timestamp, SEND_LIMIT);
+            let deadline = std::time::Instant::now() + pending_grace;
+            pending_unconfirmed_sends.insert(timestamp, (recipient, deadline));
+            return;
+        };
         let pipeline_ms = pipeline_start.elapsed().as_millis() as u64;
         if matches!(outcome, Ok(Ok(()))) {
             mark("send-returned", timestamp);
@@ -1289,9 +1366,8 @@ async fn handle_send(
                 return;
             }
             Ok(Err(e)) => {
-                let msg = format!("{e}");
-                log::warn!("worker/send: attempt {} Err: {}", attempt, msg);
-                let retryable = msg.to_lowercase().contains("websocket closing");
+                log::warn!("worker/send: attempt {} Err: {}", attempt, e);
+                let retryable = websocket_closed(&e);
                 if retryable && attempt < SEND_MAX_ATTEMPTS {
                     let delay = backoff_for(attempt);
                     log::info!(
@@ -1339,6 +1415,9 @@ async fn handle_send(
 }
 
 #[cfg(test)]
+fn network_is_up() -> bool { true }
+
+#[cfg(test)]
 mod account_test;
 #[cfg(test)]
 mod send_test;
@@ -1369,7 +1448,7 @@ mod tests {
         let (cmd_tx, cmd_rx) = async_channel::bounded(CHAN_CAP);
         let (event_tx, event_rx) = async_channel::bounded(CHAN_CAP);
         let store = PddbStore::with_mock_backend();
-        let handle = run_signal_worker(store, cmd_rx, event_tx);
+        let handle = run_signal_worker(store, network_is_up, cmd_rx, event_tx);
         (cmd_tx, event_rx, handle)
     }
 
@@ -1452,7 +1531,7 @@ mod tests {
 
         let (cmd_tx, cmd_rx) = async_channel::bounded(CHAN_CAP);
         let (event_tx, event_rx) = async_channel::bounded(CHAN_CAP);
-        let handle = run_signal_worker(PddbStore::new(backend), cmd_rx, event_tx);
+        let handle = run_signal_worker(PddbStore::new(backend), network_is_up, cmd_rx, event_tx);
 
         cmd_tx.send_blocking(Cmd::LinkDevice { device_name: "test".to_string() }).unwrap();
         match event_rx.recv_blocking().unwrap() {

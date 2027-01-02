@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -14,13 +15,14 @@ use presage::libsignal_service::proto::{
 };
 use presage::libsignal_service::protocol::{
     DeviceId, GenericSignedPreKey, IdentityKeyPair, IdentityKeyStore, InMemSignalProtocolStore, KeyPair,
-    KyberPreKeyRecord, KyberPreKeyStore, PreKeyBundle, ProtocolAddress, SenderCertificate, ServerCertificate,
-    SessionStore, SignedPreKeyRecord, SignedPreKeyStore, Timestamp, kem, message_encrypt,
-    process_prekey_bundle,
+    KyberPreKeyRecord, KyberPreKeyStore, PreKeyBundle, PreKeySignalMessage, ProtocolAddress,
+    SenderCertificate, ServerCertificate, SessionStore, SignedPreKeyRecord, SignedPreKeyStore, Timestamp,
+    kem, message_decrypt_prekey, message_encrypt, process_prekey_bundle,
 };
 use presage::libsignal_service::transport::{
     self, BasicAuth, HeaderMap, HttpClient, HttpError, HttpRequest, HttpResponse, WebSocketChannels, WsFrame,
 };
+use presage::model::contacts::Contact;
 use presage::store::{ContentsStore, StateStore, Store};
 use presage_store_pddb::{KvBackend, MockBackend};
 
@@ -29,6 +31,9 @@ use crate::msgreq::{GateOutcome, PendingMsg, RequestStore, gate_decision};
 
 const OWN: &str = "00000000-0000-4000-8000-000000000001";
 const PEER: &str = "00000000-0000-4000-8000-000000000003";
+const HANGS_UP: &str = "00000000-0000-4000-8000-000000000004";
+const NO_PROFILE_KEY: &str = "00000000-0000-4000-8000-00000000000a";
+const SILENT: &str = "00000000-0000-4000-8000-00000000000d";
 const GROUP_CREDENTIALS: &str = "/v1/certificate/auth/group";
 const PREKEY_COUNT: &str = "/v2/keys?identity=ACI";
 const PROFILE_KEYS: &str = "signal.profile_keys";
@@ -65,14 +70,17 @@ impl HttpClient for FakeServer {
     }
 }
 
-fn keys() -> Vec<u8> {
-    let mut rng = rand::rng();
-    let identity = IdentityKeyPair::generate(&mut rng);
-    let signed = KeyPair::generate(&mut rng);
-    let kyber = kem::KeyPair::generate(kem::KeyType::Kyber1024, &mut rng);
+async fn keys(phone: &mut InMemSignalProtocolStore) -> Vec<u8> {
+    let identity = phone.get_identity_key_pair().await.unwrap();
+    let signed = KeyPair::generate(&mut rand::rng());
     let sign = |b: &[u8]| identity.private_key().calculate_signature(b, &mut rand::rng()).unwrap();
     let b64 = |b: &[u8]| BASE64_STANDARD.encode(b);
-    let (s, k) = (signed.public_key.serialize(), kyber.public_key.serialize());
+    let kyber =
+        KyberPreKeyRecord::generate(kem::KeyType::Kyber1024, 1.into(), identity.private_key()).unwrap();
+    let (s, k) = (signed.public_key.serialize(), kyber.public_key().unwrap().serialize());
+    let record = SignedPreKeyRecord::new(1.into(), Timestamp::from_epoch_millis(0), &signed, &sign(&s));
+    phone.save_signed_pre_key(1.into(), &record).await.unwrap();
+    phone.save_kyber_pre_key(1.into(), &kyber).await.unwrap();
     serde_json::to_vec(&serde_json::json!({
         "identityKey": b64(&identity.identity_key().serialize()),
         "devices": [{
@@ -82,6 +90,30 @@ fn keys() -> Vec<u8> {
         }],
     }))
     .unwrap()
+}
+
+async fn first_message(phone: &mut InMemSignalProtocolStore, to: &str, body: &[u8]) -> Option<DataMessage> {
+    let body: serde_json::Value = serde_json::from_slice(body).unwrap();
+    let message = &body["messages"][0];
+    if message["type"] != 3 {
+        return None;
+    }
+    let sealed = BASE64_STANDARD.decode(message["content"].as_str().unwrap()).unwrap();
+    let mut text = message_decrypt_prekey(
+        &PreKeySignalMessage::try_from(&sealed[..]).unwrap(),
+        &ProtocolAddress::new(OWN.into(), DeviceId::new(2).unwrap()),
+        &ProtocolAddress::new(to.into(), DeviceId::new(1).unwrap()),
+        &mut phone.session_store,
+        &mut phone.identity_store,
+        &mut phone.pre_key_store,
+        &phone.signed_pre_key_store,
+        &mut phone.kyber_pre_key_store,
+        &mut rand::rng(),
+    )
+    .await
+    .unwrap();
+    text.truncate(text.iter().rposition(|b| *b == 0x80).unwrap());
+    Content::decode(&text[..]).unwrap().data_message
 }
 
 fn serve(
@@ -107,6 +139,7 @@ fn serve(
         });
     };
     let peer_profile = format!("/v1/profile/{PEER}/");
+    let mut phone = InMemSignalProtocolStore::new(IdentityKeyPair::generate(&mut rand::rng()), 1).unwrap();
     let mut batch = if name == "signed-in" { envelopes.lock().unwrap().pop_front() } else { None };
     while let Ok(frame) = from_client.recv_blocking() {
         let WsFrame::Binary(b) = frame else { continue };
@@ -118,9 +151,23 @@ fn serve(
         let req = msg.request.unwrap();
         let (verb, path) = (req.verb.unwrap(), req.path.unwrap());
         log.lock().unwrap().push(format!("{name} {verb} {path}"));
+        let hangs_up = format!("PUT /v1/messages/{HANGS_UP}");
+        if path.ends_with(HANGS_UP) && count(&log, &hangs_up) == 1 {
+            return;
+        }
+        if let Some(to) = path.strip_prefix("/v1/messages/") {
+            let to = to.split('?').next().unwrap();
+            if let Some(m) = block_on(first_message(&mut phone, to, &req.body.unwrap())) {
+                let (timer, version) = (m.expire_timer, m.expire_timer_version);
+                log.lock().unwrap().push(format!("to {to} timer {timer:?} version {version:?}"));
+            }
+        }
+        if path == format!("/v1/messages/{SILENT}") {
+            continue;
+        }
         let body = match path.as_str() {
             p if p.starts_with("/v1/messages/") => br#"{"needsSync":false}"#.to_vec(),
-            p if p.starts_with("/v2/keys/0") => keys(),
+            p if p.starts_with("/v2/keys/0") => block_on(keys(&mut phone)),
             p if p.starts_with("/v2/keys?") => br#"{"count":100,"pqCount":100}"#.to_vec(),
             p if p.starts_with(&peer_profile) => profile(),
             _ => Vec::new(),
@@ -313,18 +360,26 @@ async fn start(
     envelopes: Vec<Vec<Vec<u8>>>,
 ) -> (Log, Sender<WorkerOp>, Receiver<Event>) {
     let log = Log::default();
-    transport::set_http_client(Arc::new(FakeServer {
-        log: log.clone(),
-        envelopes: Arc::new(Mutex::new(envelopes.into())),
-    }));
+    let http = FakeServer { log: log.clone(), envelopes: Arc::new(Mutex::new(envelopes.into())) };
+    let (ops, events) = start_on(executor, store, Arc::new(http), network_is_up).await;
+    assert!(matches!(events.recv().await.unwrap(), Event::ReceiveStarted));
+    (log, ops, events)
+}
+
+async fn start_on(
+    executor: &'static LocalExecutor<'static>,
+    store: PddbStore,
+    http: Arc<dyn HttpClient + Send + Sync>,
+    network_up: fn() -> bool,
+) -> (Sender<WorkerOp>, Receiver<Event>) {
+    transport::set_http_client(http);
     transport::set_task_spawner(Box::new(|task| executor.spawn(task).detach()));
     presage::set_executor(executor);
     let manager = Manager::load_registered(store.clone()).await.unwrap();
     let (event_tx, events) = async_channel::bounded(16);
-    let ops = spawn_manager_task(executor, manager, store, event_tx);
+    let ops = spawn_manager_task(executor, manager, store, network_up, event_tx);
     ops.send(WorkerOp::StartReceive).await.unwrap();
-    assert!(matches!(events.recv().await.unwrap(), Event::ReceiveStarted));
-    (log, ops, events)
+    (ops, events)
 }
 
 fn on_big_stack<F: Future<Output = ()> + 'static>(test: fn(&'static LocalExecutor<'static>) -> F) {
@@ -355,6 +410,34 @@ async fn two_sends(executor: &'static LocalExecutor<'static>) {
     assert_eq!(count(&log, &format!("PUT /v1/messages/{PEER}")), 2, "two sends, two messages");
     assert_eq!(count(&log, "ack 7"), 2, "both frames are answered");
     assert_eq!(count(&log, "signed-in open"), 1, "one connection");
+}
+
+#[test]
+fn a_send_is_tried_again_when_the_connection_closes() { on_big_stack(closed_connection); }
+
+async fn closed_connection(executor: &'static LocalExecutor<'static>) {
+    let mut store = linked_store().await;
+    store.upsert_profile_key(&HANGS_UP.parse().unwrap(), ProfileKey::create([1; 32])).await.unwrap();
+    let (log, ops, events) = start(executor, store, vec![]).await;
+    let send = InnerSend { recipient: HANGS_UP.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    let event = next_event(&events).await;
+    assert!(matches!(event, Event::SendComplete { timestamp: 1 }), "unexpected event: {event:?}");
+
+    println!("{}", log.lock().unwrap().join("\n"));
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{HANGS_UP}")), 2, "the closed one and the next");
+}
+
+#[test]
+fn only_a_closed_websocket_counts_as_one() {
+    type Error = presage::Error<presage_store_pddb::Error>;
+    let closing = || ServiceError::WsClosing { reason: "test" };
+    let network = || ServiceError::HttpTransport(HttpError::Network("Websocket closing: test".into()));
+    assert!(websocket_closed(&Error::ServiceError(closing())));
+    assert!(websocket_closed(&Error::from(MessageSenderError::ServiceError(closing()))));
+    assert!(!websocket_closed(&Error::ServiceError(network())));
+    assert!(!websocket_closed(&Error::from(MessageSenderError::ServiceError(network()))));
+    assert!(!websocket_closed(&Error::Timeout));
 }
 
 #[cfg(feature = "timing-marks")]
@@ -535,7 +618,7 @@ async fn logout_in_the_pause(_: &'static LocalExecutor<'static>) {
     let (event_tx, events) = async_channel::bounded(16);
     let http =
         Arc::new(FakeServer { log: Log::default(), envelopes: Arc::new(Mutex::new(envelopes.into())) });
-    let run = move || worker_main(store, http, cmd_rx, event_tx);
+    let run = move || worker_main(store, http, network_is_up, cmd_rx, event_tx);
     let worker = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(run).unwrap();
     assert!(matches!(next_event(&events).await, Event::LinkComplete { .. }));
     cmds.send(Cmd::StartReceive).await.unwrap();
@@ -593,7 +676,7 @@ async fn plain_numbers(_: &'static LocalExecutor<'static>) {
     let http = Arc::new(FakeServer { log: Log::default(), envelopes });
     let (cmds, cmd_rx) = async_channel::bounded(16);
     let (event_tx, events) = async_channel::bounded(16);
-    let run = move || worker_main(store, http, cmd_rx, event_tx);
+    let run = move || worker_main(store, http, network_is_up, cmd_rx, event_tx);
     let worker = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(run).unwrap();
     match next_event(&events).await {
         Event::LinkComplete { phone, .. } => assert_eq!(phone, "+15555550100"),
@@ -608,6 +691,102 @@ async fn plain_numbers(_: &'static LocalExecutor<'static>) {
     cmds.send(Cmd::Logout).await.unwrap();
     while !matches!(next_event(&events).await, Event::LoggedOut) {}
     worker.join().unwrap();
+}
+
+struct Unreachable {
+    server: FakeServer,
+    reachable: fn() -> bool,
+}
+
+#[async_trait::async_trait(?Send)]
+impl HttpClient for Unreachable {
+    async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        self.server.execute(request).await
+    }
+
+    async fn connect_websocket(
+        &self,
+        url: url::Url,
+        headers: HeaderMap,
+        auth: Option<BasicAuth>,
+    ) -> Result<WebSocketChannels, HttpError> {
+        if !(self.reachable)() {
+            self.server.log.lock().unwrap().push("no connection".into());
+            return Err(HttpError::Network("DNS failure".into()));
+        }
+        self.server.connect_websocket(url, headers, auth).await
+    }
+}
+
+fn unreachable(reachable: fn() -> bool) -> (Log, Arc<Unreachable>) {
+    let log = Log::default();
+    let server = FakeServer { log: log.clone(), envelopes: Default::default() };
+    (log, Arc::new(Unreachable { server, reachable }))
+}
+
+#[test]
+fn a_start_before_the_network_connects_when_it_comes_up() { on_big_stack(network_comes_up); }
+
+async fn network_comes_up(executor: &'static LocalExecutor<'static>) {
+    static UP: AtomicBool = AtomicBool::new(false);
+    let up = || UP.load(Ordering::Relaxed);
+    let (log, http) = unreachable(up);
+    let (_ops, events) = start_on(executor, linked_store().await, http, up).await;
+    wait_for(&log, "no connection", 4).await;
+    assert!(events.is_empty(), "nothing is said while the network is not up yet");
+
+    UP.store(true, Ordering::Relaxed);
+    let came_up = Instant::now();
+    assert!(matches!(next_event(&events).await, Event::ReceiveStarted));
+    assert!(came_up.elapsed() < Duration::from_secs(2), "the pause of 3.4 s was waited out");
+}
+
+#[test]
+fn a_failure_with_the_network_up_is_told_and_waits_its_pause() { on_big_stack(server_unreachable); }
+
+async fn server_unreachable(executor: &'static LocalExecutor<'static>) {
+    let (log, http) = unreachable(|| false);
+    let (_ops, events) = start_on(executor, linked_store().await, http, network_is_up).await;
+    assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == NOT_CONNECTED));
+    let started = Instant::now();
+    wait_for(&log, "no connection", 3).await;
+    assert!(started.elapsed() > Duration::from_millis(2400), "1 s and 1.5 s between the tries");
+    assert!(events.is_empty(), "it is told once");
+}
+
+#[test]
+fn a_failure_after_the_network_came_up_is_told() { on_big_stack(network_up_server_unreachable); }
+
+async fn network_up_server_unreachable(executor: &'static LocalExecutor<'static>) {
+    static UP: AtomicBool = AtomicBool::new(false);
+    let (log, http) = unreachable(|| false);
+    let (_ops, events) = start_on(executor, linked_store().await, http, || UP.load(Ordering::Relaxed)).await;
+    wait_for(&log, "no connection", 3).await;
+    assert!(events.is_empty(), "nothing is said while the network is not up yet");
+    UP.store(true, Ordering::Relaxed);
+    assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == NOT_CONNECTED));
+}
+
+#[test]
+fn a_network_that_comes_up_unseen_does_not_hide_the_failure() { on_big_stack(network_up_unseen); }
+
+async fn network_up_unseen(executor: &'static LocalExecutor<'static>) {
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let up = || ASKED.fetch_add(1, Ordering::Relaxed) >= 3;
+    let (log, http) = unreachable(|| false);
+    let (_ops, events) = start_on(executor, linked_store().await, http, up).await;
+    assert!(matches!(next_event(&events).await, Event::ReceiveError(t) if t == NOT_CONNECTED));
+    assert_eq!(count(&log, "no connection"), 2, "a try without the network and one with it");
+}
+
+#[test]
+fn without_a_network_the_ninth_failure_is_told() {
+    let told_at = |told, offline| (1..=20).find(|n| tells_failure(told, offline, *n));
+    assert_eq!(told_at(Told::Nothing, true), Some(9));
+    assert_eq!(told_at(Told::Nothing, false), Some(1));
+    assert_eq!(told_at(Told::Connected, true), Some(1), "a lost connection is told at once");
+    assert_eq!(told_at(Told::Trouble, true), None, "it is told once");
+    assert_eq!(told_at(Told::Trouble, false), None);
 }
 
 const PNI_KYBER: &str = "signal.protocol.pni.kyber_prekey";
@@ -1154,4 +1333,56 @@ async fn damaged_sender_key(executor: &'static LocalExecutor<'static>) {
     let sealed = group_encrypt(&mut keys, &peer, group, b"to the group", &mut rng).await.unwrap();
     let opened = group_decrypt(sealed.serialized(), &mut store.aci_protocol_store(), &peer).await;
     assert_eq!(opened.unwrap(), b"to the group");
+}
+
+#[test]
+fn a_message_to_a_contact_carries_the_stored_timer_and_its_version() {
+    on_big_stack(|e| sent_timer(e, Some((60, 3)), "timer Some(60) version Some(3)"));
+}
+
+#[test]
+fn a_message_to_someone_without_a_contact_record_carries_no_timer() {
+    on_big_stack(|e| sent_timer(e, None, "timer None version Some(0)"));
+}
+
+fn contact(uuid: &str, expire_timer: u32, expire_timer_version: u32) -> Contact {
+    Contact {
+        uuid: uuid.parse().unwrap(),
+        phone_number: None,
+        name: "Bill".into(),
+        verified: Default::default(),
+        profile_key: vec![],
+        expire_timer,
+        expire_timer_version,
+        inbox_position: 0,
+        avatar: None,
+    }
+}
+
+async fn sent_timer(executor: &'static LocalExecutor<'static>, stored: Option<(u32, u32)>, expected: &str) {
+    let mut store = linked_store().await;
+    if let Some((timer, version)) = stored {
+        store.save_contact(&contact(NO_PROFILE_KEY, timer, version)).await.unwrap();
+    }
+    let (log, ops, events) = start(executor, store, vec![]).await;
+    let send = InnerSend { recipient: NO_PROFILE_KEY.into(), body: "hi".into(), timestamp: 1 };
+    ops.send(WorkerOp::Send(send)).await.unwrap();
+    assert!(matches!(next_event(&events).await, Event::SendComplete { timestamp: 1 }));
+
+    println!("{}", log.lock().unwrap().join("\n"));
+    assert_eq!(count(&log, &format!("to {NO_PROFILE_KEY} {expected}")), 1);
+}
+
+#[test]
+fn a_send_without_an_answer_ends_and_the_next_one_goes_out() { on_big_stack(send_without_answer); }
+
+async fn send_without_answer(executor: &'static LocalExecutor<'static>) {
+    let (log, ops, events) = start(executor, linked_store().await, vec![]).await;
+    let send = |recipient: &str, timestamp| {
+        WorkerOp::Send(InnerSend { recipient: recipient.into(), body: "hi".into(), timestamp })
+    };
+    ops.send(send(SILENT, 1)).await.unwrap();
+    ops.send(send(PEER, 2)).await.unwrap();
+    assert!(matches!(next_event(&events).await, Event::SendComplete { timestamp: 2 }));
+    assert_eq!(count(&log, &format!("PUT /v1/messages/{SILENT}")), 1, "sent once");
 }

@@ -127,6 +127,9 @@ SENT". Any other error is reported at once.
   pauses, after 20 failures every two minutes, and at once when the user
   sends. A connect that gets no answer is given up after two minutes for
   each address of the server.
+  Until the network service has had its first address since the boot, a
+  pause ends within a second of that address, and the app is told only
+  after nine failures.
 - Signal refuses the device (it was removed, or was offline too long):
   the worker tries every ten minutes and the app says so.
 - A panic in the Signal task: the worker logs the place, reports "Signal

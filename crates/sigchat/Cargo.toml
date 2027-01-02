@@ -77,4 +77,5 @@ presage = { git = "https://github.com/whisperfish/presage", rev = "600c4ed" }
 [target.'cfg(target_os = "xous")'.dependencies]
 getrandom = { version = "0.3", default-features = false }
 
+net = { path = "../../../xous-core/services/net" }
 trng = { path = "../../../xous-core/services/trng" }
