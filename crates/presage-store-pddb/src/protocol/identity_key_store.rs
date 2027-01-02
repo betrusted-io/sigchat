@@ -32,12 +32,8 @@ impl IdentityKeyStore for PddbProtocolStore {
     }
 
     async fn get_local_registration_id(&self) -> Result<u32, SignalProtocolError> {
-        let data = self
-            .store
-            .load_registration_data()
-            .await
-            .map_err(|e| SignalProtocolError::InvalidState("get_local_registration_id", e.to_string()))?
-            .ok_or_else(|| {
+        let data =
+            self.store.load_registration_data().await.map_err(protocol_backend_err)?.ok_or_else(|| {
                 SignalProtocolError::InvalidState("get_local_registration_id", "no registration data".into())
             })?;
         Ok(data.registration_id)

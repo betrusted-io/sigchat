@@ -68,9 +68,8 @@ the kernel fork, xous-core.
 
 1. A reader thread (`xous-net-bridge/src/ws_pump.rs`) takes a frame from
    the TLS connection to `chat.signal.org` and puts it in a channel.
-2. libsignal-service decodes the envelope and acknowledges it to the
-   server. This happens before the message is decrypted, so a crash at
-   this point can lose it.
+2. libsignal-service decodes the envelope. The server is not told yet
+   that it has arrived.
 3. presage has libsignal decrypt it and passes it on. It stores what it
    learns about the sender (contact, profile key, group), not the
    message.
@@ -83,6 +82,23 @@ the kernel fork, xous-core.
    sender since the start is held for up to five seconds while the
    profile is fetched. A sender you have not accepted goes to the
    message requests, of which at most 20 are kept.
+7. When nothing has arrived for a second, when the server says that its
+   queue is empty, or when a message that can be read brings those that
+   wait to 30 or more, the worker writes the changed sessions and group
+   keys to the PDDB and then acknowledges the messages
+   (`save_and_answer`). It does the same when the connection ends. It
+   waits while a message is still in step 3, where a new group is
+   fetched over the network. The server deletes a message only when it is
+   acknowledged. If the save fails, or if the storage failed while a
+   message was decrypted, the worker answers with an error and the server
+   keeps the message. What the storage failed on is also taken back in
+   memory, so that it can be read when it comes again with the next
+   connection. A message that was read before is then refused by
+   libsignal as a duplicate, as long as its session was saved or is still
+   in memory. After a stop before the save it is shown again. Once the
+   storage has failed on a message, a later one that cannot be decrypted
+   stays on the server too until the next connection: it may need the
+   group key that came with the first.
 
 The main loop keeps up to five messages for each conversation in memory
 and 50 in all, and up to five for each open message request. At a limit
@@ -132,10 +148,25 @@ SENT". Any other error is reported at once.
   after nine failures.
 - Signal refuses the device (it was removed, or was offline too long):
   the worker tries every ten minutes and the app says so.
+- The storage failed while a message was decrypted: the server keeps the
+  message, but sends it again only on a new connection. So the worker
+  opens one as soon as the old one is a minute old, no message is in
+  hand and nothing has arrived for a second. Each time a message stays
+  again, it waits twice as long, up to an hour. The pause is a minute
+  again once the server says that its queue is empty, or the connection
+  ends, and nothing has stayed on it. The app is not told. A message
+  that was read and only could not be saved does not count as one that
+  stayed: it waits for the next connection that comes anyway. If a
+  record can never be read, such as a contact's key on a damaged page,
+  this goes on once an hour for as long as the server keeps the message.
+  libsignal keeps the keys of a contact's last five turns in a
+  conversation. If more have passed meanwhile, the message cannot be
+  read any more; it is acknowledged and lost.
 - A panic in the Signal task: the worker logs the place, reports "Signal
   stopped", and starts the task again after a pause that grows from 2
-  seconds to 5 minutes. What the task had acknowledged and not yet
-  handed on is lost. A panic inside a send only fails that message.
+  seconds to 5 minutes. The message in hand at that moment is
+  acknowledged, even if the save just before failed, and is lost. A
+  panic inside a send only fails that message.
 
 ## What is stored
 
@@ -166,19 +197,34 @@ only delete them with a wipe.
 A session, a prekey or a sender certificate that does not decode, as an
 interrupted write can leave it, is logged and read as absent, so that a
 new one can be made. Reading does not delete it. An error of the PDDB
-stays an error, and so does a damaged registration or identity key.
+stays an error, and so does a damaged registration or identity key. A
+message from a contact whose stored key does not decode is acknowledged
+and lost. If that key is on a page that cannot be read, or if the
+registration does not decode, the message stays on the server. Nothing
+can be sent to a contact whose key does not decode or cannot be read.
 
 When you change this:
 
 - A linked device holds data in these formats. A change to a dictionary
   name, a key or an encoding has to read what is already there, or users
   must link again.
-- Session state is kept in memory first. It is written after a send,
-  when the server says that its queue is empty, and when nothing has
-  arrived for a second. A power cut before that loses what came since.
-  A write that fails is tried again at the next of these moments. The
-  idle one comes only while the receive stream is open, and after it
-  has failed too, at most once a minute.
+- Session state, group keys and the use of a prekey are kept in memory
+  first. They are written after a send that the server accepted, when it
+  says that its queue is empty, when nothing has arrived for a second,
+  when 30 messages wait to be acknowledged, and when the connection
+  ends. After a power cut before that, the server sends the messages
+  again. A write that fails is tried again at the next of these moments,
+  and after a failure outside a send at most once a minute.
+- The order is group keys, sessions, prekeys. A group key comes with a
+  message that changes a session, and a used prekey is needed until its
+  session is stored. So a group key that cannot be written holds back
+  the sessions of its sender, and the prekeys wait too. After a stop in
+  between, a message that is sent again finds what it needs or is a
+  duplicate. A stop between the last two leaves a used one-time prekey
+  in storage for good.
+- A send does not wait for a message that is still being handled. It
+  writes the session of that message too, and a power cut before the
+  message is shown loses it.
 - During a send, writes are collected and made at the end, or dropped if
   the send fails. Session state is the exception: it stays in memory and
   is written at the next of the moments above.

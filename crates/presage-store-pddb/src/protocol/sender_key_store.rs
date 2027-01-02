@@ -1,14 +1,28 @@
+use std::collections::HashMap;
+use std::sync::MutexGuard;
+
 use async_trait::async_trait;
 use presage::libsignal_service::prelude::Uuid;
 use presage::libsignal_service::protocol::{
     ProtocolAddress, SenderKeyRecord, SenderKeyStore, SignalProtocolError,
 };
 
-use super::{PddbProtocolStore, dict_sender_key, protocol_backend_err};
+use super::{IdentityType, PddbProtocolStore, dict_sender_key, protocol_backend_err};
 use crate::get_or_absent;
+
+pub(crate) type NewSenderKeys = HashMap<(IdentityType, String), Vec<u8>>;
 
 fn sender_key_key(address: &ProtocolAddress, distribution_id: Uuid) -> String {
     format!("{}.{}.{}", address.name(), u32::from(address.device_id()), distribution_id.simple())
+}
+
+impl PddbProtocolStore {
+    fn new_sender_keys(&self) -> Result<MutexGuard<'_, NewSenderKeys>, SignalProtocolError> {
+        self.store
+            .new_sender_keys
+            .lock()
+            .map_err(|_| SignalProtocolError::InvalidState("new sender keys", "poisoned".into()))
+    }
 }
 
 #[async_trait(?Send)]
@@ -19,10 +33,10 @@ impl SenderKeyStore for PddbProtocolStore {
         distribution_id: Uuid,
         record: &SenderKeyRecord,
     ) -> Result<(), SignalProtocolError> {
-        let dict = dict_sender_key(self.identity);
-        let key = sender_key_key(sender, distribution_id);
+        let key = (self.identity, sender_key_key(sender, distribution_id));
         let bytes = record.serialize()?;
-        self.store.backend.put(&dict, &key, &bytes).map_err(protocol_backend_err)
+        self.new_sender_keys()?.insert(key, bytes);
+        Ok(())
     }
 
     async fn load_sender_key(
@@ -30,9 +44,12 @@ impl SenderKeyStore for PddbProtocolStore {
         sender: &ProtocolAddress,
         distribution_id: Uuid,
     ) -> Result<Option<SenderKeyRecord>, SignalProtocolError> {
+        let key = (self.identity, sender_key_key(sender, distribution_id));
+        if let Some(bytes) = self.new_sender_keys()?.get(&key) {
+            return SenderKeyRecord::deserialize(bytes).map(Some);
+        }
         let dict = dict_sender_key(self.identity);
-        let key = sender_key_key(sender, distribution_id);
-        get_or_absent(&*self.store.backend, &dict, &key, SenderKeyRecord::deserialize)
+        get_or_absent(&*self.store.backend, &dict, &key.1, SenderKeyRecord::deserialize)
             .map_err(protocol_backend_err)
     }
 }

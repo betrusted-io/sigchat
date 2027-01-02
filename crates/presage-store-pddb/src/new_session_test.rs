@@ -3,12 +3,13 @@ use std::time::SystemTime;
 
 use futures_lite::future::block_on;
 use presage::libsignal_service::pre_keys::KyberPreKeyStoreExt;
+use presage::libsignal_service::prelude::Uuid;
 use presage::libsignal_service::protocol::*;
 use presage::store::{StateStore, Store};
 
-use crate::protocol::{dict_kyber_meta, dict_kyber_prekey, dict_session};
+use crate::protocol::{dict_kyber_meta, dict_kyber_prekey, dict_sender_key, dict_session};
 use crate::tests::fixture_registration;
-use crate::{Error, IdentityType, KvBackend, MockBackend, PddbProtocolStore, PddbStore};
+use crate::{Error, IdentityType, KvBackend, MockBackend, PddbProtocolStore, PddbStore, is_backend_error};
 
 const PEER: &str = "00000000-0000-4000-8000-000000000003";
 
@@ -151,6 +152,114 @@ fn after_a_stop_at_any_change_a_new_conversation_can_be_read() {
                 assert!(block_on(keys.get_pre_key(1.into())).is_err());
                 break;
             }
+        }
+    }
+}
+
+#[test]
+fn a_message_taken_back_can_be_read_again() { block_on(taken_back()); }
+
+async fn taken_back() {
+    let records = Arc::new(MockBackend::new());
+    let [first, second] = first_messages(&records, false).await;
+    let store = PddbStore::new_buffering(records.clone());
+    let keys = store.aci_protocol_store();
+    store.message_arrives().unwrap();
+    assert_eq!(open(&keys, &first).await.unwrap(), "first");
+    let (peer, group, mut rng) = (address(PEER), Uuid::from_u128(7), rand::rng());
+    create_sender_key_distribution_message(&peer, group, &mut keys.clone(), &mut rng).await.unwrap();
+    store.take_back_message().unwrap();
+    assert_eq!(store.flush_sessions().unwrap(), 0, "nothing is left to write");
+    assert!(records.list_keys(&dict_sender_key(IdentityType::Aci)).unwrap().is_empty());
+    assert!(keys.get_pre_key(1.into()).await.is_ok(), "the prekey is not used");
+
+    assert_eq!(open(&keys, &first).await.unwrap(), "first");
+    store.message_arrives().unwrap();
+    assert_eq!(open(&keys, &second).await.unwrap(), "second");
+    store.take_back_message().unwrap();
+    assert_eq!(store.flush_sessions().unwrap(), 1, "the message before it stays read");
+    let restarted = PddbStore::new_buffering(records).aci_protocol_store();
+    for keys in [keys, restarted] {
+        assert!(matches!(open(&keys, &first).await, Err(SignalProtocolError::DuplicatedMessage(..))));
+        assert_eq!(open(&keys, &second).await.unwrap(), "second");
+    }
+}
+
+async fn open_group(
+    store: &PddbStore,
+    first: &PreKeySignalMessage,
+    group_key: &SenderKeyDistributionMessage,
+    sealed: &SenderKeyMessage,
+) -> Result<Vec<u8>, SignalProtocolError> {
+    let (peer, mut keys) = (address(PEER), store.aci_protocol_store());
+    if open(&keys, first).await.is_ok() {
+        process_sender_key_distribution_message(&peer, group_key, &mut keys).await?;
+    }
+    group_decrypt(sealed.serialized(), &mut keys, &peer).await
+}
+
+#[test]
+fn a_group_message_can_be_read_once_a_message_taken_back_is() { block_on(group_behind_taken_back()); }
+
+async fn group_behind_taken_back() {
+    let (peer, group, mut rng) = (address(PEER), Uuid::from_u128(7), rand::rng());
+    let records = Arc::new(MockBackend::new());
+    let [first, _] = first_messages(&records, false).await;
+    let mut sender = InMemSignalProtocolStore::new(IdentityKeyPair::generate(&mut rng), 1).unwrap();
+    let group_key =
+        create_sender_key_distribution_message(&peer, group, &mut sender, &mut rng).await.unwrap();
+    let hi = group_encrypt(&mut sender, &peer, group, b"hi", &mut rng).await.unwrap();
+
+    let store = PddbStore::new(records);
+    let mut keys = store.aci_protocol_store();
+    store.message_arrives().unwrap();
+    assert_eq!(open(&keys, &first).await.unwrap(), "first");
+    process_sender_key_distribution_message(&peer, &group_key, &mut keys).await.unwrap();
+    store.take_back_message().unwrap();
+    let error = group_decrypt(hi.serialized(), &mut keys, &peer).await.unwrap_err();
+    assert!(!is_backend_error(&error), "the group key is missing, no fault of the storage: {error}");
+    assert_eq!(open_group(&store, &first, &group_key, &hi).await.unwrap(), b"hi");
+}
+
+#[test]
+fn after_a_stop_at_any_change_a_new_group_can_be_read() { block_on(stops_in_a_group()); }
+
+async fn stops_in_a_group() {
+    let (peer, group, mut rng) = (address(PEER), Uuid::from_u128(7), rand::rng());
+    for changes in 0.. {
+        let records = Arc::new(MockBackend::new());
+        let [first, _] = first_messages(&records, false).await;
+        let mut sender = InMemSignalProtocolStore::new(IdentityKeyPair::generate(&mut rng), 1).unwrap();
+        let group_key =
+            create_sender_key_distribution_message(&peer, group, &mut sender, &mut rng).await.unwrap();
+        let hi = group_encrypt(&mut sender, &peer, group, b"hi", &mut rng).await.unwrap();
+        let next = group_encrypt(&mut sender, &peer, group, b"next", &mut rng).await.unwrap();
+
+        let backend = Arc::new(StopsAfter {
+            records: records.clone(),
+            changes_left: Mutex::new(changes),
+            stopped: Mutex::new(false),
+        });
+        let store = PddbStore::new_buffering(backend.clone());
+        let shown = open_group(&store, &first, &group_key, &hi).await.is_ok();
+        let count = |dict: String| records.list_keys(&dict).unwrap().len();
+        assert_eq!(count(dict_sender_key(IdentityType::Aci)), 0, "nothing is written before the save");
+        let saved = store.flush_sessions().is_ok();
+
+        let restarted = PddbStore::new_buffering(records.clone());
+        let written = count(dict_sender_key(IdentityType::Aci)) == 1;
+        match open_group(&restarted, &first, &group_key, &hi).await {
+            Ok(text) => assert!(text == b"hi" && !written, "stopped after {changes}"),
+            Err(SignalProtocolError::DuplicatedMessage(..)) => {
+                assert!(shown && written, "stopped after {changes}")
+            }
+            Err(e) => panic!("stopped after {changes}: {e}"),
+        }
+        let mut keys = restarted.aci_protocol_store();
+        assert_eq!(group_decrypt(next.serialized(), &mut keys, &peer).await.unwrap(), b"next");
+        if !*backend.stopped.lock().unwrap() {
+            assert!(shown && saved && written);
+            break;
         }
     }
 }

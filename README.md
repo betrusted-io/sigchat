@@ -136,6 +136,13 @@ The [table](#what-it-does-today) names more limits, such as groups.
   At a limit a new message pushes out the oldest read one, or the oldest
   unread one if none is read. Your own count as read, so one of them can
   go before its delivered mark has come.
+- Every message through a fault or a power cut. One that arrives just
+  before the power fails should be sent again by Signal's server after
+  the restart; that was tried only on a computer, with a stand-in for
+  the server. If the power fails right after a message of yours shows as
+  sent, the other person may not be able to read your next ones. And
+  when the Signal part of sigchat stops on a fault, the message that it
+  was handling is lost.
 - Long messages. By the source, the part of a message that does not fit
   on one screen is not drawn, and nothing marks the cut. That has not
   been tried.
