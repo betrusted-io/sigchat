@@ -1,6 +1,9 @@
 use std::fmt;
+use std::sync::MutexGuard;
 
+use presage::libsignal_service::protocol::SignalProtocolError;
 use serde::{Deserialize, Serialize};
+use used_keys::UsedKeys;
 
 use crate::PddbStore;
 
@@ -31,6 +34,13 @@ pub struct PddbProtocolStore {
 
 impl PddbProtocolStore {
     pub(crate) fn new(store: PddbStore, identity: IdentityType) -> Self { Self { store, identity } }
+
+    fn used_keys(&self) -> Result<MutexGuard<'_, UsedKeys>, SignalProtocolError> {
+        self.store
+            .used_keys
+            .lock()
+            .map_err(|_| SignalProtocolError::InvalidState("used keys", "poisoned".into()))
+    }
 }
 
 pub(crate) fn dict_session(identity: IdentityType) -> String {
@@ -72,6 +82,7 @@ mod sender_key_store;
 pub(crate) mod session_store;
 mod session_store_ext;
 mod signed_pre_key_store;
+pub(crate) mod used_keys;
 
 impl presage::libsignal_service::protocol::ProtocolStore for PddbProtocolStore {}
 

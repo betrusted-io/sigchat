@@ -413,6 +413,24 @@ struct KeptState {
     receiving: bool,
     fetched_or_failed: std::collections::HashSet<presage::libsignal_service::prelude::Uuid>,
     pending_unconfirmed_sends: PendingSends,
+    next_save: Option<std::time::Instant>,
+}
+
+impl KeptState {
+    fn save(&mut self, store: &PddbStore, when: &str) {
+        let now = std::time::Instant::now();
+        if self.next_save.is_some_and(|next| now < next) {
+            return;
+        }
+        match store.flush_sessions() {
+            Ok(0) => {}
+            Ok(n) => log::info!("worker: {when}, wrote {n} session(s)"),
+            Err(e) => {
+                log::warn!("worker: {when}, flush_sessions failed: {e}");
+                self.next_save = Some(now + SESSION_WRITE_RETRY);
+            }
+        }
+    }
 }
 
 fn restart_delay(panics: u32) -> Duration { Duration::from_secs(1 << panics.min(16)).min(MAX_RESTART_DELAY) }
@@ -436,6 +454,7 @@ async fn restart_after_panic(
         panics = if started.elapsed() > MAX_RESTART_DELAY { 1 } else { panics + 1 };
         let delay = restart_delay(panics);
         log::error!("worker: manager_task panicked (panic #{}), restart in {:?}", panics, delay);
+        kept.save(&store, "stopped by a panic");
         let text = format!("Signal stopped, starting it again in {} s", delay.as_secs());
         let _ = event_tx.send(Event::ReceiveError(text)).await;
 
@@ -498,8 +517,6 @@ async fn manager_task(
     let mut offline_reported = false;
 
     let mut kept_stream = None;
-
-    let mut next_session_write = std::time::Instant::now();
 
     let mut pending_profile_fetches: Vec<(presage::libsignal_service::prelude::Uuid, [u8; 32])> = Vec::new();
 
@@ -702,16 +719,7 @@ async fn manager_task(
                     }
                 }
                 _ = futures_timer::Delay::new(std::time::Duration::from_secs(1)).fuse() => {
-                    let now = std::time::Instant::now();
-                    if store.session_dirty_len() > 0 && now >= next_session_write {
-                        match store.flush_sessions() {
-                            Ok(n) => log::info!("worker: stream idle 1s, wrote {} session(s)", n),
-                            Err(e) => {
-                                log::warn!("worker: flush_sessions while idle failed: {}", e);
-                                next_session_write = now + SESSION_WRITE_RETRY;
-                            }
-                        }
-                    }
+                    kept.save(&store, "stream idle 1s");
                     if !pending_profile_fetches.is_empty() {
                         log::info!(
                             "worker/profile: drain triggered by arrival ({} pending fetch(es), \
@@ -729,6 +737,7 @@ async fn manager_task(
         } else {
             log::info!("worker: manager_task — dropping receive stream");
             drop(stream);
+            kept.save(&store, "receive stream ended");
         }
 
         if !pending_profile_fetches.is_empty() {

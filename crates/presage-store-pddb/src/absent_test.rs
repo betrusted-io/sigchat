@@ -352,7 +352,7 @@ fn a_storage_error_stays_an_error_and_nothing_is_written() {
         assert!(keys.signed_prekey_id().await.is_err());
         assert!(keys.last_resort_kyber_prekey_id().await.is_err());
         assert!(keys.save_pre_key(3.into(), &PreKeyRecord::new(3.into(), &pair)).await.is_err());
-        assert!(keys.remove_pre_key(3.into()).await.is_err());
+        keys.remove_pre_key(3.into()).await.unwrap();
     });
     assert!(store.flush_sessions().is_err());
     assert_eq!(store.session_dirty_len(), 1, "the session is still to be written");
