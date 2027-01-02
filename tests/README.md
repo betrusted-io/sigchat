@@ -82,8 +82,8 @@ right version of Renode.
   and Xous asks for the unlock PIN.
 - `sigchat-pddb-unlock` goes on from there: it lets Xous format the
   storage, sets an unlock PIN, types it and waits until the storage is
-  open. Its image has a storage area of 8 MiB, so that this takes less
-  time.
+  open and sigchat has looked in it for an account. Its image has a
+  storage area of 8 MiB, so that this takes less time.
 
 Both fail if any process panics. Neither links an account.
 

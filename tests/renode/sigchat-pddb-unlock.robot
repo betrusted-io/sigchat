@@ -76,6 +76,7 @@ Answer Format Prompt With Okay
 *** Test Cases ***
 Should Unlock The PDDB On First Boot
     Create Sigchat Ci Machine     sigchat-pddb-unlock
+    Register Failing Uart String    worker: load_registered gave up
     Wait For Line On Uart     sigchat: starting
     Wait For Line On Uart     sigchat: store=PDDB (real)
     Wait For Line On Uart     sigchat: worker started
@@ -103,6 +104,7 @@ Should Unlock The PDDB On First Boot
     Wait For Line On Uart     Erasing the PDDB region
     Wait For Line On Uart     PDDB mount operation finished successfully    timeout=${FORMAT_TIMEOUT}
     Wait For Line On Uart     _|TT|_PDDB.MOUNTED,_|TE|_    timeout=${FORMAT_TIMEOUT}
+    Wait For Line On Uart     worker: load_registered: not registered yet
 
     Console Log Should Be Clean And Contain
     ...                       sigchat: store=PDDB (real)

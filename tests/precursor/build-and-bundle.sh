@@ -12,7 +12,6 @@ if [[ -z "${GIT_DESCRIBE:-}" || -z "${GIT_REV:-}" ]]; then
 fi
 GIT_DESCRIBE="${GIT_DESCRIBE:-v0.9.8-791-gc707f9d8}"
 GIT_REV="${GIT_REV:-c707f9d8}"
-export XOUS_EXTRA_LOCALES="${XOUS_EXTRA_LOCALES:-$REPO_ROOT/locales}"
 
 if [[ ! -d "$XOUS_CORE_DIR" ]]; then
     echo "ERROR: xous-core not found at $XOUS_CORE_DIR" >&2

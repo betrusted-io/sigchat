@@ -53,10 +53,6 @@ futures-timer = { git = "https://github.com/async-rs/futures-timer", rev = "07db
 git = "https://github.com/betrusted-io/ring-xous"
 rev = "5f86cb10bebd521a45fb3abb06995200aeda2948"
 
-[patch.crates-io.usb-device]
-git = "https://github.com/betrusted-io/usb-device.git"
-rev = "7ab6ba8120f3d7b6e0904a7ef33e27e192617fe9"
-
 [patch.crates-io.curve25519-dalek]
 git = "https://github.com/tunnell/curve25519-dalek"
 rev = "1d8cf48a484db9628cf56eff0a6cd0f8d48f3b79"

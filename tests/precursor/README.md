@@ -53,6 +53,7 @@ The recording ends when the Pi restarts. Start it again the same way.
 | `preflight.sh` | looks at the rig and changes nothing |
 | `flash-via-pi.sh` | copies the image to the Pi and flashes it from there |
 | `flash-direct.sh` | flashes over a USB cable from this computer |
+| `image-check.sh` | the checks of hash and size that both flash scripts run first |
 | `watch-uart.sh` | shows the serial log, masked with `mask.sh` |
 | `device-test.sh` | the whole device test, described below |
 
@@ -138,7 +139,9 @@ your Pi. Read them before you give them to anyone.
 With `--no-flash` the test leaves out `sync` and `flash` and takes the
 image that is running. If you give `EXPECT_SHA256` as well, it must be the
 hash of `xous.img` in the flash folder on the Pi, which is the image last
-put there for a flash.
+put there for a flash. The `boot` step then fails unless the running image
+has the build time of that one. Without `EXPECT_SHA256` the test says that
+it does not know which image runs.
 
 | Exit code | Meaning |
 |---|---|
@@ -234,12 +237,12 @@ repair.
   `--erase-pddb` and `--factory-new` erase the owner's data.
 - No script ends a `sigchat_flash_` session, on a time limit or
   otherwise.
-- Keep the checks of hash and size in both flash scripts. The images of
-  the Renode tests lie at the same path as the device image, and one of
-  them has a smaller storage area. An image must stay at least 4 KiB
-  under 20 MiB (`KERNEL_MAX` in both scripts): one over that limit would run into the
-  page before the storage, which Xous uses for backups, and a larger one
-  into the storage.
+- Keep the checks of hash and size, which both flash scripts take from
+  `image-check.sh`. The images of the Renode tests lie at the same path as
+  the device image, and one of them has a smaller storage area. An image
+  must stay at least 4 KiB under 20 MiB (`KERNEL_MAX` there): one over that
+  limit would run into the page before the storage, which Xous uses for
+  backups, and a larger one into the storage.
 - Do not turn the device off while it deletes data. That can take minutes
   without a line in the log.
 

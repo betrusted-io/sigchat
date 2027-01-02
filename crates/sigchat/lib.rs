@@ -1,8 +1,9 @@
+include!(concat!(env!("OUT_DIR"), "/texts.rs"));
+
 pub mod api;
 
 pub use api::*;
 use chat::Chat;
-use locales::t;
 use modals::Modals;
 
 pub const SIGCHAT_DIALOGUE: &str = "sigchat.dialogue";

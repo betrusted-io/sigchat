@@ -21,6 +21,7 @@ cd "$HOME" && exec bash -c "$*"
 """,
     "scp": """#!/bin/bash
 cp "$1" "$HOME/${2#*:~/}"
+[ -z "${DAMAGE_COPY:-}" ] || echo more >> "$HOME/${2#*:~/}"
 """,
     "lsusb": """#!/bin/bash
 echo 'ID 1209:5bf0'
@@ -28,8 +29,13 @@ echo 'ID 1209:5bf0'
     "screen": """#!/bin/bash
 echo "$*" >> "$HOME/screen-calls"
 case "$*" in
-    -ls) printf 'There is a screen on:\\n\\t12.uart\\t(Detached)\\n' ;;
-    -dmS*) [ -n "${NO_START:-}" ] || "${@:3}" ;;
+    -ls)
+        printf 'There is a screen on:\\n\\t12.uart\\t(Detached)\\n'
+        [ -z "${HOLD_AFTER_COPY:-}" ] || ! ls "$HOME"/xous-flash/xous.img.* > /dev/null 2>&1 ||
+            printf '\\t13.sigchat_flash_hold\\t(Detached)\\n' ;;
+    -dmS*)
+        [ -z "${DAMAGE_AT_LAUNCH:-}" ] || echo more >> "$(ls "$HOME"/xous-flash/xous.img.*)"
+        [ -n "${NO_START:-}" ] || "${@:3}" ;;
     *paste*) echo 'injecting key' >> "$HOME/uart-logs/precursor-uart.log" ;;
 esac
 """,
@@ -37,7 +43,14 @@ esac
 if [ "$1" = -F ]; then set -- -n +1 "$2"; fi
 PATH="${PATH#*:}" exec tail "$@"
 """,
+    "pgrep": """#!/bin/bash
+echo '12 SCREEN -dmS uart -L -Logfile log /dev/ttyAMA0 115200,cs8,-ixon,-ixoff'
+""",
     "python3": """#!/bin/bash
+case "$1" in
+    -*) PATH="${PATH#*:}" exec python3 "$@" ;;
+    */peer.py) exec cat > /dev/null ;;
+esac
 echo "$*" >> "$HOME/update-calls"
 echo 'made-up flash output'
 """,
@@ -83,15 +96,53 @@ class DeviceScripts(unittest.TestCase):
                 self.assertIn("pddb sync", out)
                 self.assertTrue(self.calls("update-calls").endswith(command))
 
+    def test_both_flash_scripts_refuse_a_wrong_image(self):
+        image = self.home / "target/riscv32imac-unknown-xous-elf/release/xous.img"
+        for name in ("flash-via-pi.sh", "flash-direct.sh"):
+            for size, expect, message in ((None, "", "EXPECT_SHA256 must be the full sha256"),
+                                          (None, "0" * 64, "hash mismatch"),
+                                          (20967424, "0" * 64, "image size 20967424 is not below"),
+                                          (0, "0" * 64, "not found")):
+                with self.subTest(name, message=message):
+                    image.write_bytes(IMAGE)
+                    if size:
+                        os.truncate(image, size)
+                    elif size == 0:
+                        image.unlink()
+                    code, out = self.run_script(name, EXPECT_SHA256=expect)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn(message, out)
+                    self.assertEqual(self.calls("update-calls"), "")
+
+    def test_no_flash_if_something_changed_after_the_copy(self):
+        for name, message in (("DAMAGE_COPY", "hash mismatch: the Pi's copy is"),
+                              ("HOLD_AFTER_COPY", "a flash session or a hold is alive"),
+                              ("DAMAGE_AT_LAUNCH", "flash session failed to start")):
+            with self.subTest(name):
+                code, out = self.run_script("flash-via-pi.sh", **{name: "1"})
+                self.assertEqual(code, 1, out)
+                self.assertIn(message, out)
+                self.assertEqual(self.calls("update-calls"), "")
+                self.assertEqual(list(self.home.glob("xous-flash/xous.img.*")), [])
+
     def test_lost_connection_is_not_a_failed_start(self):
         for lose, message in (("screen -dmS", "at the launch; the flash may be running"),
                               ("grep -aq", "after the launch; the flash may be running"),
+                              ("; echo '---'", "while waiting for the flash; whether it still runs is not known"),
                               ("grep -ao", "after the flash session ended; its result is not known")):
             with self.subTest(lose):
                 code, out = self.run_script("flash-via-pi.sh", LOSE=lose)
                 self.assertEqual(code, 1, out)
                 self.assertIn(f"ERROR: lost the connection to the Pi {message}", out)
                 self.assertNotIn("failed to start", out)
+                self.assertNotIn("still running", out)
+                self.assertNotIn("continues", out)
+
+    def test_silent_at_the_time_limit_is_not_a_running_flash(self):
+        code, out = self.run_script("flash-via-pi.sh", FLASH_TIMEOUT="1", POLL_INTERVAL="0.4", LOSE="; echo '---'")
+        self.assertEqual(code, 1, out)
+        self.assertIn("whether it still runs is not known", out)
+        self.assertNotIn("still running", out)
 
     def test_missing_session_is_a_failed_start(self):
         code, out = self.run_script("flash-via-pi.sh", NO_START="1")
@@ -144,6 +195,43 @@ class DeviceScripts(unittest.TestCase):
         code, out = self.run_script("inject-pin.sh", "0", str(self.pin_file))
         self.assertEqual(code, 0, out)
         self.assertIn("paste", self.calls("screen-calls"))
+
+    def test_no_flash_compares_the_build_time(self):
+        built, other = "Sat, 26 Dec 2026 21:20:28 +0100", "Fri, 25 Dec 2026 10:00:00 +0100"
+        image = f"made-up {built} image".encode()
+        (self.home / "xous-flash/xous.img").write_bytes(image)
+        sha = hashlib.sha256(image).hexdigest()
+        unknown = "Which image runs is not known"
+        for runs, expect, passes in ((built, sha, True), (other, sha, False), (other, "", True)):
+            with self.subTest(runs=runs, expect=expect):
+                self.log.write_text(
+                    f"Signature check passed\nINFO:xous_ticktimer: Built on {runs} (services/main.rs:32)\n"
+                    "pddb: Requesting login password\n_|TT|_ROOTKEY.BOOTPW,_|TE|_\nsigchat/clock: question open\n")
+                code, out = self.run_script("device-test.sh", "--no-flash", PIN_FILE=str(self.pin_file),
+                                            EXPECT_SHA256=expect, TMPDIR=str(self.home))
+                self.assertEqual(code, 1, out)
+                self.assertIn("PASS preflight", out)
+                self.assertIn("PASS boot" if passes else "FAIL boot: the image that runs does not have", out)
+                self.assertEqual("FAIL unlock: sigchat asks about the clock" in out, passes, out)
+                self.assertEqual(unknown in out, not expect, out)
+                self.assertNotIn("paste", self.calls("screen-calls"))
+                self.assertEqual(self.calls("update-calls"), "")
+
+    def test_enter_does_not_close_the_main_menu(self):
+        (self.home / "bin/python3").unlink()
+        centre = "injecting key '∴'(2234)\n"
+        opened = centre + "INFO:gam::contexts: allow_mainmenu: true\n"
+        for name, text, menu, select in (("no menu yet", "", 0, 1),
+                                         ("open", opened, 1, 0),
+                                         ("two times Enter", opened + "injecting key '\r'(d)\n" * 2, 1, 0),
+                                         ("one choice", opened + centre, 1, 0),
+                                         ("two choices", opened + centre * 2, 0, 1),
+                                         ("not known to have opened", centre, 1, 1)):
+            with self.subTest(name):
+                self.log.write_text("Signature check passed\n" + text)
+                for word, expected in (("menu", menu), ("select", select)):
+                    code, out = self.run_script("serial.sh", "check", word, STOP_FROM="0", PIN_FILE=str(self.pin_file))
+                    self.assertEqual(code, expected, f"check {word}: {out}")
 
 
 if __name__ == "__main__":

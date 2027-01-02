@@ -2,15 +2,12 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-XOUS_CORE_DIR="${XOUS_CORE_DIR:-$REPO_ROOT/../xous-core}"
-XOUS_TARGET="${XOUS_TARGET:-riscv32imac-unknown-xous-elf}"
 PI_FLASH_DIR="${PI_FLASH_DIR:-~/xous-flash}"
 STAMP="$(date +%s)_$$"
 FLASH_LOG="${FLASH_LOG:-$PI_FLASH_DIR/flash-$STAMP.log}"
 FLASH_TIMEOUT="${FLASH_TIMEOUT:-2700}"
 POLL_INTERVAL="${POLL_INTERVAL:-30}"
 SESSION="sigchat_flash_$STAMP"
-KERNEL_MAX=20967424
 SSH_LIMITS=(-o ConnectTimeout=10 -o ServerAliveInterval=5)
 
 refuse_if_held() {
@@ -40,27 +37,7 @@ if [[ -z "${PI_HOST:-}" ]]; then
     echo "  export PI_HOST='pi@<pi-address>'" >&2
     exit 1
 fi
-if [[ ! "${EXPECT_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "ERROR: EXPECT_SHA256 must be the full sha256 of the image to flash." >&2
-    echo "  tests/precursor/build-and-bundle.sh prints it." >&2
-    exit 1
-fi
-
-XOUS_IMG="$XOUS_CORE_DIR/target/$XOUS_TARGET/release/xous.img"
-if [[ ! -f "$XOUS_IMG" ]]; then
-    echo "ERROR: $XOUS_IMG not found. Run tests/precursor/build-and-bundle.sh first." >&2
-    exit 1
-fi
-IMG_BYTES="$(stat -c %s "$XOUS_IMG")"
-if (( IMG_BYTES >= KERNEL_MAX )); then
-    echo "ERROR: image size $IMG_BYTES is not below $KERNEL_MAX bytes; it would run into the PDDB." >&2
-    exit 1
-fi
-IMG_SHA="$(sha256sum "$XOUS_IMG" | cut -d' ' -f1)"
-if [[ "$IMG_SHA" != "$EXPECT_SHA256" ]]; then
-    echo "ERROR: hash mismatch: $XOUS_IMG is $IMG_SHA, not EXPECT_SHA256." >&2
-    exit 1
-fi
+. "$REPO_ROOT/tests/precursor/image-check.sh"
 
 echo "==> The flash halts the device. If its storage is unlocked, run 'pddb sync' in"
 echo "    Shellchat first, or what it has not saved yet is lost."
@@ -139,19 +116,15 @@ while (( ELAPSED < FLASH_TIMEOUT )); do
         fi
     else
         MISS=$((MISS + 1))
-        echo "    [${ELAPSED}s] SSH poll failed ($MISS consecutive) — flash continues on the Pi"
-        if (( MISS >= 10 )); then
-            echo "ERROR: Pi unreachable for $((MISS * POLL_INTERVAL))s. The flash is still" >&2
-            echo "running Pi-side. Re-check later with:" >&2
-            echo "  ssh $PI_HOST 'screen -ls; grep -ao FLASH_RC=[0-9]* $FLASH_LOG | tail -1'" >&2
-            exit 1
-        fi
+        echo "    [${ELAPSED}s] no answer from the Pi ($MISS in a row)"
+        (( MISS < 10 )) || lost "while waiting for the flash; whether it still runs is not known"
     fi
     sleep "$POLL_INTERVAL"
     ELAPSED=$(( $(date +%s) - POLL_START ))
 done
 
 if (( ELAPSED >= FLASH_TIMEOUT )); then
+    (( MISS == 0 )) || lost "while waiting for the flash; whether it still runs is not known"
     echo "ERROR: flash still running after ${FLASH_TIMEOUT}s. NOT killing it —" >&2
     echo "interrupting a mid-write flash is brick-adjacent. Inspect with:" >&2
     echo "  ssh $PI_HOST 'screen -ls; tail -30 $FLASH_LOG'" >&2

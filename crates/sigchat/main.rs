@@ -14,10 +14,9 @@ use api::*;
 use async_channel::{Sender, bounded};
 use chat::{Chat, Event as ChatEvent};
 use gam::MenuPayload;
-use locales::t;
 use num_traits::*;
 use presage_store_pddb::{KvBackend, PddbStore, SYSTEM_BASIS};
-use sigchat::SigChat;
+use sigchat::{SigChat, t};
 use uuid::Uuid;
 use xous::{CID, Message};
 use xous_ipc::Buffer;
@@ -1769,6 +1768,9 @@ fn wrapped_main() -> ! {
     let xns = xous_names::XousNames::new().unwrap();
     let sid = xns.register_name(SERVER_NAME_SIGCHAT, None).expect("can't register server");
     log::trace!("registered with NS -- {:?}", sid);
+
+    #[cfg(target_os = "xous")]
+    std::mem::forget(trng::Trng::new(&xns).expect("connect to TRNG service"));
 
     let chat = Chat::new(
         gam::APP_NAME_SIGCHAT,
