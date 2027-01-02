@@ -330,7 +330,6 @@ the reset hole in the lower right-hand edge. Neither was needed here.
 | `UART_WINDOW` | 2000 | `preflight.sh`: how many of the last serial lines it searches for panics |
 | `XOUS_CORE_DIR` | `../xous-core` | the xous-core clone |
 | `XOUS_TARGET` | `riscv32imac-unknown-xous-elf` | the folder in `target/` that holds the image |
-| `XOUS_EXTRA_LOCALES` | `locales/` | `build-and-bundle.sh` |
 | `GIT_DESCRIBE`, `GIT_REV` | another device's version, with a warning | `build-and-bundle.sh`; see [Build the device image](../../BUILDING.md#build-the-device-image) |
 | `SIGCHAT_EXTRA_FEATURES` | none | `build-and-bundle.sh`: more cargo features for sigchat, separated by commas |
 | `BUILD_LOG` | a file in `/tmp` | `build-and-bundle.sh` |

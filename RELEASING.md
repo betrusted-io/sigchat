@@ -9,8 +9,10 @@ that it is built against. The tag is needed because sigchat reaches
 xous-core by path, so `Cargo.lock` cannot record which commit was used.
 The other three forks are pinned by commit in `Cargo.toml`.
 
-The tag on xous-core is named `sigchat-vX.Y`, after the sigchat release,
-for example `sigchat-v1.0`. Once pushed, a tag is never moved or
+The tag on xous-core is named `sigchat-vX.Y`, after the first sigchat
+release that uses it. A release that needs no change in xous-core keeps
+the earlier tag and skips the steps about a new one: version 1.1.0 is
+built against `sigchat-v1.0`. Once pushed, a tag is never moved or
 deleted, because every later build of that sigchat version needs it.
 
 The sections below are in the order in which the steps are done.
@@ -36,11 +38,11 @@ On a branch from `main`:
 3. Run `cargo metadata --format-version 1 >/dev/null`, which brings
    `Cargo.lock` up to date, and commit it with the rest.
 4. Bring up to date what holds for one release only:
-   - README.md: "What works", "What does not work", and in "Security"
-     the paragraph on earlier builds.
+   - README.md: "What it does", "What was tested", and in "Security" the
+     paragraph on earlier builds.
    - BUILDING.md: what was not tried, at the top; the versions under
      "Before you flash"; "Going back".
-   - The times of a message, in README.md under "What works" and in
+   - The times of a message, in README.md under "What was tested" and in
      FAQ.md under "What do the marks on my messages mean?". They need a
      measuring build, as [Test it](#test-it) says. Without a new one,
      leave them and make sure that the text names the build they are from.
