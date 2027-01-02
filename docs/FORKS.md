@@ -68,8 +68,8 @@ and `Cargo.lock` records the same commits.
 
 | Crate | Original and base | Fork and branch | Pinned commit |
 |---|---|---|---|
-| presage | [whisperfish/presage](https://github.com/whisperfish/presage) at `600c4ed` (2026-04-19) | [tunnell/presage](https://github.com/tunnell/presage), `xous-600c4ed` | `e8eaee58063a73947ee4753b3f8dfa0e5dd60302` |
-| libsignal-service (repository libsignal-service-rs) | [whisperfish/libsignal-service-rs](https://github.com/whisperfish/libsignal-service-rs) at `782c0d6` (2026-04-04) | [tunnell/libsignal-service-rs](https://github.com/tunnell/libsignal-service-rs), `xous-782c0d6-start-number` | `ceaca3232927890579bdc0c8ec7a1aec1f0c7ffe` |
+| presage | [whisperfish/presage](https://github.com/whisperfish/presage) at `600c4ed` (2026-04-19) | [tunnell/presage](https://github.com/tunnell/presage), `sigchat-v1.1` | `c3a81b2d2450c7c32a6b6801bf19efb0bef6a610` |
+| libsignal-service (repository libsignal-service-rs) | [whisperfish/libsignal-service-rs](https://github.com/whisperfish/libsignal-service-rs) at `782c0d6` (2026-04-04) | [tunnell/libsignal-service-rs](https://github.com/tunnell/libsignal-service-rs), `sigchat-v1.1` | `b8341bc9bdaf045db02cd6a39e1e17bd845eb0bf` |
 | curve25519-dalek and its derive crate | [betrusted-io/curve25519-dalek](https://github.com/betrusted-io/curve25519-dalek) at `16e087ab9` (4.1.2) | [tunnell/curve25519-dalek](https://github.com/tunnell/curve25519-dalek), `xous-signal-4.1.3` | `1d8cf48a484db9628cf56eff0a6cd0f8d48f3b79` |
 
 To read a difference, open the comparison below or run
@@ -78,15 +78,16 @@ To read a difference, open the comparison below or run
 ### presage
 
 What the commits change
-([compare](https://github.com/whisperfish/presage/compare/600c4ed...tunnell:presage:xous-600c4ed)):
+([compare](https://github.com/whisperfish/presage/compare/600c4ed...tunnell:presage:sigchat-v1.1)):
 
 - It runs on a small single-threaded executor. The original needs
   tokio, which has no port to Xous.
 - The caller runs the websocket task, to match the fork of
   libsignal-service, and can read the server's close code.
 - Messages addressed to the account's phone-number identity were
-  always refused. One cause of that is fixed. A first message sent to
-  the phone number is still dropped.
+  always refused. They are now opened with the keys of that identity.
+  The [README](../README.md#what-does-not-work) says what sigchat does
+  with a first message sent to the phone number.
 - A linked device leaves the account to the phone. It sends no account
   attributes and does not answer the sync requests of the account's
   other devices. The original did both, although only the phone has
@@ -96,16 +97,34 @@ What the commits change
 - A linked device does not download the sticker packs that are installed
   on the account's other devices. sigchat shows no stickers, and a pack
   can be megabytes.
+- An app can choose when the server is told that a message has arrived,
+  and so save the message first. The original answers at once, and the
+  server does not send an answered message again. The app also learns
+  why a message could not be opened.
+- A message that was sent is not reported as failed when saving it fails
+  afterwards. The copy of it for the account's other devices is sent
+  once more if the connection closed on it.
+- A delivery receipt that comes from the server itself is handed to the
+  app. It used to end in the log.
+- The timer for disappearing messages is kept also when the sender has
+  no contact record yet and the profile cannot be fetched, if the
+  message carries the sender's profile key.
+- A contact list from the phone no longer deletes the contacts that it
+  does not name.
 
-Nothing was offered upstream. Upstream has since made two of these fixes
-itself, for the phone-number identity (2026-10-13) and for the group key
-(`96f5e925c`, 2026-10-11, whose code the fork uses). Both commits remain
-here because the base is older.
+Nothing was offered upstream. Upstream has since made some of these
+fixes itself: for the phone-number identity (2026-10-13, and for the
+choice of the keys `399ffbb51` and `24ce1c84e`), for the group key
+(`96f5e925c`, 2026-10-11) and for the contact list (`e8e2082cd`,
+2026-06-29). For the last two the fork uses upstream's code. The commits
+remain here because the base is older. For the answer to the server,
+upstream has a form of its own (`81815abf1`, 2026-12-11), in which the
+library answers after its own save and the app has no say.
 
 ### libsignal-service-rs
 
 This is the largest of the three
-([compare](https://github.com/whisperfish/libsignal-service-rs/compare/782c0d6...tunnell:libsignal-service-rs:xous-782c0d6-start-number)).
+([compare](https://github.com/whisperfish/libsignal-service-rs/compare/782c0d6...tunnell:libsignal-service-rs:sigchat-v1.1)).
 What the commits change:
 
 - Network access goes through an interface that sigchat implements.
@@ -126,6 +145,21 @@ What the commits change:
   original goes through the phonenumber crate's formatter, which first
   builds a table of all countries. On a Precursor that took 39 seconds
   of every start.
+- Each message from the server comes with a handle, and the server is
+  told that it has arrived only when the handle is used. A request that
+  nobody takes any more no longer ends the connection, so answers
+  already given still go out.
+- The copy of a message for the account's other devices no longer
+  changes the result of the message. No copy goes out when the server
+  has refused the message. A copy that fails does not make the message a
+  failed one, and a copy that a closed connection cut off is handed back
+  to be sent again.
+- The sender of a message and the people in a contact list are read from
+  the binary address fields too. The text fields are no longer filled.
+- Every message keeps its sender's time. Some had the server's, and the
+  receipts for them, which name the sender's, did not find them.
+- A sync message, such as the phone's copy of a message you sent, is
+  taken only at the account address.
 
 Offered upstream: the keepalive change only, as pull request
 [431](https://github.com/whisperfish/libsignal-service-rs/pull/431),
@@ -134,8 +168,13 @@ commits that upstream already has. Upstream has since rewritten the
 prekey upload (pull request
 [462](https://github.com/whisperfish/libsignal-service-rs/pull/462),
 merged), which should make that commit unnecessary at the
-next base. The `backup5` marker and the network interface are not
-upstream and have not been offered.
+next base. The same holds for the handle, which is upstream's own code
+(pull request
+[442](https://github.com/whisperfish/libsignal-service-rs/pull/442),
+merged), and for the changes to the binary fields, the sender's time and
+the sync messages, which upstream has made too. The `backup5` marker,
+the network interface, the changes to the copies and the one for a
+request that nobody takes are not upstream and have not been offered.
 
 ### curve25519-dalek
 
