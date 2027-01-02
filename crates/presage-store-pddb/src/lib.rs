@@ -45,6 +45,10 @@ pub use xous_pddb_ipc::SYSTEM_BASIS;
 pub trait KvBackend: Send + Sync + fmt::Debug {
     fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, Error>;
 
+    fn get_tail(&self, dict: &str, key: &str, len: usize) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self.get(dict, key)?.map(|value| tail(value, len)))
+    }
+
     fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error>;
 
     fn delete(&self, dict: &str, key: &str) -> Result<(), Error>;
@@ -52,6 +56,10 @@ pub trait KvBackend: Send + Sync + fmt::Debug {
     fn delete_dict(&self, dict: &str) -> Result<(), Error>;
 
     fn list_keys(&self, dict: &str) -> Result<Vec<String>, Error>;
+}
+
+pub(crate) fn tail(mut value: Vec<u8>, len: usize) -> Vec<u8> {
+    value.split_off(value.len().saturating_sub(len))
 }
 
 #[derive(Clone)]

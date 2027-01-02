@@ -121,6 +121,13 @@ impl KvBackend for BufferingBackend {
         self.inner.get(dict, key)
     }
 
+    fn get_tail(&self, dict: &str, key: &str, len: usize) -> Result<Option<Vec<u8>>, Error> {
+        if self.is_batching() {
+            return Ok(self.get(dict, key)?.map(|value| crate::tail(value, len)));
+        }
+        self.inner.get_tail(dict, key, len)
+    }
+
     fn put(&self, dict: &str, key: &str, value: &[u8]) -> Result<(), Error> {
         if self.is_batching() {
             let mut buf = self.buffer.lock().map_err(|_| Error::backend("buffer mutex poisoned"))?;
@@ -223,6 +230,20 @@ mod tests {
         drop(guard);
         assert!(!b.is_batching());
         assert_eq!(b.get("d", "k").unwrap().as_deref(), Some(b"baseline".as_slice()));
+    }
+
+    #[test]
+    fn a_tail_is_the_end_of_what_get_returns() {
+        let b = make();
+        b.put("d", "k", b"baseline").unwrap();
+        assert_eq!(b.get_tail("d", "k", 4).unwrap().as_deref(), Some(b"line".as_slice()));
+        assert_eq!(b.get_tail("d", "k", 99).unwrap().as_deref(), Some(b"baseline".as_slice()));
+        assert_eq!(b.get_tail("d", "absent", 4).unwrap(), None);
+        let _guard = b.begin_batch().unwrap();
+        b.put("d", "k", b"batched").unwrap();
+        assert_eq!(b.get_tail("d", "k", 4).unwrap().as_deref(), Some(b"ched".as_slice()));
+        b.delete("d", "k").unwrap();
+        assert_eq!(b.get_tail("d", "k", 4).unwrap(), None);
     }
 
     #[test]

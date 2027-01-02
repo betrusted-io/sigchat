@@ -5,8 +5,8 @@ use xous::{CID, Message, send_message};
 use xous_ipc::Buffer;
 
 use crate::api::{
-    ApiToken, DICT_NAME_LEN, Error, ErrorKind, KEY_NAME_LEN, MAX_PDDBKLISTLEN, Opcode, PDDB_BUF_DATA_LEN,
-    PddbBuf, PddbDictRequest, PddbKeyAttrIpc, PddbKeyList, PddbKeyRequest, PddbRequestCode, PddbRetcode,
+    ApiToken, DICT_NAME_LEN, Error, ErrorKind, KEY_NAME_LEN, MAX_PDDBKLISTLEN, Opcode, PddbBuf,
+    PddbDictRequest, PddbKeyAttrIpc, PddbKeyList, PddbKeyRequest, PddbRequestCode, PddbRetcode,
     SERVER_NAME_PDDB, SERVER_NAME_PDDB_POLLER, VPAGE_SIZE,
 };
 use crate::api::{PddbBasisList, SYSTEM_BASIS};
@@ -288,7 +288,7 @@ impl<'a> Read for KeyHandle<'a> {
         let readlen = {
             let pbuf = PddbBuf::from_slice_mut(self.buf.as_mut());
             pbuf.token = self.token;
-            let n = if buf.len() <= PDDB_BUF_DATA_LEN { buf.len() } else { PDDB_BUF_DATA_LEN };
+            let n = buf.len().min(VPAGE_SIZE);
             pbuf.len = n as u16;
             pbuf.retcode = PddbRetcode::Uninit;
             pbuf.position = self.pos;
@@ -361,6 +361,14 @@ impl<'a> Write for KeyHandle<'a> {
     fn flush(&mut self) -> io::Result<()> { Ok(()) }
 }
 
+impl KeyHandle<'_> {
+    pub fn skip_to_last(&mut self, len: u64) -> Result<(), Error> {
+        let (stored, _) = self.len_and_reserved()?;
+        self.pos = stored.saturating_sub(len);
+        Ok(())
+    }
+}
+
 impl<'a> Drop for KeyHandle<'a> {
     fn drop(&mut self) {
         let _ = send_message(
@@ -420,6 +428,9 @@ fn dict_request(dict: &str, token: [u32; 4]) -> PddbDictRequest {
 
 #[cfg(test)]
 mod tests {
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::mpsc::{Sender, channel};
+
     use super::*;
 
     #[test]
@@ -438,6 +449,83 @@ mod tests {
         assert!(request.basis_specified);
         assert_eq!(request.basis, SYSTEM_BASIS);
         assert_eq!((request.dict.as_str(), request.token), ("signal.state", [1, 2, 3, 4]));
+    }
+
+    #[repr(C, align(4096))]
+    struct Page([u8; 4096]);
+
+    fn byte_at(position: usize) -> u8 { (position % 251) as u8 }
+
+    fn serve(mut client: TcpStream, requests: Sender<(ApiToken, usize, usize)>) -> io::Result<()> {
+        client.read_exact(&mut [0; 16])?;
+        client.write_all(&[1])?;
+        loop {
+            let mut call = [0; 9];
+            for word in &mut call {
+                let mut bytes = [0; size_of::<usize>()];
+                client.read_exact(&mut bytes)?;
+                *word = usize::from_le_bytes(bytes);
+            }
+            let [thread, _, _, _, opcode, ..] = call;
+            let mut page = Page([0; 4096]);
+            let is_read = Some(opcode) == Opcode::ReadKey.to_usize();
+            let result = if is_read {
+                client.read_exact(&mut page.0)?;
+                let pbuf = PddbBuf::from_slice_mut(&mut page.0);
+                let (start, asked) = (pbuf.position as usize, pbuf.len as usize);
+                let _ = requests.send((pbuf.token, start, asked));
+                let left = (pbuf.token[0] as usize).saturating_sub(start);
+                let got = asked.min(left).min(pbuf.data.len());
+                for (i, byte) in pbuf.data[..got].iter_mut().enumerate() {
+                    *byte = byte_at(start + i);
+                }
+                pbuf.len = got as u16;
+                pbuf.retcode = PddbRetcode::Ok;
+                xous::Result::MemoryReturned(None, None)
+            } else {
+                xous::Result::Scalar1(0)
+            };
+            let mut answer = thread.to_le_bytes().to_vec();
+            answer.extend(result.to_args().iter().flat_map(|word| word.to_le_bytes()));
+            if is_read {
+                answer.extend_from_slice(&page.0);
+            }
+            client.write_all(&answer)?;
+        }
+    }
+
+    #[test]
+    fn a_record_is_read_whole_with_one_request_for_each_page() {
+        const PAGE: usize = 4064;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        unsafe {
+            std::env::set_var("XOUS_SERVER", listener.local_addr().unwrap().to_string());
+            std::env::set_var("XOUS_PID", "1");
+            std::env::set_var("XOUS_PROCESS_KEY", "01".repeat(16));
+        }
+        xous::arch::set_thread_id(1);
+        let (sender, requests) = channel();
+        std::thread::spawn(move || serve(listener.accept()?.0, sender));
+
+        for len in [1, PAGE - 1, PAGE, PAGE + 1, 4072, 4073, 2 * PAGE, 2 * PAGE + 1, 3 * PAGE, 17000] {
+            let token = [len as u32, 2, 3];
+            let mut page = Page([0; 4096]);
+            let buf = unsafe { Buffer::from_raw_parts(page.0.as_mut_ptr() as usize, 4096, 0) };
+            let mut handle = KeyHandle { conn: 1, token, pos: 0, buf };
+            let mut record = Vec::new();
+            let mut chunk = [0; 4096];
+            let pages = len.div_ceil(PAGE);
+            for _ in 0..pages {
+                let got = handle.read(&mut chunk).unwrap();
+                record.extend_from_slice(&chunk[..got]);
+            }
+            assert_eq!(handle.read(&mut chunk).unwrap(), 0, "record of {len} bytes");
+            assert!(record.iter().copied().eq((0..len).map(byte_at)), "record of {len} bytes");
+            let sent: Vec<_> = requests.try_iter().collect();
+            let mut expected: Vec<_> = (0..pages).map(|i| (token, i * PAGE, PAGE)).collect();
+            expected.push((token, len, PAGE));
+            assert_eq!(sent, expected);
+        }
     }
 
     #[test]
