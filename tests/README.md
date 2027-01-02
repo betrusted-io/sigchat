@@ -25,10 +25,10 @@ tests/ci/run.sh t0 t1
 
 | Tier | What it does |
 |---|---|
-| `t0` | `cargo metadata --locked`, rustfmt on every crate, clippy with every warning an error, trailing whitespace, shell syntax, a check that no log call prints an account identifier or message text in full, the tests of the capability check described below, the test of the script that reads the timing marks, and tests of the device scripts with stand-ins for the Pi and the update tool |
+| `t0` | `cargo metadata --locked`, rustfmt on every crate, clippy with every warning an error, trailing whitespace, shell syntax, a check that no log call prints an account identifier or message text in full, the tests of the capability check described below and of the advisory check for git packages (which need Python 3.11 or newer), the test of the script that reads the timing marks, and tests of the device scripts with stand-ins for the Pi and the update tool |
 | `t1` | `cargo check` and the unit tests of every crate, with the feature `hosted`; the tests once more with the feature `timing-marks` as well |
 | `t3` | clippy, as in `t0`, and the release build of sigchat for the device; needs the [Xous library](../BUILDING.md#pin-the-rust-toolchain) |
-| `deny` | `cargo deny` on advisories, bans and sources, but not licences; skipped with a message if cargo-deny is not installed |
+| `deny` | `cargo deny` on advisories, bans and sources, but not licences; then a check of the packages that come from git against the same advisories, with forks and exceptions in `tests/ci/git_advisories.toml`. Needs Python 3.11 or newer. Skipped with a message if cargo-deny is not installed |
 | `hw-preflight` | read-only look at the rig, a Raspberry Pi that carries the Precursor's debug board: is the device there, is the serial log running and free of panics, is nothing being flashed; needs `PI_HOST` |
 | `hw-device` | flashes, through the rig, the image you built and runs the [device test](precursor/README.md#the-device-test); needs a device that is already linked, `PI_HOST`, `PIN_FILE` and `EXPECT_SHA256` |
 

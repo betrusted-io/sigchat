@@ -8,8 +8,9 @@ computer and needs no device. Read the [README](README.md) first for
 what sigchat can do and how far to trust it.
 
 The steps up to "Build the device image" were followed in an empty home
-directory on Arch Linux, and the image they gave ran on a Precursor of
-the hardware revision PVT2, flashed through a Raspberry Pi. Not tried so
+directory on Arch Linux with version 1.0.0, and the image they gave ran
+on a Precursor of the hardware revision PVT2, flashed through a
+Raspberry Pi. Not tried so
 far: the Debian package list, a flash directly over USB, linking on a
 Precursor with this version (the test device kept an earlier link;
 linking was tested in hosted mode), setting up Wi-Fi from the keyboard,
@@ -177,7 +178,6 @@ cargo clippy --locked --workspace --all-targets --features hosted -- -D warnings
 In hosted mode Xous and sigchat run as ordinary Linux programs:
 
 ```sh
-export XOUS_EXTRA_LOCALES=$HOME/code/sigchat/locales
 cd ~/code/xous-core
 WAYLAND_DISPLAY= cargo xtask run sigchat:$HOME/code/sigchat/target/release/sigchat
 ```
@@ -194,11 +194,7 @@ of the EC are normal. Ctrl-C in the terminal ends it. The terminal shows
 the log, and in hosted mode the log holds every key you type and, when
 you link, the link address, the text inside the QR code. Do not post it.
 
-`XOUS_EXTRA_LOCALES` tells xous-core where sigchat's screen texts are.
-You need it whenever you run `cargo xtask` yourself; the scripts under
-`tests/renode` and `tests/precursor` set it. The start works without it,
-but the next build of sigchat then fails with "Missing translation". The
-empty `WAYLAND_DISPLAY` makes the window an X11 window, which the scripts
+The empty `WAYLAND_DISPLAY` makes the window an X11 window, which the scripts
 in `tests/hosted` need.
 
 ### Looking around without an account
@@ -538,8 +534,8 @@ To an image you built earlier: copy it over `xous.img` under
 `xous-core/target/riscv32imac-unknown-xous-elf/release/` and flash it
 like a new one. This has been done with earlier, unreleased builds, and
 the account was still linked. It has not been tried on a device from
-this version, whose kernel is newer; in the Renode emulator such an
-earlier image still opened the storage and found the link.
+this version; in the Renode emulator an earlier image still opened the
+storage and found the link.
 
 To the stock system: follow
 [Updating your device](https://github.com/betrusted-io/betrusted-wiki/wiki/Updating-Your-Device)
@@ -558,7 +554,6 @@ the linked device on your phone.
 | `file not found for module 'apps'`, or `cannot find value APP_NAME_SIGCHAT` | Write the [app list](#create-the-app-list) again. |
 | `Version upgrade`, `Toolchain ... not found`, or `Outdated toolchain installed` anywhere but in the first run of the installer | The compiler and the Xous library do not match. Repeat [Pin the Rust toolchain](#pin-the-rust-toolchain). |
 | `can't find crate for 'core'` or `'std'`, for the target `riscv32imac-unknown-xous-elf` | The Xous library is not installed for this compiler. Repeat [Pin the Rust toolchain](#pin-the-rust-toolchain). |
-| `Missing translation` | Set `XOUS_EXTRA_LOCALES` as under [Hosted mode](#hosted-mode), run `touch ~/code/xous-core/locales/build.rs` and build again. |
 | Hosted mode hangs at the start and the log stops, or an image restarts again and again in Renode | The path of your home folder may be [too long](#clone-the-two-repositories). |
 | Hosted mode, after hours: `ThreadNotAvailable`, then "no connection to Signal, still trying" | The emulator has run out of threads. Start it again. |
 | Renode stops with an error about ICU | `export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` |

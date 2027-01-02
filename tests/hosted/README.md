@@ -20,8 +20,7 @@ the default device name included, and checks each step in the log.
 ## Before you run them
 
 - Follow BUILDING.md as far as a working hosted run. In the shell for the
-  tests, export `XOUS_EXTRA_LOCALES` as it says there, and
-  `WAYLAND_DISPLAY=` with nothing after the equals sign: the scripts find
+  tests, export `WAYLAND_DISPLAY=` with nothing after the equals sign: the scripts find
   the window and send keys through X11.
 - `xset q` must succeed, and `xdotool` and `python3` must be installed.
 - Build sigchat with the feature that writes the link address, the text

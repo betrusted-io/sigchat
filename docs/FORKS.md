@@ -32,7 +32,8 @@ What the commits do:
 |---|---|
 | Network. First, the name service accepts answers that contain an alias (CNAME), which Signal's servers send. Second, read and write timeouts fire when they should. Third, the network service ignores a report without an address, which arrives when Wi-Fi drops. | Yes, to run. Without the first, linking fails with "DNS failure". Without the second, a read with a timeout of a few seconds could block for more than a minute and hold up sends. Without the third, the network service crashed on a Precursor and took the storage service with it; the kernel with the fix has run on a device, but not through a Wi-Fi drop. |
 | The chat screen library, `libs/chat`: fixes, and new calls for alignment, headers and labels. | Yes: the new calls to compile, the fixes to draw correctly. |
-| Build. An app can take its translations from outside the xous-core tree. A newer curve25519-dalek is accepted. | Yes, to compile. |
+| Build. A newer curve25519-dalek is accepted. | Yes, to compile. |
+| Build. An app can take its translations from outside the xous-core tree. | No longer. sigchat builds its own texts since version 1.1.0. |
 | Keyboard input is meant to keep working after an app quits. It has run on the device, but this case was not tested. | Useful. |
 | Conveniences for running on a desktop. One also acts on the device: Enter selects in menus. | For tests. |
 | An old menu entry, a fix to the password manager and its tests, and changes for swap, which moves what does not fit in the RAM to other memory. | No. |
@@ -86,8 +87,8 @@ What the commits change
   libsignal-service, and can read the server's close code.
 - Messages addressed to the account's phone-number identity were
   always refused. They are now opened with the keys of that identity.
-  The [README](../README.md#what-does-not-work) says what sigchat does
-  with a first message sent to the phone number.
+  A first message sent to the phone number arrives in the unit tests;
+  it has not been tried on a device.
 - A linked device leaves the account to the phone. It sends no account
   attributes and does not answer the sync requests of the account's
   other devices. The original did both, although only the phone has
@@ -204,7 +205,7 @@ Not offered upstream.
 
 libsignal is used unchanged, at Signal's tag v0.91.0.
 
-sha2, ring, usb-device and getrandom are the Xous project's modified
+sha2, ring and getrandom are the Xous project's modified
 copies of those crates, which stock xous-core uses too. sigchat changes
 nothing in them. A `[patch]` entry applies only in the workspace that
 declares it, so sigchat repeats them. getrandom is taken from the
@@ -245,8 +246,8 @@ For the three Signal libraries:
 1. Fetch upstream in the fork and read what has changed since the
    base.
 2. Rebase the fork's commits onto the new base and push them as a new
-   branch, named `xous-` and the short hash of the base (the
-   curve25519-dalek fork is named for its version). Never force-push an
+   branch, named `sigchat-v` and the sigchat version, such as
+   `sigchat-v1.1` (the curve25519-dalek fork is named for its version). Never force-push an
    existing branch: a released `Cargo.lock` must stay fetchable.
 3. Update the pins in `Cargo.toml`, presage and libsignal-service
    together, regenerate `Cargo.lock`, and update this file.
