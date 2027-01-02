@@ -134,6 +134,14 @@ pub(crate) fn short_uuid_label_from_raw(label: &str) -> String {
     format!("uuid:{}", prefix)
 }
 
+pub(crate) fn give_name(label: &mut String, of: Uuid, name: &str) -> bool {
+    let unnamed = Uuid::parse_str(label) == Ok(of) && !looks_like_raw_uuid(name);
+    if unnamed {
+        *label = name.to_string();
+    }
+    unnamed
+}
+
 pub(crate) fn looks_like_raw_uuid(s: &str) -> bool {
     let len = s.len();
     if len == 36 {

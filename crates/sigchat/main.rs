@@ -132,6 +132,7 @@ struct AppStub {
     boot_device_ts: Option<u64>,
     boot_account_noted: Option<&'static str>,
     last_status_one_shot: bool,
+    failed_send: Option<u64>,
     localtime: llio::LocalTime,
     tz_offset_ms: Option<i64>,
     held: VecDeque<Held>,
@@ -145,6 +146,13 @@ struct AppStub {
     pddb: pddb::Pddb,
     bases_looked: Vec<Vec<String>>,
     draft: draft::Draft,
+    refused: Option<Refused>,
+}
+
+struct Refused {
+    thread: Uuid,
+    at: u64,
+    text: String,
 }
 
 impl AppStub {
@@ -170,6 +178,7 @@ impl AppStub {
             boot_device_ts: None,
             boot_account_noted: None,
             last_status_one_shot: false,
+            failed_send: None,
             localtime: llio::LocalTime::new(),
             tz_offset_ms: None,
             held: VecDeque::new(),
@@ -183,6 +192,7 @@ impl AppStub {
             pddb: pddb::Pddb::new(),
             bases_looked: Vec::new(),
             draft: draft::Draft::default(),
+            refused: None,
         }
     }
 
@@ -239,6 +249,7 @@ impl AppStub {
         self.wipe_quit_pending = false;
         self.link_refused = false;
         self.account_unreadable = false;
+        self.refused = None;
     }
 
     fn status_base(&self) -> &'static str {
@@ -439,7 +450,7 @@ fn footer_time(msg_ms: u64, offset_ms: Option<i64>) -> String {
 
 fn status_marks(status: SendStatus) -> &'static str {
     match status {
-        SendStatus::Pending => "",
+        SendStatus::Pending => "sending",
         SendStatus::Sent => "\u{2714}",
         SendStatus::Delivered => "\u{2714}\u{2714}",
         SendStatus::Failed => "\u{274C} not sent",
@@ -447,9 +458,7 @@ fn status_marks(status: SendStatus) -> &'static str {
 }
 
 fn outgoing_footer(m: &ThreadMessage, offset_ms: Option<i64>) -> String {
-    let time = footer_time(m.timestamp, offset_ms);
-    let marks = status_marks(m.status);
-    if marks.is_empty() { time } else { format!("{} {}", time, marks) }
+    format!("{} {}", footer_time(m.timestamp, offset_ms), status_marks(m.status))
 }
 
 type ThreadRow = (String, u64, Option<String>, String, Option<String>);
@@ -466,6 +475,13 @@ fn row_for(m: &ThreadMessage, store: &MessageStore, offset_ms: Option<i64>) -> T
             Some(footer_time(m.timestamp, offset_ms)),
         )
     }
+}
+
+fn with_refused_line(mut rows: Vec<ThreadRow>, refused: Option<&Refused>, uuid: Uuid) -> Vec<ThreadRow> {
+    if let Some(r) = refused.filter(|r| r.thread == uuid) {
+        rows.push((SYSTEM_AUTHOR.to_string(), r.at, None, r.text.clone(), None));
+    }
+    rows_in_draw_order(rows)
 }
 
 fn log_thread_render(uuid: Uuid, ts: u64, header: Option<&str>, text: &str, footer: Option<&str>) {
@@ -557,9 +573,8 @@ fn open_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     sigchat.dialogue_set(Some(THREAD_DIALOGUE));
     sigchat.author_right_align("You");
     let offset_ms = app.tz_offset_ms;
-    let rows = rows_in_draw_order(
-        app.store.thread_messages(uuid).map(|m| row_for(m, &app.store, offset_ms)).collect(),
-    );
+    let rows = app.store.thread_messages(uuid).map(|m| row_for(m, &app.store, offset_ms)).collect();
+    let rows = with_refused_line(rows, app.refused.as_ref(), uuid);
     let mut prev_ts: Option<u64> = None;
     for (author, ts, header, text, footer) in rows {
         prev_ts = Some(post_row_with_date_separator(
@@ -595,14 +610,14 @@ fn open_pending_thread(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
     sigchat.dialogue_set(Some(THREAD_DIALOGUE));
     sigchat.author_right_align("You");
     let offset_ms = app.tz_offset_ms;
-    let rows = rows_in_draw_order(
-        app.reqs
-            .pending(uuid)
-            .map(|p| {
-                p.msgs.iter().map(|pm| row_for(&pm.to_thread_message(uuid), &app.store, offset_ms)).collect()
-            })
-            .unwrap_or_default(),
-    );
+    let rows = app
+        .reqs
+        .pending(uuid)
+        .map(|p| {
+            p.msgs.iter().map(|pm| row_for(&pm.to_thread_message(uuid), &app.store, offset_ms)).collect()
+        })
+        .unwrap_or_default();
+    let rows = with_refused_line(rows, app.refused.as_ref(), uuid);
     let mut prev_ts: Option<u64> = None;
     for (author, ts, header, text, footer) in rows {
         prev_ts = Some(post_row_with_date_separator(
@@ -640,6 +655,7 @@ fn msgreq_delete_confirm(app: &mut AppStub, sigchat: &SigChat, uuid: Uuid) {
         return;
     }
     app.reqs.reject(uuid);
+    app.refused = app.refused.take().filter(|r| r.thread != uuid);
     log::info!(
         "sigchat/msgreq: uuid={} state=rejected cause=dpad-down",
         presage_store_pddb::log_id(&uuid.to_string()),
@@ -835,12 +851,13 @@ fn overview_move(app: &mut AppStub, delta: isize) {
 
 fn overview_resolve(uuids: &[Uuid], idx: usize) -> Option<Uuid> { uuids.get(idx).copied() }
 
+fn selected(app: &AppStub) -> Option<Uuid> {
+    let last = app.overview_uuids.len().checked_sub(1)?;
+    overview_resolve(&app.overview_uuids, app.overview_sel.unwrap_or(last))
+}
+
 fn open_selected(app: &mut AppStub, sigchat: &SigChat) {
-    if app.overview_uuids.is_empty() {
-        return;
-    }
-    let idx = app.overview_sel.unwrap_or(app.overview_uuids.len() - 1);
-    if let Some(uuid) = overview_resolve(&app.overview_uuids, idx) {
+    if let Some(uuid) = selected(app) {
         open_thread(app, sigchat, uuid);
     }
 }
@@ -1458,6 +1475,12 @@ fn releasable_prefix(held: &VecDeque<Held>, cause: FlushCause, now_ms: u64) -> u
     n
 }
 
+fn name_held(held: &mut VecDeque<Held>, aci: Uuid, name: &str) {
+    for h in held {
+        dialogue::give_name(&mut h.m.author_label, aci, name);
+    }
+}
+
 fn release_cause_label(cause: FlushCause, h: &Held, now_ms: u64) -> &'static str {
     match cause {
         FlushCause::Compose => "compose",
@@ -1607,9 +1630,10 @@ fn handle_compose(
     let uuid = match app.screen {
         Screen::Thread { uuid } => uuid,
         Screen::Home => {
-            open_selected(app, sigchat);
-            if matches!(app.screen, Screen::Thread { .. }) && !body.is_empty() {
-                show_not_sent(sigchat, &body);
+            match selected(app) {
+                Some(uuid) if !body.is_empty() => refuse_line(app, sigchat, uuid, OTHER_CHAT, &body),
+                Some(uuid) => open_thread(app, sigchat, uuid),
+                None => {}
             }
             return;
         }
@@ -1625,28 +1649,18 @@ fn handle_compose(
     if body.trim().is_empty() {
         return;
     }
-    if !draft::typed_in(&keys, &line, uuid) {
-        open_thread(app, sigchat, uuid);
-        show_not_sent(sigchat, &body);
+    let typed_here = draft::typed_in(&keys, &line, uuid);
+    let group = app.store.is_group_thread(uuid) || app.reqs.pending(uuid).is_some_and(|p| p.is_group());
+    if let Some(reason) = refusal(typed_here, group) {
+        refuse_line(app, sigchat, uuid, reason, &body);
         return;
     }
     if app.reqs.is_pending(uuid) {
-        if app.reqs.pending(uuid).is_some_and(|p| p.is_group()) {
-            log::info!("compose into pending group request refused");
-            app.set_transient_hint("Group reply not supported yet");
-            app.render(sigchat);
-            return;
-        }
         msgreq_accept_into_store(app, uuid, "compose");
         open_thread(app, sigchat, uuid);
     }
-    if app.store.is_group_thread(uuid) {
-        log::info!("compose into group thread refused");
-        app.set_transient_hint("Group reply not supported yet");
-        app.render(sigchat);
-        return;
-    }
     flush_holds(app, sigchat, FlushCause::Compose);
+    app.refused = None;
     let timestamp = unix_now_ms();
     if let Some(t) = entered_at {
         mark_at("send-enter", timestamp, t);
@@ -1680,10 +1694,23 @@ fn handle_compose(
     }
 }
 
-fn show_not_sent(sigchat: &SigChat, body: &str) {
-    log::info!("composed line may not be for this thread; not sent ({} bytes)", body.len());
-    sigchat.post_add(SYSTEM_AUTHOR, unix_now_ms(), &format!("Not sent, may not be for this chat:\n{body}"));
-    sigchat.redraw();
+const OTHER_CHAT: &str = "Not sent, may not be for this chat:";
+const GROUP_CHAT: &str = "Not sent, sigchat cannot write to groups yet:";
+
+fn refusal(typed_here: bool, group: bool) -> Option<&'static str> {
+    if !typed_here {
+        Some(OTHER_CHAT)
+    } else if group {
+        Some(GROUP_CHAT)
+    } else {
+        None
+    }
+}
+
+fn refuse_line(app: &mut AppStub, sigchat: &SigChat, thread: Uuid, reason: &str, body: &str) {
+    log::info!("composed line refused, not sent ({} bytes)", body.len());
+    app.refused = Some(Refused { thread, at: unix_now_ms(), text: format!("{reason}\n{body}") });
+    open_thread(app, sigchat, thread);
 }
 
 fn unix_now_ms() -> u64 {
@@ -1965,6 +1992,7 @@ fn wrapped_main() -> ! {
 }
 
 const RECEIVE_STATUS: &str = "Receive: ";
+const SEND_STATUS: &str = "Send: ";
 
 fn peer_and_thread(peer: &str, group_key: Option<&[u8]>) -> Option<(Uuid, Uuid)> {
     let aci = Uuid::parse_str(peer).unwrap_or_default();
@@ -1975,13 +2003,28 @@ fn peer_and_thread(peer: &str, group_key: Option<&[u8]>) -> Option<(Uuid, Uuid)>
     }
 }
 
+fn author_label(name: Option<&str>, phone: Option<&str>, sender: &str) -> String {
+    name.filter(|n| !dialogue::looks_like_raw_uuid(n)).or(phone).unwrap_or(sender).to_string()
+}
+
 fn ends_link_attempt(event: &Event) -> bool {
     matches!(event, Event::LinkComplete { .. } | Event::LinkError(_) | Event::StaleStoreDetected)
+}
+
+fn ends_send_status(event: &Event, failed: Option<u64>) -> bool {
+    match event {
+        Event::SendComplete { .. } => true,
+        Event::DeliveryReceipt { timestamps, .. } => failed.is_some_and(|ts| timestamps.contains(&ts)),
+        _ => false,
+    }
 }
 
 fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, sigchat: &SigChat) {
     if ends_link_attempt(&event) {
         sigchat.set_busy_state(false);
+    }
+    if app.last_status.starts_with(SEND_STATUS) && ends_send_status(&event, app.failed_send) {
+        app.clear_status();
     }
     match event {
         Event::LinkUrl(url) => {
@@ -2072,8 +2115,7 @@ fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, si
             outgoing,
         } => {
             mark("recv-app", timestamp);
-            let author_label =
-                sender_name.clone().or_else(|| sender_phone.clone()).unwrap_or_else(|| sender.clone());
+            let author_label = author_label(sender_name.as_deref(), sender_phone.as_deref(), &sender);
             log::info!(
                 "sigchat/gam_app: {} message, peer {} ({} bytes) group={} ts={}",
                 if outgoing { "sync-sent" } else { "inbound" },
@@ -2201,7 +2243,8 @@ fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, si
                     timestamp
                 );
             }
-            app.set_persistent_status(format!("Send: {}", reason));
+            app.failed_send = timestamp;
+            app.set_persistent_status(format!("{SEND_STATUS}{reason}"));
         }
         Event::AccountInfo(Ok(Some(info))) => {
             app.account_query_pending = false;
@@ -2245,20 +2288,26 @@ fn handle_worker_event(app: &mut AppStub, event: Event, cmd_tx: &Sender<Cmd>, si
             boot_no_account(app, sigchat);
         }
         Event::ContactResolved { aci_uuid, name } => {
+            name_held(&mut app.held, aci_uuid, &name);
             flush_holds(app, sigchat, FlushCause::Resolved(aci_uuid));
             let rows_updated = app.store.resolve_author_labels(aci_uuid, &name);
             let reqs_updated = app.reqs.resolve_author_labels(aci_uuid, &name);
             let updated = rows_updated || reqs_updated;
+            let in_thread = |uuid| {
+                uuid == aci_uuid
+                    || app.store.is_group_thread(uuid)
+                    || app.reqs.pending(uuid).is_some_and(|p| p.is_group())
+            };
             let surface = match app.screen {
                 Screen::Home => "home",
-                Screen::Thread { uuid } if uuid == aci_uuid => "thread",
+                Screen::Thread { uuid } if in_thread(uuid) => "thread",
                 _ => "other",
             };
             let reposted = updated && surface != "other";
             if updated {
                 match app.screen {
                     Screen::Home => show_overview(app, sigchat),
-                    Screen::Thread { uuid } if uuid == aci_uuid => open_thread(app, sigchat, uuid),
+                    Screen::Thread { uuid } if surface == "thread" => open_thread(app, sigchat, uuid),
                     _ => {}
                 }
             }
@@ -2445,7 +2494,7 @@ mod tests {
 
     #[test]
     fn status_marks_glyph_table() {
-        assert_eq!(status_marks(SendStatus::Pending), "");
+        assert_eq!(status_marks(SendStatus::Pending), "sending");
         assert_eq!(status_marks(SendStatus::Sent), "\u{2714}");
         assert_eq!(status_marks(SendStatus::Delivered), "\u{2714}\u{2714}");
         assert_eq!(status_marks(SendStatus::Failed), "\u{274C} not sent");
@@ -2462,10 +2511,10 @@ mod tests {
     }
 
     #[test]
-    fn row_for_outgoing_footer_is_bare_time_while_sending() {
+    fn row_for_outgoing_footer_says_sending_until_the_server_has_it() {
         let (_, _, _, _, footer) =
             row_for(&outgoing_at(SendStatus::Pending, "x", AUG13), &test_store(), Some(0));
-        assert_eq!(footer.as_deref(), Some("14:32Z"));
+        assert_eq!(footer.as_deref(), Some("14:32Z sending"));
     }
 
     #[test]
@@ -2650,6 +2699,27 @@ mod tests {
         let arrived = vec![draw_row("Bob", AUG13, "first"), draw_row("You", AUG13, "second")];
         let drawn: Vec<String> = rows_in_draw_order(arrived).into_iter().map(|r| r.3).collect();
         assert_eq!(drawn, ["first", "second"]);
+    }
+
+    #[test]
+    fn a_refused_line_is_drawn_again_in_its_own_chat_only() {
+        let (alice, bob) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let refused = Refused { thread: alice, at: 200, text: "Not sent".into() };
+        let rows = || vec![draw_row("Bob", 100, "before"), draw_row("Bob", 300, "after")];
+        let texts = |thread| {
+            let rows = with_refused_line(rows(), Some(&refused), thread);
+            rows.into_iter().map(|row| row.3).collect::<Vec<_>>()
+        };
+        assert_eq!(texts(alice), ["before", "Not sent", "after"]);
+        assert_eq!(texts(bob), ["before", "after"]);
+    }
+
+    #[test]
+    fn a_line_typed_in_a_group_or_for_another_chat_is_refused() {
+        assert_eq!(refusal(true, false), None);
+        assert_eq!(refusal(true, true), Some(GROUP_CHAT));
+        assert_eq!(refusal(false, false), Some(OTHER_CHAT));
+        assert_eq!(refusal(false, true), Some(OTHER_CHAT));
     }
 
     #[test]
@@ -2859,6 +2929,27 @@ mod tests {
     fn drain(held: &mut VecDeque<Held>, cause: FlushCause, now_ms: u64) -> Vec<u64> {
         let n = releasable_prefix(held, cause, now_ms);
         (0..n).map(|_| held.pop_front().unwrap().m.timestamp).collect()
+    }
+
+    #[test]
+    fn a_name_in_the_shape_of_an_identifier_does_not_count() {
+        let sender = Uuid::from_u128(2).to_string();
+        assert_eq!(author_label(Some("Alice"), Some("+15555550100"), &sender), "Alice");
+        assert_eq!(author_label(Some(RAW_UUID), Some("+15555550100"), &sender), "+15555550100");
+        assert_eq!(author_label(Some(RAW_UUID), None, &sender), sender);
+        let mut label = sender.clone();
+        assert!(!dialogue::give_name(&mut label, Uuid::from_u128(2), RAW_UUID));
+        assert_eq!(label, sender);
+    }
+
+    #[test]
+    fn a_name_reaches_the_held_messages_of_that_sender_only() {
+        let aci = Uuid::parse_str(RAW_UUID).unwrap().as_u128();
+        let mut held = VecDeque::from([held_msg(aci, 7, 10, 5_000), held_msg(2, 7, 20, 5_000)]);
+        held[1].m.author_label = Uuid::from_u128(2).to_string();
+        name_held(&mut held, Uuid::from_u128(aci), "Alice");
+        let labels: Vec<_> = held.iter().map(|h| h.m.author_label.clone()).collect();
+        assert_eq!(labels, ["Alice".to_string(), Uuid::from_u128(2).to_string()]);
     }
 
     #[test]
@@ -3447,6 +3538,15 @@ mod tests {
             assert!(ends_link_attempt(&event), "{:?}", event);
         }
         assert!(!ends_link_attempt(&Event::LinkUrl("x".into())));
+    }
+
+    #[test]
+    fn the_reason_of_a_failed_send_goes_when_a_later_one_is_sent_or_it_arrived_after_all() {
+        let receipt = |timestamps| Event::DeliveryReceipt { timestamps, sender: String::new() };
+        assert!(ends_send_status(&Event::SendComplete { timestamp: 8 }, Some(7)));
+        assert!(ends_send_status(&receipt(vec![6, 7]), Some(7)));
+        assert!(!ends_send_status(&receipt(vec![6]), Some(7)), "a receipt for another message");
+        assert!(!ends_send_status(&Event::ReceiveStarted, Some(7)));
     }
 
     #[test]

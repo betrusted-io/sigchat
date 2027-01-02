@@ -289,13 +289,9 @@ impl RequestStore {
     }
 
     pub fn resolve_author_labels(&mut self, uuid: Uuid, name: &str) -> bool {
-        let Some(p) = self.pending.get_mut(&uuid) else { return false };
         let mut touched = false;
-        for m in p.msgs.iter_mut() {
-            if crate::dialogue::looks_like_raw_uuid(&m.author_label) {
-                m.author_label = name.to_string();
-                touched = true;
-            }
+        for m in self.pending.values_mut().flat_map(|p| &mut p.msgs) {
+            touched |= crate::dialogue::give_name(&mut m.author_label, uuid, name);
         }
         touched
     }
@@ -388,6 +384,18 @@ mod tests {
         r.buffer_pending(uuid_a(), bob, None);
         r.buffer_pending(uuid_a(), carol, None);
         assert_eq!(r.pending(uuid_a()).unwrap().msgs[1].author_label, uuid_b().to_string());
+    }
+
+    #[test]
+    fn a_group_members_name_reaches_that_members_rows_in_a_request() {
+        let mut r = fresh();
+        for (sender, ts) in [(uuid_a(), 100), (uuid_b(), 200)] {
+            let m = PendingMsg { author_label: sender.to_string(), ..group_msg(sender, ts) };
+            r.buffer_pending(group_thread(&GROUP), m, None);
+        }
+        assert!(r.resolve_author_labels(uuid_a(), "Alice"));
+        let msgs = &r.pending(group_thread(&GROUP)).unwrap().msgs;
+        assert_eq!((&msgs[0].author_label, &msgs[1].author_label), (&"Alice".into(), &uuid_b().to_string()));
     }
 
     #[test]

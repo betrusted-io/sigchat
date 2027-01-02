@@ -259,7 +259,7 @@ By the source:
 
 | In a conversation | In the list | Meaning |
 |---|---|---|
-| no mark | sending | Not confirmed yet |
+| "sending" | sending | Not confirmed yet |
 | one check mark | sent | Signal's server has it |
 | two check marks | delivered | The other person's device has it |
 | cross, "not sent" | NOT SENT | It failed, or could not be confirmed |
@@ -277,7 +277,9 @@ Xous has one input line for all apps, and what you typed stays in it when
 you open another conversation. sigchat sends a line only if you typed all
 of it in the conversation in which you press Enter. Otherwise it sends
 nothing and shows the text under this notice; type it again if you want
-to send it. The notice is gone when you next open the conversation.
+to send it. The notice is still there when you open the conversation
+again, until you send a message in any conversation, another line is
+refused or sigchat restarts.
 
 On the list, Enter opens the selected conversation, and a line that was
 already typed appears there under the same notice. On the first screen

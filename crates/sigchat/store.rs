@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::dialogue::{
-    DialogueSummary, SendStatus, ThreadMessage, apply_username_hints, looks_like_raw_uuid, rebuild_summaries,
+    DialogueSummary, SendStatus, ThreadMessage, apply_username_hints, give_name, looks_like_raw_uuid,
+    rebuild_summaries,
 };
 
 const RECEIPT_TIMESTAMPS_MAX: usize = 100;
@@ -15,6 +16,7 @@ pub struct MessageStore {
     peer_usernames: HashMap<Uuid, String>,
     peer_phones: HashMap<Uuid, String>,
     self_initiated: HashSet<Uuid>,
+    groups: HashSet<Uuid>,
     thread_capacity: usize,
     capacity: usize,
 }
@@ -28,6 +30,7 @@ impl MessageStore {
             peer_usernames: HashMap::new(),
             peer_phones: HashMap::new(),
             self_initiated: HashSet::new(),
+            groups: HashSet::new(),
             thread_capacity,
             capacity,
         }
@@ -41,9 +44,7 @@ impl MessageStore {
 
     pub fn total_unread(&self) -> u32 { self.dialogues.iter().map(|d| d.unread_count).sum() }
 
-    pub fn is_group_thread(&self, uuid: Uuid) -> bool {
-        self.dialogues.iter().any(|d| d.uuid == uuid && d.is_group)
-    }
+    pub fn is_group_thread(&self, uuid: Uuid) -> bool { self.groups.contains(&uuid) }
 
     pub fn peer_username(&self, uuid: Uuid) -> Option<&str> {
         self.peer_usernames.get(&uuid).map(|s| s.as_str())
@@ -83,6 +84,7 @@ impl MessageStore {
             author_label
         };
         self.evict_if_full(uuid);
+        self.note_group(uuid, group);
         self.messages.push(ThreadMessage {
             uuid,
             author_label,
@@ -99,6 +101,7 @@ impl MessageStore {
     pub fn push_synced_outgoing(&mut self, uuid: Uuid, body: String, timestamp: u64, group: bool) {
         self.self_initiated.insert(uuid);
         self.evict_if_full(uuid);
+        self.note_group(uuid, group);
         self.messages.push(ThreadMessage {
             uuid,
             author_label: "You".to_string(),
@@ -180,10 +183,7 @@ impl MessageStore {
     pub fn resolve_author_labels(&mut self, uuid: Uuid, name: &str) -> bool {
         let mut touched = false;
         for m in self.messages.iter_mut() {
-            if m.uuid == uuid && looks_like_raw_uuid(&m.author_label) {
-                m.author_label = name.to_string();
-                touched = true;
-            }
+            touched |= give_name(&mut m.author_label, uuid, name);
         }
         if touched {
             self.rebuild();
@@ -198,6 +198,13 @@ impl MessageStore {
         self.peer_usernames.clear();
         self.peer_phones.clear();
         self.self_initiated.clear();
+        self.groups.clear();
+    }
+
+    fn note_group(&mut self, uuid: Uuid, group: bool) {
+        if group {
+            self.groups.insert(uuid);
+        }
     }
 
     fn evict_if_full(&mut self, uuid: Uuid) {
@@ -388,6 +395,21 @@ mod tests {
         s.push_incoming(uuid_a(), "Alice".into(), "third".into(), 5, false);
         assert_eq!(bodies(&s, uuid_a()), ["unread", "second", "third"]);
         assert_eq!(bodies(&s, uuid_b()), ["read elsewhere"]);
+    }
+
+    #[test]
+    fn a_group_stays_a_group_when_its_last_row_is_dropped() {
+        let mut s = MessageStore::new(CAP, CAP);
+        s.push_incoming(uuid_a(), "Bob".into(), "party is off".into(), 1, true);
+        s.mark_thread_read(uuid_a());
+        for i in 0..CAP as u64 {
+            s.push_incoming(uuid_b(), "Alice".into(), format!("m{}", i), 100 + i, false);
+        }
+        assert!(bodies(&s, uuid_a()).is_empty());
+        assert!(s.is_group_thread(uuid_a()), "a reply is still refused");
+        assert!(!s.is_group_thread(uuid_b()));
+        s.clear();
+        assert!(!s.is_group_thread(uuid_a()));
     }
 
     #[test]
@@ -667,6 +689,17 @@ mod tests {
         s.push_incoming(uuid_a(), "Alice".into(), "hi".into(), 100, false);
         assert!(!s.resolve_author_labels(uuid_a(), "Alicia"));
         assert_eq!(s.thread_messages(uuid_a()).next().unwrap().author_label, "Alice");
+    }
+
+    #[test]
+    fn a_group_members_name_reaches_that_members_rows_only() {
+        let mut s = store();
+        let group = Uuid::from_u128(7);
+        s.push_incoming(group, uuid_a().to_string(), "from Alice".into(), 100, true);
+        s.push_incoming(group, uuid_b().to_string(), "from Bob".into(), 200, true);
+        assert!(s.resolve_author_labels(uuid_a(), "Alice"));
+        let labels: Vec<_> = s.thread_messages(group).map(|m| m.author_label.clone()).collect();
+        assert_eq!(labels, ["Alice".to_string(), uuid_b().to_string()]);
     }
 
     #[test]
