@@ -322,9 +322,10 @@ to "connected". Before sigchat is linked it shows "off".
 
 ### Why does sigchat ask "Change the clock?"
 
-At each start of a Precursor, sigchat compares the clock with the time
-server `time.google.com`, whether or not you have opened or linked it.
-If they differ by more than five minutes, it shows both times and asks.
+At each start of a Precursor, sigchat compares the clock with time
+servers of the public pool `pool.ntp.org`, whether or not you have
+opened or linked it. If they differ by more than five minutes, it shows
+both times and asks.
 
 - Yes sets the clock to the network's time.
 - No, which is selected at first, leaves the clock alone. sigchat does
@@ -335,8 +336,8 @@ after you answered No, the clock may really be wrong. Compare it with a
 watch. If it is, set it by hand as described below, or restart the
 Precursor and answer Yes.
 
-The server's answer is not authenticated. Whoever controls the network
-can choose the time it offers, within limits: not before sigchat was
+The servers' answers are not authenticated. Whoever controls the network
+can choose the time they offer, within limits: not before sigchat was
 built, and not more than five years after that. So compare it with a
 watch. The times are in UTC; allow for your time zone. If you are not
 sure, choose No.
@@ -345,7 +346,7 @@ A clock that was never set is set without a question, and sigchat tells
 you the new time. To set it by hand, open the main menu, then
 Preferences, then "Set time".
 
-While the server gives no usable answer, sigchat tries again, at least
+While the servers give no usable answer, sigchat tries again, at least
 every ten minutes.
 
 ### Why do the times end in Z?
