@@ -100,7 +100,7 @@ the device image were not tried from there, so keep both paths short.
 ## Pin the Rust toolchain
 
 ```sh
-rustup toolchain install 1.98.1 --profile minimal
+rustup toolchain install 1.98.1 --profile minimal --component clippy
 rustup override set 1.98.1 --path ~/code/sigchat
 rustup override set 1.98.1 --path ~/code/xous-core
 cd ~/code/xous-core
@@ -165,6 +165,12 @@ takes a little over a minute on a 24-core computer; expect several
 minutes on a laptop. It makes the program, `target/release/sigchat`. The
 unit tests need no device, account or display;
 [tests/README.md](tests/README.md) describes the other tests.
+
+If you change the code, run clippy too. CI does, and any warning fails it:
+
+```sh
+cargo clippy --locked --workspace --all-targets --features hosted -- -D warnings
+```
 
 ## Hosted mode
 

@@ -746,7 +746,7 @@ fn fit(s: &str, width: usize) -> String {
         out
     } else {
         let mut out = s.to_string();
-        out.extend(std::iter::repeat('\u{a0}').take(width - count));
+        out.extend(std::iter::repeat_n('\u{a0}', width - count));
         out
     }
 }
@@ -756,7 +756,7 @@ fn fit_right(s: &str, width: usize) -> String {
     if count >= width {
         return fit(s, width);
     }
-    let mut out: String = std::iter::repeat('\u{a0}').take(width - count).collect();
+    let mut out = "\u{a0}".repeat(width - count);
     out.push_str(s);
     out
 }
@@ -1900,10 +1900,12 @@ fn wrapped_main() -> ! {
                 xous::msg_scalar_unpack!(msg, event_code, _, _, _, {
                     match FromPrimitive::from_usize(event_code) {
                         Some(ChatEvent::Focus) => {
-                            if !app.linked && !app.linking_in_progress && app.account_aci.is_none() {
-                                if cmd_tx.send_blocking(Cmd::GetAccountInfo).is_ok() {
-                                    app.account_query_pending = true;
-                                }
+                            if !app.linked
+                                && !app.linking_in_progress
+                                && app.account_aci.is_none()
+                                && cmd_tx.send_blocking(Cmd::GetAccountInfo).is_ok()
+                            {
+                                app.account_query_pending = true;
                             }
                             app.refresh_tz_offset(false);
                             app.render(&sigchat);
@@ -1938,15 +1940,15 @@ fn wrapped_main() -> ! {
                                 msgreq_show_info(&app, &sigchat, uuid);
                             }
                         }
-                        Some(ChatEvent::Top) if matches!(app.screen, Screen::Home) => {
-                            if !app.overview_uuids.is_empty() {
-                                app.overview_sel = Some(0);
-                            }
+                        Some(ChatEvent::Top)
+                            if matches!(app.screen, Screen::Home) && !app.overview_uuids.is_empty() =>
+                        {
+                            app.overview_sel = Some(0);
                         }
-                        Some(ChatEvent::Bottom) if matches!(app.screen, Screen::Home) => {
-                            if !app.overview_uuids.is_empty() {
-                                app.overview_sel = Some(app.overview_uuids.len() - 1);
-                            }
+                        Some(ChatEvent::Bottom)
+                            if matches!(app.screen, Screen::Home) && !app.overview_uuids.is_empty() =>
+                        {
+                            app.overview_sel = Some(app.overview_uuids.len() - 1);
                         }
                         _ => (),
                     }

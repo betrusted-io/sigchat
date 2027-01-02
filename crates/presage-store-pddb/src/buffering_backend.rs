@@ -67,18 +67,18 @@ impl BufferingBackend {
         let mut first_err: Option<Error> = None;
 
         for (dict, key, value) in &puts {
-            if let Err(e) = self.inner.put(dict, key, value) {
-                if first_err.is_none() {
-                    first_err = Some(e);
-                }
+            if let Err(e) = self.inner.put(dict, key, value)
+                && first_err.is_none()
+            {
+                first_err = Some(e);
             }
         }
 
         for (dict, key) in deletes {
-            if let Err(e) = self.inner.delete(&dict, &key) {
-                if first_err.is_none() {
-                    first_err = Some(e);
-                }
+            if let Err(e) = self.inner.delete(&dict, &key)
+                && first_err.is_none()
+            {
+                first_err = Some(e);
             }
         }
 
@@ -108,15 +108,14 @@ impl BufferingBackend {
 
 impl KvBackend for BufferingBackend {
     fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, Error> {
-        if self.is_batching() {
-            if let Ok(buf) = self.buffer.lock() {
-                if let Some(entry) = buf.get(&(dict.to_string(), key.to_string())) {
-                    return Ok(match entry {
-                        BufferEntry::Put(bytes) => Some(bytes.clone()),
-                        BufferEntry::Delete => None,
-                    });
-                }
-            }
+        if self.is_batching()
+            && let Ok(buf) = self.buffer.lock()
+            && let Some(entry) = buf.get(&(dict.to_string(), key.to_string()))
+        {
+            return Ok(match entry {
+                BufferEntry::Put(bytes) => Some(bytes.clone()),
+                BufferEntry::Delete => None,
+            });
         }
         self.inner.get(dict, key)
     }
@@ -149,10 +148,10 @@ impl KvBackend for BufferingBackend {
     }
 
     fn delete_dict(&self, dict: &str) -> Result<(), Error> {
-        if self.is_batching() {
-            if let Ok(mut buf) = self.buffer.lock() {
-                buf.retain(|(d, _), _| d != dict);
-            }
+        if self.is_batching()
+            && let Ok(mut buf) = self.buffer.lock()
+        {
+            buf.retain(|(d, _), _| d != dict);
         }
         self.inner.delete_dict(dict)
     }

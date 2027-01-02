@@ -25,6 +25,9 @@ event-listener = { git = "https://github.com/smol-rs/event-listener", rev = "770
 futures-lite = { git = "https://github.com/smol-rs/futures-lite", rev = "3dc587f" }
 futures-timer = { git = "https://github.com/async-rs/futures-timer", rev = "07dbe53" }
 
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+
 [profile.release]
 codegen-units = 1
 debug = true

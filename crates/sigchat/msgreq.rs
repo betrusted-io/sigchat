@@ -206,16 +206,15 @@ impl RequestStore {
 
     pub fn buffer_pending(&mut self, uuid: Uuid, mut msg: PendingMsg, phone: Option<String>) -> Option<Uuid> {
         self.ensure_loaded();
-        if !msg.group && crate::dialogue::looks_like_raw_uuid(&msg.author_label) {
-            if let Some(known) = self.pending.get(&uuid).and_then(|p| {
-                p.msgs
-                    .iter()
-                    .rev()
-                    .find(|m| !crate::dialogue::looks_like_raw_uuid(&m.author_label))
-                    .map(|m| m.author_label.clone())
-            }) {
-                msg.author_label = known;
-            }
+        let unnamed = !msg.group && crate::dialogue::looks_like_raw_uuid(&msg.author_label);
+        if let Some(known) = self.pending.get(&uuid).filter(|_| unnamed).and_then(|p| {
+            p.msgs
+                .iter()
+                .rev()
+                .find(|m| !crate::dialogue::looks_like_raw_uuid(&m.author_label))
+                .map(|m| m.author_label.clone())
+        }) {
+            msg.author_label = known;
         }
         self.states.insert(uuid, RequestState::Pending);
         if !self.pending.contains_key(&uuid) {

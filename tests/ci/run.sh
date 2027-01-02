@@ -5,14 +5,15 @@ usage() {
     cat <<'TXT'
 usage: tests/ci/run.sh <tier>...
 
-  t0            cargo metadata, rustfmt, trailing whitespace, shell syntax,
+  t0            cargo metadata, rustfmt, clippy for the hosted build,
+                trailing whitespace, shell syntax,
                 account ids and message text in log calls, tests of the
                 capability check, of the advisory check for git packages, of
                 the script that reads the timing marks and of the device
                 scripts
   t1            hosted check and the unit tests of every crate, the tests
                 once more with the feature timing-marks
-  t3            rv32 release build of the sigchat binary
+  t3            clippy and release build of the sigchat binary for rv32
   deny          cargo deny check of advisories, bans and sources
                 and the advisories for packages that come from git
   hw-preflight  read-only check of the Pi rig (needs PI_HOST)
@@ -70,6 +71,8 @@ for tier in "$@"; do
         step t0-rustfmt env RUSTUP_TOOLCHAIN="$fmt_toolchain" cargo fmt --check \
             -p xous-signal-worker -p xous-net-bridge \
             -p xous-pddb-ipc -p presage-store-pddb -p sigchat
+        step t0-clippy cargo clippy --locked --workspace --all-targets --features hosted \
+            -- -D warnings
         step t0-whitespace whitespace
         step t0-shell-syntax shell_syntax
         step t0-log-ids python3 tests/ci/check_log_ids.py
@@ -84,6 +87,9 @@ for tier in "$@"; do
         step t1-test-marks cargo test --locked --workspace --features hosted,timing-marks
         ;;
     t3)
+        step t3-clippy cargo clippy --locked --release --workspace \
+            --target riscv32imac-unknown-xous-elf \
+            --features pddb-real,precursor -- -D warnings
         step t3-rv32-sigchat cargo build --locked --release \
             --target riscv32imac-unknown-xous-elf \
             -p sigchat --features pddb-real,precursor

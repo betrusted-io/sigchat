@@ -238,4 +238,5 @@ stays in the history.
 
 CI must be green before merge. It runs `tests/ci/run.sh`, which you can
 run yourself first; [tests/README.md](tests/README.md) lists what it
-checks and which toolchains it needs.
+checks and which toolchains it needs. A warning from the compiler or from
+clippy, on the PC or for the device, fails it.

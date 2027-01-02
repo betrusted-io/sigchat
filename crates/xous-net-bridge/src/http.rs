@@ -179,12 +179,11 @@ fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, HttpError> {
         if line.is_empty() {
             continue;
         }
-        if let Some((name, value)) = line.split_once(":") {
-            if let (Ok(n), Ok(v)) =
+        if let Some((name, value)) = line.split_once(":")
+            && let (Ok(n), Ok(v)) =
                 (http::HeaderName::try_from(name.trim()), http::HeaderValue::try_from(value.trim()))
-            {
-                headers.insert(n, v);
-            }
+        {
+            headers.insert(n, v);
         }
     }
 

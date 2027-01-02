@@ -39,3 +39,6 @@ verbose-pii = []
 futures-lite = { workspace = true }
 phonenumber = "0.3"
 rand = "0.9"
+
+[lints]
+workspace = true

@@ -42,6 +42,8 @@ pub use redact::{log_id, log_private, log_text, redact_id, redact_text};
 pub use skip_unchanged::SkipUnchanged;
 pub use xous_pddb_ipc::SYSTEM_BASIS;
 
+type DeviceRecords = Vec<(u32, Vec<u8>)>;
+
 pub trait KvBackend: Send + Sync + fmt::Debug {
     fn get(&self, dict: &str, key: &str) -> Result<Option<Vec<u8>>, Error>;
 
@@ -160,7 +162,7 @@ impl PddbStore {
         }
         let cache = self.session_cache.lock().map_err(|_| Error::backend("session cache mutex poisoned"))?;
 
-        let mut groups: HashMap<(protocol::IdentityType, String), Vec<(u32, Vec<u8>)>> = HashMap::new();
+        let mut groups: HashMap<(protocol::IdentityType, String), DeviceRecords> = HashMap::new();
         for key in dirty.iter() {
             let Some(record) = cache.get(key) else {
                 continue;
@@ -169,7 +171,7 @@ impl PddbStore {
             groups.entry((key.0, key.1.clone())).or_default().push((key.2, bytes));
         }
 
-        let write = |identity, name: &str, entries: Vec<(u32, Vec<u8>)>| -> Result<usize, Error> {
+        let write = |identity, name: &str, entries: DeviceRecords| -> Result<usize, Error> {
             let dict = protocol::dict_session(identity);
             let written = entries.len();
             let mut bundle = backend_get_session_bundle(&*self.backend, &dict, name)?.unwrap_or_default();

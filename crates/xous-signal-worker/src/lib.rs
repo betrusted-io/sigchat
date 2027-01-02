@@ -801,7 +801,7 @@ async fn manager_task(
             use presage::libsignal_service::protocol::{Aci, ServiceId};
             use presage::libsignal_service::zkgroup::profiles::ProfileKey;
             use presage::store::ContentsStore;
-            let drained: Vec<_> = pending_profile_fetches.drain(..).collect();
+            let drained = std::mem::take(&mut pending_profile_fetches);
             for (aci_uuid, key_bytes) in drained {
                 if !kept.fetched_or_failed.insert(aci_uuid) {
                     continue;
@@ -1038,18 +1038,15 @@ async fn process_received(
             if body.is_empty() {
                 return true;
             }
-            let sender_sid = content.metadata.sender.clone();
+            let sender_sid = content.metadata.sender;
             let sender = peer;
             let timestamp = content.metadata.timestamp;
             mark_at("recv-opened", timestamp, opened_at);
 
             use presage::libsignal_service::protocol::ServiceId;
             use presage::store::ContentsStore;
-            let lookup_sid = if outgoing {
-                ServiceId::parse_from_service_id_string(&sender)
-            } else {
-                Some(sender_sid.clone())
-            };
+            let lookup_sid =
+                if outgoing { ServiceId::parse_from_service_id_string(&sender) } else { Some(sender_sid) };
             let (sender_phone, sender_name) = match lookup_sid {
                 Some(sid) => match store.contact_by_id(&sid).await {
                     Ok(Some(c)) => {
@@ -1062,19 +1059,16 @@ async fn process_received(
                 None => (None, None),
             };
 
-            if sender_name.is_none() {
-                if let ContentBody::DataMessage(dm) = &content.body {
-                    if let Some(key_bytes) = dm.profile_key.as_ref() {
-                        if key_bytes.len() == 32 {
-                            if let presage::libsignal_service::protocol::ServiceId::Aci(aci) = sender_sid {
-                                let aci_uuid: presage::libsignal_service::prelude::Uuid = aci.into();
-                                let mut bytes = [0u8; 32];
-                                bytes.copy_from_slice(key_bytes);
-                                pending_profile_fetches.push((aci_uuid, bytes));
-                            }
-                        }
-                    }
-                }
+            if sender_name.is_none()
+                && let ContentBody::DataMessage(dm) = &content.body
+                && let Some(key_bytes) = dm.profile_key.as_ref()
+                && key_bytes.len() == 32
+                && let presage::libsignal_service::protocol::ServiceId::Aci(aci) = sender_sid
+            {
+                let aci_uuid: presage::libsignal_service::prelude::Uuid = aci.into();
+                let mut bytes = [0u8; 32];
+                bytes.copy_from_slice(key_bytes);
+                pending_profile_fetches.push((aci_uuid, bytes));
             }
 
             let group_title = match group_master_key.as_deref() {
@@ -1277,16 +1271,13 @@ async fn handle_send(
             attempt,
             batch_guard.as_ref().map(|g| g.buffered_len()).unwrap_or(0)
         );
-        let send_fut = std::panic::AssertUnwindSafe(manager.send_message(
-            recipient.clone(),
-            content_body.clone(),
-            timestamp,
-        ));
+        let sending = manager.send_message(recipient, content_body.clone(), timestamp);
+        let sending = std::panic::AssertUnwindSafe(sending).catch_unwind();
         let limit = async {
             futures_timer::Delay::new(SEND_LIMIT).await;
             None
         };
-        let outcome = futures_lite::future::or(async { Some(send_fut.catch_unwind().await) }, limit).await;
+        let outcome = futures_lite::future::or(async { Some(sending.await) }, limit).await;
         let Some(outcome) = outcome else {
             log::warn!("worker/send: ts={} no answer within {:?}", timestamp, SEND_LIMIT);
             let deadline = std::time::Instant::now() + pending_grace;
@@ -1709,10 +1700,10 @@ mod tests {
         rtype: presage::libsignal_service::proto::receipt_message::Type,
         ts: &[u64],
     ) -> ContentBody {
-        let mut rm = presage::libsignal_service::proto::ReceiptMessage::default();
-        rm.r#type = Some(rtype as i32);
-        rm.timestamp = ts.to_vec();
-        ContentBody::ReceiptMessage(rm)
+        ContentBody::ReceiptMessage(presage::libsignal_service::proto::ReceiptMessage {
+            r#type: Some(rtype as i32),
+            timestamp: ts.to_vec(),
+        })
     }
 
     #[test]

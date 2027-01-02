@@ -294,12 +294,12 @@ mod tests {
         let mut best: Option<u32> = None;
         let mut last_resort_records = Vec::new();
         for id in &ids {
-            if let Some(env) = load_envelope(keys, KyberPreKeyId::from(*id)).unwrap() {
-                if env.is_last_resort {
-                    last_resort += 1;
-                    best = Some(best.map_or(*id, |b| b.max(*id)));
-                    last_resort_records.push(env.record);
-                }
+            if let Some(env) = load_envelope(keys, KyberPreKeyId::from(*id)).unwrap()
+                && env.is_last_resort
+            {
+                last_resort += 1;
+                best = Some(best.map_or(*id, |b| b.max(*id)));
+                last_resort_records.push(env.record);
             }
         }
         Answers {

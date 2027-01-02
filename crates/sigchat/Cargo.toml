@@ -2,7 +2,7 @@
 name = "sigchat"
 version = "1.0.0"
 authors = ["john <john@nhoj.info>"]
-edition = "2018"
+edition = "2021"
 description = "sigchat"
 license.workspace = true
 
@@ -81,3 +81,6 @@ getrandom = { version = "0.3", default-features = false }
 
 net = { path = "../../../xous-core/services/net" }
 trng = { path = "../../../xous-core/services/trng" }
+
+[lints]
+workspace = true

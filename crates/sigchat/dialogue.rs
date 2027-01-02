@@ -80,16 +80,14 @@ pub fn rebuild_summaries(
     }
 
     let mut v: Vec<DialogueSummary> = by_uuid.into_values().collect();
-    v.sort_by(|a, b| b.last_msg_ts.cmp(&a.last_msg_ts));
+    v.sort_by_key(|d| std::cmp::Reverse(d.last_msg_ts));
     v
 }
 
 pub fn apply_username_hints(summaries: &mut [DialogueSummary], peer_usernames: &HashMap<Uuid, String>) {
-    for s in summaries.iter_mut() {
-        if s.display_name.starts_with("uuid:") {
-            if let Some(name) = peer_usernames.get(&s.uuid) {
-                s.display_name = name.clone();
-            }
+    for s in summaries.iter_mut().filter(|s| s.display_name.starts_with("uuid:")) {
+        if let Some(name) = peer_usernames.get(&s.uuid) {
+            s.display_name = name.clone();
         }
     }
 }

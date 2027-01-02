@@ -78,7 +78,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libssl-dev protobuf-compiler
 
       - name: Install the pinned toolchain
-        run: rustup toolchain install "$SIGCHAT_TOOLCHAIN" --profile minimal
+        run: rustup toolchain install "$SIGCHAT_TOOLCHAIN" --profile minimal --component clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -93,7 +93,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: cargo xtask install-toolkit
 
-      - name: Cross-build for riscv32imac-unknown-xous-elf (t3)
+      - name: Clippy and cross-build for riscv32imac-unknown-xous-elf (t3)
         working-directory: sigchat
         run: tests/ci/run.sh t3
 
@@ -108,9 +108,23 @@ jobs:
       - name: Clone the pinned xous-core sibling (BUILDING.md, "Clone the two repositories")
         run: |
           git clone --depth 1 -b sigchat-v1.0 https://github.com/tunnell/xous-core.git
+          cat > xous-core/services/gam/src/apps.rs <<'EOF'
+          #![cfg_attr(rustfmt, rustfmt_skip)]
+          // CI stand-in for the xtask-generated apps.rs (BUILDING.md, "Create the app list").
+          pub const APP_NAME_SIGCHAT: &'static str = "signal";
+          pub const APP_MENU_0_SIGCHAT: &'static str = "signal Submenu 0";
+
+          pub const EXPECTED_APP_CONTEXTS: &[&'static str] = &[
+              APP_NAME_SIGCHAT,
+              APP_MENU_0_SIGCHAT,
+          ];
+          EOF
+
+      - name: Install system build deps
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libssl-dev protobuf-compiler
 
       - name: Install the pinned toolchain
-        run: rustup toolchain install "$SIGCHAT_TOOLCHAIN" --profile minimal
+        run: rustup toolchain install "$SIGCHAT_TOOLCHAIN" --profile minimal --component clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -121,7 +135,7 @@ jobs:
           rustup toolchain install "$SIGCHAT_FMT_TOOLCHAIN" --profile minimal
           rustup component add rustfmt --toolchain "$SIGCHAT_FMT_TOOLCHAIN"
 
-      - name: Metadata, rustfmt, whitespace and shell syntax (t0)
+      - name: Metadata, rustfmt, clippy, whitespace and shell syntax (t0)
         working-directory: sigchat
         run: tests/ci/run.sh t0
 

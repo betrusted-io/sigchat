@@ -40,6 +40,10 @@ Cargo features:
 | `timing-marks` | Writes a line with a clock to the log at each step of a message, for measuring; see [The serial log](../docs/ARCHITECTURE.md#the-serial-log). |
 | `verbose-upstream-logs` | Also prints the info lines of the Signal libraries, the link address among them. Has no effect in hosted mode, where they are not filtered. |
 
+CI does not run clippy with `verbose-pii`. With that feature and `hosted`,
+the clippy command of `t0` fails on two unused items in `log_filter.rs`,
+because the unit tests that use them are left out.
+
 The screen texts are in `locales/i18n.json` at the top of the repository
 and, for many dialogs, in `main.rs`. `auto_i18n.py` puts the English text,
 marked `*EN*`, where a translation is missing. Run it inside `locales/`, because it
